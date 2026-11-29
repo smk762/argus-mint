@@ -68,11 +68,13 @@ dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "ruff==0.15.16"]
 argus-mint = "argus_mint.cli:app"
 
 [project.urls]
+Homepage = "https://dragonhound.dev/packages/mint/"
+Documentation = "https://docs.dragonhound.dev/packages/mint/"
+Demo = "https://assay.dragonhound.dev/"
 Repository = "https://github.com/smk762/argus-mint"
-Homepage = "https://github.com/smk762/argus-mint#readme"
 Issues = "https://github.com/smk762/argus-mint/issues"
 Changelog = "https://github.com/smk762/argus-mint/blob/main/CHANGELOG.md"
-"Argus suite" = "https://github.com/smk762?tab=repositories&q=argus"
+"Argus suite" = "https://dragonhound.dev/#suite"
 
 [tool.hatch.version]
 source = "vcs"
