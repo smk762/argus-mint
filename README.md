@@ -7,9 +7,13 @@
 
 Provenance tokens for game assets. argus-mint renders art from reviewed templates, pins it to IPFS, builds canonical ERC-721 metadata, mints transferable cards and soulbound deeds, and anchors commit/reveal secrets and Merkle roots on-chain so anyone can check a game's records.
 
+[![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-argus--mint-1d5f74)](https://dragonhound.dev/packages/mint/)
+[![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/mint/)
+[![Live demo](https://img.shields.io/badge/live_demo-assay.dragonhound.dev-8f6210)](https://assay.dragonhound.dev/)
+
 It contains no game logic. A consumer supplies a template's variables, a record to show, and 32-byte leaf hashes; argus-mint does the rest. Tokens carry no in-game power, and nothing pays out.
 
-Part of the [Argus suite](https://github.com/smk762?tab=repositories&q=argus).
+Part of the [Argus suite](https://dragonhound.dev/#suite).
 
 > Status: pre-alpha. Milestones M0–M5 are done: pure core, contracts, clients, JS verifier, and a live demo on Base Sepolia, plus a pre-review demo on Base mainnet (below). Renders go through argus-darkroom.
 
