@@ -26,9 +26,11 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 import yaml
+from argus_cortex.backends import BackendError, RemoteBackend
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from argus_mint._codec import canonical, keccak256
@@ -145,8 +147,20 @@ class TextGuard(Protocol):
         ...
 
 
-class ChatWriter:
-    """A :class:`Writer` over an OpenAI-style ``POST {base_url}/chat`` (messages in, choices out)."""
+class ChatWriter(RemoteBackend):
+    """A :class:`Writer` over Ollama's OpenAI-compatible ``POST {base_url}/v1/chat/completions``.
+
+    ``base_url`` is an Ollama (``http://host:11434``). Under a GPU lease that names a node (``lease.base_url``,
+    from the argus-iris broker), the bio is written on that node's Ollama, where the lease reserved the VRAM; a
+    lease without one (the fallback coordinator, or none) uses ``base_url``. The bearer token, if any, is sent
+    only to ``base_url``'s own origin.
+
+    An argus-cortex :class:`~argus_cortex.backends.RemoteBackend`, so it shares the suite's retry rule (a POST is
+    re-sent only when it never reached the server) and error wrapping. ``client`` is for tests: it is given the
+    writer's base URL and headers.
+    """
+
+    PATH = "/v1/chat/completions"
 
     def __init__(
         self,
@@ -158,13 +172,20 @@ class ChatWriter:
         coordinator: Any = None,
         priority: str | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
-        self.client = client or httpx.Client(timeout=timeout)
+        super().__init__(base_url, api_key=api_key, timeout=timeout)
+        if client is not None:
+            client.base_url = httpx.URL(self.base_url or "")
+            client.headers.update(self.headers)
+            self._http = client
         # An argus-cortex GpuCoordinator (argus_mint.gpu.coordinator()): each reply is written under a lease on
         # ollama:<model>. None leases nothing. priority None is the kind's own (interactive); samples are batch.
         self.coordinator = coordinator
         self.priority = priority
+
+    @property
+    def host(self) -> str:
+        """The writer's host, for messages: never its URL, which can carry credentials."""
+        return _host(self.base_url)
 
     def batch(self) -> ChatWriter:
         """This writer at the ``batch`` GPU priority, sharing its connection: for sample runs."""
@@ -187,14 +208,21 @@ class ChatWriter:
     def write(self, *, model: str, system: str, prompt: str, temperature: float, max_tokens: int) -> str:
         with contextlib.ExitStack() as stack:
             try:
-                stack.enter_context(self._lease(model))
+                lease = stack.enter_context(self._lease(model))
             except (TimeoutError, RuntimeError) as e:  # cortex's GpuLeaseTimeout, GpuLeaseRefused, BrokerError
                 raise BioError(f"no GPU lease for the bio writer's {model}: {e}") from e
             return self._write(
-                model=model, system=system, prompt=prompt, temperature=temperature, max_tokens=max_tokens
+                model=model,
+                system=system,
+                prompt=prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                node_url=getattr(lease, "base_url", None),
             )
 
-    def _write(self, *, model: str, system: str, prompt: str, temperature: float, max_tokens: int) -> str:
+    def _write(
+        self, *, model: str, system: str, prompt: str, temperature: float, max_tokens: int, node_url: str | None = None
+    ) -> str:
         body = {
             "model": model,
             "temperature": temperature,
@@ -202,16 +230,24 @@ class ChatWriter:
             "stream": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         }
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        host = _host(node_url) if node_url else self.host
         try:
-            r = self.client.post(f"{self.base_url}/chat", json=body, headers=headers)
-            r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
-            raise BioError(f"the bio writer at {self.base_url} failed: {e}") from e
+            reply = self.post_json(self.PATH, body, idempotent=False, base_url=node_url)
+            content = reply["choices"][0]["message"]["content"]
+        except BackendError as e:  # cortex's messages name the method, path and status, never the URL
+            raise BioError(f"the bio writer at {host} failed: {e}") from e
+        except (KeyError, IndexError, TypeError) as e:
+            raise BioError(f"the bio writer at {host} sent no reply text: {e!r}") from e
         if not isinstance(content, str) or not content.strip():
             raise BioError("the bio writer returned no text")
         return content
+
+
+def _host(url: str | None) -> str:
+    try:
+        return urlsplit(url or "").hostname or "(no host)"
+    except ValueError:
+        return "(no host)"
 
 
 @dataclass(frozen=True)

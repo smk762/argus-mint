@@ -110,7 +110,7 @@ argus-mint sample my-template.yaml --out samples/ --count 6 --frame frames/my-fr
 # a card
 argus-mint draft --template my-template.yaml --frame frames/my-frame.yaml --out drafts/unit-17 \
   --var ... --asset unit-17 --to 0x… --name "…" --darkroom http://localhost:8106 \
-  --bio bios/my-bio.yaml --writer http://<chat api> --text "class=Ranger of the Strait" --text "stats=No. 17"
+  --bio bios/my-bio.yaml --writer http://<ollama>:11434 --text "class=Ranger of the Strait" --text "stats=No. 17"
 argus-mint review drafts/unit-17 --as moderator --by <name> --approve       # or --reject --note "why"
 argus-mint review drafts/unit-17 --as owner --by <name> --approve
 argus-mint publish drafts/unit-17 --card 0x… --ipfs-api http://127.0.0.1:5001 > unit-17.json   # pins, signs
@@ -201,8 +201,8 @@ The browser previews a restyle as SVG from `/layout` and the fonts, using the sa
 
 **Configuration** is `ARGUS_MINT_*` (see [.env.example](.env.example)):
 - **Files:** `DRAFTS_DIR`, `SAMPLES_DIR`, `LIBRARY_DIR`, `TEMPLATES_DIR`, `FRAMES_DIR`, `BIOS_DIR`, `PROJECTS_DIR` (teaser projects, [docs/projects.md](docs/projects.md)), `BACKGROUNDS_DIR` (their rendered scene backgrounds), `ANCHORS_DIR` (each project's anchors of posted teasers, for `argus-mint teasers anchor` and `export`), `TRAINING_DIR` (identity training records and candidates).
-- **Other Argus services** (`DARKROOM_URL`, and `CURATOR_URL`, `LENS_URL`, `FORGE_URL`, `PROOF_URL` below) are looked up with argus-cortex's `peers`: `ARGUS_MINT_<PEER>_URL` first, then the suite-wide `ARGUS_<PEER>_URL` (`ARGUS_DARKROOM_URL`), each from the environment and then the suite file (`~/.config/argus/suite.env`, mode 600; `python -m argus_cortex.settings --init`), where the GPU broker's URL and token can live too. `off` leaves one unconfigured, and a value that is not an `http(s)` URL stops startup.
-- **Backends:** `DARKROOM_URL`, `POLICY` (darkroom's enforcing policy, default `default`, the SFW one), `WRITER_URL`, `WRITER_KEY` (its bearer token), `IPFS_API`.
+- **Other Argus services** (`DARKROOM_URL`, and `CURATOR_URL`, `LENS_URL`, `FORGE_URL`, `PROOF_URL` below) are looked up with argus-cortex's `peers`: `ARGUS_MINT_<PEER>_URL` first, then the suite-wide `ARGUS_<PEER>_URL` (`ARGUS_DARKROOM_URL`), each from the environment and then the suite file (`~/.config/argus/suite.env`, mode 600, `python -m argus_cortex.settings --init`; in the container `/etc/argus/suite.env`, which compose mounts: `python -m argus_cortex.settings --container`), where the GPU broker's URL and token can live too. `off` leaves one unconfigured, and a value that is not an `http(s)` URL stops startup.
+- **Backends:** `DARKROOM_URL`, `POLICY` (darkroom's enforcing policy, default `default`, the SFW one), `WRITER_URL` (an Ollama; a GPU lease's node replaces it), `WRITER_KEY` (its bearer token, sent only to that URL), `IPFS_API`.
 - **Identity training** ([docs/projects.md](docs/projects.md#training-an-identity)): `CURATOR_URL`, `LENS_URL`, `FORGE_URL`, `PROOF_URL`, plus `TRAINING_EXPORTS_DIR` (the exports volume curator, forge and proof share, as argus-mint sees it) and `LORAS_DIR` (the LoRA directory darkroom and proof load from). All six set, with darkroom and the moderator token, turn on `capabilities.identity_training`. `PROOF_URL` alone turns on `capabilities.identity_check`: each embodied teaser is scored against its identity's references.
 - **Signing:** `ACCOUNT` plus `KEYSTORE_PASSWORD_FILE`, or `SIGNER_KEY`. Keystores are looked up in `KEYSTORE_DIR` (default `~/.foundry/keystores`).
 - **Chain and metadata:** `NETWORK`, `CARD`, `CONSUMER` (the consumer named in card metadata, default `argus-mint`), `VOUCHER_TTL` (seconds a signed voucher stays valid, default 3600).

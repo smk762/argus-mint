@@ -210,7 +210,7 @@ ModelOpt = Annotated[str | None, typer.Option(help="Checkpoint: the template's d
 BioOpt = Annotated[Path | None, typer.Option(help="Bio template YAML: a language model writes the card's bio")]
 WriterOpt = Annotated[
     str | None,
-    typer.Option(envvar="ARGUS_MINT_WRITER_URL", help="Bio writer base URL (OpenAI-style POST /chat)"),
+    typer.Option(envvar="ARGUS_MINT_WRITER_URL", help="Bio writer: an Ollama base URL (http://host:11434)"),
 ]
 TextOpt = Annotated[
     list[str],

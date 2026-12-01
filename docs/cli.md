@@ -105,7 +105,7 @@ argus-mint sample [OPTIONS] TEMPLATE
 | `--frame` |  |  |  | Frame YAML to preview (any status) |
 | `--name` |  | `Sample` |  | Name drawn in the frame's name slot |
 | `--bio` |  |  |  | Bio template YAML: a language model writes the card's bio |
-| `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer base URL (OpenAI-style POST /chat) |
+| `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer: an Ollama base URL (http://host:11434) |
 | `--text` |  |  |  | Display text for a frame slot, slot=text (repeat), e.g. class=Ranger |
 | `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |
 | `--policy` |  | `default` |  | darkroom enforcing policy (default: the SFW policy) |
@@ -139,7 +139,7 @@ argus-mint draft [OPTIONS]
 | `--external-url` |  |  |  |  |
 | `--frame` |  |  |  | Frame YAML to composite on top (must be approved) |
 | `--bio` |  |  |  | Bio template YAML: a language model writes the card's bio |
-| `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer base URL (OpenAI-style POST /chat) |
+| `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer: an Ollama base URL (http://host:11434) |
 | `--text` |  |  |  | Display text for a frame slot, slot=text (repeat), e.g. class=Ranger |
 | `--image` |  |  |  | Use this image instead of rendering |
 | `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |

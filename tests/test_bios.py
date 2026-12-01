@@ -132,7 +132,11 @@ def test_chat_writer_and_darkroom_text_check():
     w = ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)))
     assert w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
     path, auth, body = seen[0]
-    assert path == "/chat" and auth == "Bearer k" and body["messages"][1] == {"role": "user", "content": "p"}
+    assert (
+        path == "/v1/chat/completions"
+        and auth == "Bearer k"
+        and body["messages"][1] == {"role": "user", "content": "p"}
+    )
 
     def preflight(request):
         body = json.loads(request.content)
@@ -145,6 +149,49 @@ def test_chat_writer_and_darkroom_text_check():
     d = DarkroomClient("http://darkroom", client=httpx.Client(transport=httpx.MockTransport(preflight)))
     assert d.check_text("{name} sings.") == (True, "")
     assert d.check_text("blood everywhere") == (False, "B. Crimes")
+
+
+def _chat_writer(handler, url="http://writer/") -> ChatWriter:
+    return ChatWriter(url, api_key="k", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_chat_writer_errors_name_the_host_never_the_url_or_its_credentials():
+    def down(request):
+        return httpx.Response(500, text="boom at " + str(request.url))
+
+    w = _chat_writer(down, "http://user:s3cret@writer.lan:9150/")
+    with pytest.raises(BioError) as e:
+        w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10)
+    msg = str(e.value)
+    assert "writer.lan" in msg and "HTTP 500" in msg
+    assert "s3cret" not in msg and "user" not in msg and "http://" not in msg
+
+    w = _chat_writer(lambda r: httpx.Response(200, json={"choices": []}))
+    with pytest.raises(BioError, match="sent no reply text"):
+        w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10)
+
+
+def test_chat_writer_resends_a_bio_request_only_when_it_never_reached_the_writer():
+    calls = []
+
+    def flaky_connect(request):
+        calls.append("connect")
+        if len(calls) < 3:
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{name} sings."}}]})
+
+    assert _chat_writer(flaky_connect).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=1)
+    assert len(calls) == 3  # never reached the writer: re-sent
+
+    calls.clear()
+
+    def read_timeout(request):
+        calls.append("read")
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(BioError):
+        _chat_writer(read_timeout).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=1)
+    assert calls == ["read"]  # the writer may have taken it: one bio per request, never a second generation
 
 
 def test_draft_with_bio_frame_and_display_text(tmp_path, template_doc, bio_doc, monkeypatch):

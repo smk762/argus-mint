@@ -25,10 +25,12 @@ REPLY = {"choices": [{"message": {"content": "{name} sings."}}]}
 class Coordinator:
     name = "fake"
 
-    def __init__(self, fail: Exception | None = None):
+    def __init__(self, fail: Exception | None = None, base_url: str | None = None, via: str = "broker"):
         self.leases: list[dict] = []
         self.held = False
         self.fail = fail
+        self.base_url = base_url
+        self.via = via
 
     @contextlib.contextmanager
     def lease(self, **kw):
@@ -37,7 +39,7 @@ class Coordinator:
         self.leases.append(kw)
         self.held = True
         try:
-            yield GpuLease(via="broker")
+            yield GpuLease(via=self.via, base_url=self.base_url)
         finally:
             self.held = False
 
@@ -76,6 +78,41 @@ def test_a_bio_is_written_under_a_lease_on_its_ollama_model():
     w.batch().write(model="qwen3:8b", system="s", prompt="p", temperature=0.5, max_tokens=10)
     assert c.leases[1]["priority"] == "batch" and c.leases[1]["target"] == "ollama:qwen3:8b"
     assert w.priority is None  # batch() is a copy
+
+
+def _routed(coordinator):
+    seen = []
+
+    def chat(request):
+        seen.append((str(request.url), request.headers.get("authorization")))
+        return httpx.Response(200, json=REPLY)
+
+    w = ChatWriter(
+        "http://ollama-here:11434", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)),
+        coordinator=coordinator,
+    )  # fmt: skip
+    assert w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
+    return seen
+
+
+def test_a_brokers_lease_sends_the_bio_to_the_node_it_names():
+    # The VRAM is reserved on that node's Ollama, so the bio is written there; the token is the configured
+    # writer's own and stays off another origin.
+    seen = _routed(Coordinator(base_url="http://node-b:11434"))
+    assert seen == [("http://node-b:11434/v1/chat/completions", None)]
+
+
+@pytest.mark.parametrize("coordinator", [Coordinator(via="fallback"), Coordinator(via="local"), None])
+def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator):
+    seen = _routed(coordinator)
+    assert seen == [("http://ollama-here:11434/v1/chat/completions", "Bearer k")]
+
+
+def test_a_bad_node_url_fails_the_bio_without_echoing_it():
+    w = writer(Coordinator(base_url="http://user:s3cret@node-b:11434"))
+    with pytest.raises(BioError) as e:
+        w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10)
+    assert "s3cret" not in str(e.value) and "user" not in str(e.value)
 
 
 @pytest.mark.parametrize("fail", [GpuLeaseTimeout("waited 600 s"), GpuLeaseRefused("too big")])
