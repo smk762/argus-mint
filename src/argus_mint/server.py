@@ -537,7 +537,7 @@ def create_app(
     backend_urls = {
         # Another Argus service is probed without its own dependency checks, so two services can't wait on each other.
         "darkroom": f"{cfg.darkroom_url.rstrip('/')}/health?checks=0" if cfg.darkroom_url else "",
-        "writer": f"{cfg.writer_url.rstrip('/')}/health" if cfg.writer_url else "",
+        "writer": f"{cfg.writer_url.rstrip('/')}/api/version" if cfg.writer_url else "",  # an Ollama
         "ipfs": f"{cfg.ipfs_api.rstrip('/')}/api/v0/version" if cfg.ipfs_api else "",
     }
 

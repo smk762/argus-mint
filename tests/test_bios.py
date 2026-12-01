@@ -132,7 +132,11 @@ def test_chat_writer_and_darkroom_text_check():
     w = ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)))
     assert w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
     path, auth, body = seen[0]
-    assert path == "/chat" and auth == "Bearer k" and body["messages"][1] == {"role": "user", "content": "p"}
+    assert (
+        path == "/v1/chat/completions"
+        and auth == "Bearer k"
+        and body["messages"][1] == {"role": "user", "content": "p"}
+    )
 
     def preflight(request):
         body = json.loads(request.content)
