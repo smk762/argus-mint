@@ -930,6 +930,13 @@ def teasers_anchor(
         raise _fail(f"project {project} has no posted teaser that isn't anchored already")
     tree = merkle.build([leaf_value(x) for x in leaves])
     tree_out = (tree_out or store.default_tree(project, epoch)).resolve()
+    if held := next((a for a in done if Path(a.tree).resolve() == tree_out), None):
+        # The tree is written before the transaction, so reusing a recorded anchor's path (its epoch's
+        # default, on another ledger or network) would replace the only proof of a root already landed.
+        raise _fail(
+            f"{tree_out} holds the tree of epoch {held.epoch}'s anchor ({held.ledger} on {held.network}, "
+            f"tx {held.tx}); pass --tree to write this one elsewhere"
+        )
     out = _anchor_tree(tree, ledger, epoch, tree_out, network, rpc_url, account)
     from datetime import UTC, datetime
 
