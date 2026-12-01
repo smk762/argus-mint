@@ -280,8 +280,8 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     old_png = png_path.read_bytes() if png_path.is_file() else None
     tmp: Path | None = None
     replaced = False
-    try:  # from the first write on: whatever fails (a short write, stat, mkstemp), the rollback runs
-        png_path.write_bytes(png)
+    try:  # from the first write on: whatever fails (a write, stat, mkstemp), the finally below puts the PNG back
+        _swap_in(png_path, png)
         # mkstemp makes the file 0600: give it the old YAML's mode, or the PNG's (just written, so the umask's).
         mode = (yaml_path if yaml_path.is_file() else png_path).stat().st_mode & 0o777
         fd, tmp_name = tempfile.mkstemp(dir=yaml_path.parent, prefix=f".{yaml_path.name}.", suffix=".tmp")
@@ -302,8 +302,23 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
             if old_png is None:
                 png_path.unlink(missing_ok=True)
             else:
-                png_path.write_bytes(old_png)
+                _swap_in(png_path, old_png)
     return png_path, yaml_path
+
+
+def _swap_in(path: Path, data: bytes) -> None:
+    """Write ``data`` beside ``path`` and rename it over it, so a failed write never truncates the file there.
+
+    The new file keeps the old one's mode, or gets the umask's when there was none.
+    """
+    staged = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        staged.write_bytes(data)
+        if path.is_file():
+            os.chmod(staged, path.stat().st_mode & 0o777)
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:

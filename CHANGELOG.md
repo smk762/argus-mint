@@ -22,6 +22,7 @@ All notable changes to this project are documented here. Versions come from git 
 ### Fixed
 
 - **`teasers anchor` no longer overwrites a recorded anchor's tree.** The tree is written before the transaction, and its default path is `epoch-<N>-tree.json`, so anchoring an epoch the chain still allows (another ledger or network) replaced the only proof of a root already landed. A tree path any record in `anchors.json` names is now refused before anything is sent; `--tree` writes the new one elsewhere.
+- **`scripts/capture_frame.py` never truncates the old overlay.** The PNG was written in place, so a write that failed partway left a truncated overlay, and the rollback rewrote it in place the same way. Both writes now stage the bytes beside the target and rename them over it, keeping the old file's mode.
 
 ## [0.3.1] - 2026-11-23
 
