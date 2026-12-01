@@ -26,9 +26,11 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 import yaml
+from argus_cortex.backends import BackendError, RemoteBackend
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from argus_mint._codec import canonical, keccak256
@@ -145,8 +147,13 @@ class TextGuard(Protocol):
         ...
 
 
-class ChatWriter:
-    """A :class:`Writer` over an OpenAI-style ``POST {base_url}/chat`` (messages in, choices out)."""
+class ChatWriter(RemoteBackend):
+    """A :class:`Writer` over an OpenAI-style ``POST {base_url}/chat`` (messages in, choices out).
+
+    An argus-cortex :class:`~argus_cortex.backends.RemoteBackend`, so it shares the suite's retry rule (a POST is
+    re-sent only when it never reached the server) and error wrapping. ``client`` is for tests: it is given the
+    writer's base URL and headers.
+    """
 
     def __init__(
         self,
@@ -158,13 +165,20 @@ class ChatWriter:
         coordinator: Any = None,
         priority: str | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
-        self.client = client or httpx.Client(timeout=timeout)
+        super().__init__(base_url, api_key=api_key, timeout=timeout)
+        if client is not None:
+            client.base_url = httpx.URL(self.base_url or "")
+            client.headers.update(self.headers)
+            self._http = client
         # An argus-cortex GpuCoordinator (argus_mint.gpu.coordinator()): each reply is written under a lease on
         # ollama:<model>. None leases nothing. priority None is the kind's own (interactive); samples are batch.
         self.coordinator = coordinator
         self.priority = priority
+
+    @property
+    def host(self) -> str:
+        """The writer's host, for messages: never its URL, which can carry credentials."""
+        return urlsplit(self.base_url or "").hostname or "(no host)"
 
     def batch(self) -> ChatWriter:
         """This writer at the ``batch`` GPU priority, sharing its connection: for sample runs."""
@@ -202,13 +216,12 @@ class ChatWriter:
             "stream": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         }
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
-            r = self.client.post(f"{self.base_url}/chat", json=body, headers=headers)
-            r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
-            raise BioError(f"the bio writer at {self.base_url} failed: {e}") from e
+            content = self.post_json("/chat", body, idempotent=False)["choices"][0]["message"]["content"]
+        except BackendError as e:  # cortex's messages name the method, path and status, never the URL
+            raise BioError(f"the bio writer at {self.host} failed: {e}") from e
+        except (KeyError, IndexError, TypeError) as e:
+            raise BioError(f"the bio writer at {self.host} sent no reply text: {e!r}") from e
         if not isinstance(content, str) or not content.strip():
             raise BioError("the bio writer returned no text")
         return content

@@ -1,18 +1,12 @@
-# Optional: mount the suite settings file (argus_cortex.settings) into the mint container, read-only.
+# No longer needed: compose.yaml now mounts the suite settings directory itself (smk762/argus-mint#92).
 #
-#   python -m argus_cortex.settings --init                # creates ~/.config/argus/suite.env, mode 600
-#   COMPOSE_FILE=compose.yaml:compose.suite.yaml          # in .env, or pass both files with -f
-#
-# A separate file because compose cannot make a bind mount optional: with it in compose.yaml, a host without a
-# suite file would not start. Known limit (smk762/argus-cortex#218): the image runs as root, and argus-cortex
-# refuses a suite file that belongs to another user, so today the mounted file must be root-owned (and not
-# writable by anyone else); otherwise it is ignored with a warning. Point ARGUS_SUITE_ENV at such a copy.
-# Anything set in .env or the environment still wins.
+# Kept so a setup with COMPOSE_FILE=compose.yaml:compose.suite.yaml still starts; it repeats the same mount,
+# which compose merges by target (group_add is left to compose.yaml: compose appends lists, and a repeated
+# group is refused). The suite file is /etc/argus/suite.env, owned by root, group argus (gid 8120),
+# mode 640: `python -m argus_cortex.settings --container` prints the host steps, and
+# `python -m argus_cortex.settings --as 0:8120` checks the file against this image's user. The old single-file mount
+# of ~/.config/argus/suite.env is gone: a root image refuses a file that belongs to another user (argus-cortex#218).
 services:
   mint:
     volumes:
-      - type: bind
-        source: "${ARGUS_SUITE_ENV:-${HOME}/.config/argus/suite.env}"
-        target: /etc/argus/suite.env
-        read_only: true
-        bind: {create_host_path: false}
+      - /etc/argus:/etc/argus:ro
