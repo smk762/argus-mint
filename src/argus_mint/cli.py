@@ -754,9 +754,13 @@ def anchor(
 
 def _anchor_tree(
     tree: merkle.Tree, ledger: str, epoch: int, tree_out: Path | None, network: str, rpc_url: str | None,
-    account: str | None,
+    account: str | None, *, tree_taken: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
-    """Anchor ``tree``'s root for ``epoch`` (checked first), writing the tree dump before sending."""
+    """Anchor ``tree``'s root for ``epoch`` (checked first), writing the tree dump before sending.
+
+    ``tree_taken``, when set, refuses the anchor with that message once the chain's check has
+    passed: ``tree_out`` must not be written over.
+    """
     if len(tree) > 2**32 - 1:
         raise _fail("too many leaves for one anchor (uint32 count)")
     chain, net, w3 = _chain(network, rpc_url)
@@ -764,6 +768,8 @@ def _anchor_tree(
     root, count, at = c.functions.root(epoch).call()
     if at:
         raise _fail(f"epoch {epoch} is already anchored (root {hex0x(bytes(root))}, {count} leaves)")
+    if tree_taken:
+        raise _fail(tree_taken)
     if tree_out is not None:  # written before sending, so a landed anchor always has its tree
         tree_out.parent.mkdir(parents=True, exist_ok=True)
         tree_out.write_text(json.dumps(tree.dump(), indent=2) + "\n")
@@ -930,7 +936,14 @@ def teasers_anchor(
         raise _fail(f"project {project} has no posted teaser that isn't anchored already")
     tree = merkle.build([leaf_value(x) for x in leaves])
     tree_out = (tree_out or store.default_tree(project, epoch)).resolve()
-    out = _anchor_tree(tree, ledger, epoch, tree_out, network, rpc_url, account)
+    held = next((a for a in done if Path(a.tree).resolve() == tree_out), None)
+    # The tree is written before the transaction, so reusing a recorded anchor's path (its epoch's
+    # default, on another ledger or network) would replace the only proof of a root already landed.
+    taken = held and (
+        f"{tree_out} holds the tree of epoch {held.epoch}'s anchor ({held.ledger} on {held.network}, "
+        f"tx {held.tx}); pass --tree to write this one elsewhere"
+    )
+    out = _anchor_tree(tree, ledger, epoch, tree_out, network, rpc_url, account, tree_taken=taken)
     from datetime import UTC, datetime
 
     record = AnchorRecord(

@@ -383,6 +383,39 @@ def test_each_anchor_takes_the_posted_teasers_no_earlier_anchor_holds(mint):
     assert anchor_leaves(teaser_drafts(drafts, PID), anchors.load(PID)) == leaves[1:]
 
 
+def test_anchoring_never_overwrites_a_recorded_anchors_tree(mint, monkeypatch):
+    """Epoch 1's tree is the only proof of its landed root: anchoring epoch 1 again where the chain
+    allows it (another ledger or network) must not write the new tree over it."""
+    from typer.testing import CliRunner
+
+    from argus_mint import cli, networks
+
+    build, root, store, tmp = mint
+    c = build()
+    for d in (teaser(c, root, store, "T1"), teaser(c, root, store, "T2", scene="shoreline")):
+        c.post(f"/drafts/{d['id']}/posted", json=post_body(d["draft"]["image_sha256"]), headers=POSTER_AUTH)
+    drafts = DraftStore(tmp / "drafts")
+    anchors = AnchorStore(tmp / "anchors")
+    first = anchor_leaves(teaser_drafts(drafts, PID), ())[:1]
+    kept = anchors.default_tree(PID, 1)
+    kept.parent.mkdir(parents=True)
+    anchors.add(PID, _record(1, first, kept))
+    before = kept.read_bytes()
+
+    class FreshLedger:  # a ledger where epoch 1 is still free, as on a new deployment
+        @staticmethod
+        def contract(w3, name, address):
+            root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
+            return type("Ledger", (), {"functions": type("F", (), {"root": staticmethod(root_of)})})()
+
+    monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
+    args = ["--drafts", str(tmp / "drafts"), "--anchors", str(tmp / "anchors")]
+    r = CliRunner().invoke(cli.app, ["teasers", "anchor", PID, "--ledger", SIGNER.address, "--epoch", "1", *args])
+    assert kept.read_bytes() == before
+    assert r.exit_code == 1 and "holds the tree of epoch 1" in r.output
+    assert anchors.load(PID)[0].tree == str(kept)
+
+
 def test_export_writes_the_reviewed_png_and_its_record(mint):
     from argus_mint.backgrounds import BackgroundStore
 
