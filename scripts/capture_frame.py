@@ -280,7 +280,7 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     old_png = png_path.read_bytes() if png_path.is_file() else None
     tmp: Path | None = None
     replaced = False
-    try:  # from the first write on: whatever fails, the finally below puts the PNG back
+    try:  # from the first write on: whatever fails (a write, stat, mkstemp), the finally below puts the PNG back
         _swap_in(png_path, png)
         # mkstemp makes the file 0600: give it the old YAML's mode, or the PNG's (just written, so the umask's).
         mode = (yaml_path if yaml_path.is_file() else png_path).stat().st_mode & 0o777

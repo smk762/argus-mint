@@ -290,6 +290,31 @@ def test_capture_leaves_nothing_behind_when_the_frame_wont_validate(spec):
         capture_frame.capture(spec, renderer=stub_renderer())
 
 
+def test_capture_rolls_the_png_back_when_it_fails_before_the_yaml_is_written(spec, monkeypatch):
+    """A failure between the PNG write and the YAML (stat, mkstemp, a short write) still restores the PNG."""
+    png, frame = capture_frame.capture(spec, renderer=stub_renderer())  # a draft to recapture
+    before = frame.read_text(), png.read_bytes()
+
+    def no_temp(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    def other_art(html: Path, width: int, height: int):  # same size, other pixels: a new PNG would differ
+        im = Image.new("RGBA", (width, height), (200, 10, 10, 255))
+        out = io.BytesIO()
+        im.save(out, format="PNG")
+        return capture_frame.Rendered(png=out.getvalue(), loaded=[html.parent / "page.css"], versions={})
+
+    monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_temp)
+    with pytest.raises(OSError, match="No space left"):
+        capture_frame.capture(spec, renderer=other_art)
+    assert (frame.read_text(), png.read_bytes()) == before
+    png.unlink()
+    frame.unlink()
+    with pytest.raises(OSError, match="No space left"):  # a first capture leaves no PNG behind
+        capture_frame.capture(spec, renderer=other_art)
+    assert not list(spec.parent.parent.glob("test-feed-v1.*"))
+
+
 def test_without_playwright_the_script_says_how_to_install_it(spec, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "playwright", None)
     monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
