@@ -3,6 +3,9 @@
 The pinning service is an open choice (self-hosted node or a provider), so callers
 depend on the :class:`Pinner` protocol. Two implementations ship: :class:`KuboPinner`
 for a self-hosted Kubo node's RPC API, and :class:`LocalPinner` for tests and dry runs.
+
+:class:`LocalPinner`'s CIDs equal IPFS's only for single-chunk files; a Kubo ``add`` of a larger
+file returns a dag-pb CID (``bafybei…``), which is expected.
 """
 
 from __future__ import annotations

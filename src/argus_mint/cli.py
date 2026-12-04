@@ -1,4 +1,8 @@
-"""Command-line interface (the ``cli`` extra): ``argus-mint`` or ``python -m argus_mint``."""
+"""Command-line interface (the ``cli`` extra): ``argus-mint`` or ``python -m argus_mint``.
+
+The CLI logs to stderr; every result is JSON on stdout. ``submit``, ``freeze`` and ``anchor``
+check what the contract would refuse before asking for a password or spending gas.
+"""
 
 from __future__ import annotations
 

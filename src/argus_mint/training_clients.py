@@ -5,6 +5,22 @@ and argus-proof. Each sends exactly what the sibling's server takes and returns 
 None of the four takes a token: they sit on a private network and refuse cross-site browser
 writes by ``Origin``, which a server-to-server call doesn't send. Long calls (a scan, a batch of
 captions, a proof run) block until the sibling answers, so their timeouts are long.
+
+What the siblings can't do, which ``training`` works around:
+
+- curator: ``/scan/{id}/select`` returns rows in scan order (mint ranks them by the scan's face
+  distances), has no train/held-out split, and no consistency measure without a face.
+  ``require_adult`` needs ``faces.mivolo``.
+- lens: ``/caption/folder`` and its sidecars hold the ``identity`` caption (``target_category``
+  can't name ``training``), so mint uses ``/caption/batch`` and writes ``<stem>.txt`` itself.
+- forge: ``/run`` only runs a config ``/config`` wrote (``dry_run: false``); with training off
+  (``ARGUS_FORGE_READONLY``, its default) ``/config`` silently previews and ``/run`` is 403. No
+  route returns the LoRA: it is ``<export>/forge/kohya/output/<output_name>.safetensors``. Runs
+  live in memory, and forge trains every image under the export, so references live in a
+  separate export.
+- proof: no ``POST /run`` and no job route, so mint passes its own ``run_id`` and reads
+  ``/report/{run}``. References are ``<export>/references/`` of an export under
+  ``ARGUS_PROOF_EXPORTS_DIR``. Scorers and gate can't be chosen per run.
 """
 
 from __future__ import annotations

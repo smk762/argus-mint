@@ -21,6 +21,9 @@ seed around; the art is pinned in the token's provenance, so anyone can recomput
 and two teasers on the same background with the same frame get the same grain, as they should.
 
 Needs Pillow (the ``frames`` extra); no I/O.
+
+The browser's SVG preview can't draw effects; argus-assay says so, and the baked PNG is what's
+reviewed.
 """
 
 from __future__ import annotations

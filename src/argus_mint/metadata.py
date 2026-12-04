@@ -11,6 +11,10 @@ refreshes live attributes.
 A teaser minted as a Card has the same document, with a :class:`TeaserProvenance` (``kind:
 "teaser"``) in place of a card's :class:`Provenance`, and an asset id derived from its project
 and number (:func:`teaser_asset_id`). A card's document is unchanged by teasers.
+
+**Hash stability.** Every field added to provenance or templates is left out while unset
+(``exclude_none``), so cards minted before it existed hash as before. Keep it that way for any
+new field: a minted card's hash must never change.
 """
 
 from __future__ import annotations

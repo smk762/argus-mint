@@ -13,7 +13,8 @@ With auto-moderation on, the moderator's approval can come from the platform's c
 always reviews in person.
 
 :func:`check_publishable` is the gate ``argus-mint publish`` runs before pinning or signing.
-Reviews stay in the draft file; they are not written into the public metadata.
+Reviews, ``auto_check`` and ``made_with`` stay in the draft file; they are never written into the
+public metadata or provenance.
 """
 
 from __future__ import annotations
