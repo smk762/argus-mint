@@ -770,10 +770,15 @@ def _anchor_tree(
         raise _fail(f"epoch {epoch} is already anchored (root {hex0x(bytes(root))}, {count} leaves)")
     if tree_taken:
         raise _fail(tree_taken)
+    sender = _sender(account)  # before the dump: a bad account leaves no tree behind to block a retry
     if tree_out is not None:  # written before sending, so a landed anchor always has its tree
         tree_out.parent.mkdir(parents=True, exist_ok=True)
-        tree_out.write_text(json.dumps(tree.dump(), indent=2) + "\n")
-    sender = _sender(account)
+        staged = tree_out.with_name(f".{tree_out.name}.{os.getpid()}.tmp")
+        try:  # staged and renamed, so a failed write leaves no half a tree at tree_out
+            staged.write_text(json.dumps(tree.dump(), indent=2) + "\n")
+            os.replace(staged, tree_out)
+        finally:
+            staged.unlink(missing_ok=True)
     receipt = _transact(chain, w3, c, c.functions.anchor(epoch, tree.root, len(tree)), sender)
     return {
         **_tx(net, receipt, sender),

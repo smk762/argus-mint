@@ -342,6 +342,10 @@ class PosingDarkroom(InpaintingDarkroom):
             record["people"][0]["keypoints"] = keypoints(shift=3.0)
         if self.wrong == "area":
             record["area"] = [0, 0, 1024, 1024]
+        if self.wrong == "area-number":
+            record["area"] = 7
+        if self.wrong == "controlnet-name":
+            record["controlnet"] = "openpose.safetensors"  # a name, not darkroom's {name, sha256}
         if self.wrong == "strength":
             record["strength"] = 0.3
         if self.wrong == "undrawn":
@@ -365,6 +369,7 @@ def _client(fake) -> DarkroomClient:
         ("photo", "took the pose from a photo"),
         ("ignored", "darkroom ignored the pose"),
         ("area", "drew the pose in a different area"),
+        ("area-number", "drew the pose in a different area"),
         ("strength", "held the pose at strength 0.3, not 0.8"),
         ("undrawn", "the pose wasn't drawn"),
     ],
@@ -375,6 +380,14 @@ def test_an_image_is_accepted_only_when_darkrooms_record_names_the_pose_that_was
     assert (result.outcome == "ok") is (detail is None)
     if detail is not None:
         assert detail in result.detail
+
+
+def test_a_controlnet_recorded_other_than_as_darkroom_records_it_is_a_mismatch() -> None:
+    req, init, _ = _parts()
+    asked = req.model_copy(update={"pose": req.pose.model_copy(update={"controlnet": "openpose.safetensors"})})
+    assert _client(PosingDarkroom("passed")).generate(asked, init=init).outcome == "ok"
+    result = _client(PosingDarkroom("passed", wrong="controlnet-name")).generate(asked, init=init)
+    assert result.outcome == "error" and "a different ControlNet" in result.detail
 
 
 def test_a_pose_nobody_sent_is_an_error() -> None:

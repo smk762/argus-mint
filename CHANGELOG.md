@@ -26,6 +26,8 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- **`anchor` and `teasers anchor` resolve the sender before writing the tree**, and write it staged and renamed: a missing or bad account used to leave a tree dump behind, which `teasers anchor` then refused to write over on the retry.
+- **darkroom's pose record is read defensively**: an `area` that isn't a list or a `controlnet` that isn't an object is reported as a mismatch (the image is refused) instead of crashing the check.
 - **`teasers anchor` no longer overwrites a recorded anchor's tree.** The tree is written before the transaction, and its default path is `epoch-<N>-tree.json`, so anchoring an epoch the chain still allows (another ledger or network) replaced the only proof of a root already landed. A tree path any record in `anchors.json` names is now refused before anything is sent; `--tree` writes the new one elsewhere.
 - **`scripts/capture_frame.py` never truncates the old overlay.** The PNG was written in place, so a write that failed partway left a truncated overlay, and the rollback rewrote it in place the same way. Both writes now stage the bytes beside the target and rename them over it, keeping the old file's mode.
 

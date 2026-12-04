@@ -287,11 +287,16 @@ def _check_pose(got: Any, req: RenderRequest) -> str | None:
         return "darkroom read the pose in a different frame"
     if got.get("strength") != req.pose.strength:
         return f"darkroom held the pose at strength {got.get('strength')}, not {req.pose.strength}"
-    if tuple(got.get("area") or ()) != req.pose.area:
+    area = got.get("area")
+    if not isinstance(area, list | tuple) or tuple(area) != req.pose.area:
         return "darkroom drew the pose in a different area"
     if (got.get("hands"), got.get("face"), got.get("fit")) != (req.pose.hands, req.pose.face, req.pose.fit):
         return "darkroom drew the pose with other options"
-    if req.pose.controlnet and (got.get("controlnet") or {}).get("name") != req.pose.controlnet:
+    controlnet = got.get("controlnet")
+    if (
+        req.pose.controlnet
+        and (controlnet.get("name") if isinstance(controlnet, dict) else None) != req.pose.controlnet
+    ):
         return "darkroom used a different ControlNet"
     if not isinstance(got.get("control"), dict):
         return "darkroom's record names no control image: the pose wasn't drawn"
