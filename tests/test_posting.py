@@ -416,6 +416,34 @@ def test_anchoring_never_overwrites_a_recorded_anchors_tree(mint, monkeypatch):
     assert anchors.load(PID)[0].tree == str(kept)
 
 
+def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkeypatch):
+    """The sender is resolved before the tree is written: a missing account fails with nothing on disk,
+    so the retry with an account isn't refused for a tree path a failed run left behind."""
+    from typer.testing import CliRunner
+
+    from argus_mint import cli, networks
+    from argus_mint.keys import KEY_ENV
+
+    build, root, store, tmp = mint
+    c = build()
+    d = teaser(c, root, store, "T1")
+    c.post(f"/drafts/{d['id']}/posted", json=post_body(d["draft"]["image_sha256"]), headers=POSTER_AUTH)
+
+    class FreshLedger:  # epoch 1 is free
+        @staticmethod
+        def contract(w3, name, address):
+            root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
+            return type("Ledger", (), {"functions": type("F", (), {"root": staticmethod(root_of)})})()
+
+    monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
+    monkeypatch.delenv(KEY_ENV, raising=False)
+    args = ["--drafts", str(tmp / "drafts"), "--anchors", str(tmp / "anchors")]
+    r = CliRunner().invoke(cli.app, ["teasers", "anchor", PID, "--ledger", SIGNER.address, "--epoch", "1", *args])
+    assert r.exit_code == 2 and "needs a sending account" in r.output
+    tree = AnchorStore(tmp / "anchors").default_tree(PID, 1)
+    assert not tree.exists() and not (tree.parent.exists() and any(tree.parent.iterdir()))
+
+
 def test_export_writes_the_reviewed_png_and_its_record(mint):
     from argus_mint.backgrounds import BackgroundStore
 

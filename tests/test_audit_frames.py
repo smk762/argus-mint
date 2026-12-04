@@ -98,13 +98,16 @@ def test_the_frame_yaml_gets_the_files_usual_mode(spec):
 def test_a_failure_after_the_png_is_written_puts_the_old_png_back(spec, monkeypatch):
     png, frame = capture_frame.capture(spec, renderer=renderer())
     before_png, before_yaml = png.read_bytes(), frame.read_text()
+    on_disk_at_failure = []
 
-    def no_fds(**_kw):
+    def no_fds(**_kw):  # the YAML's temp file: the new PNG is already in place by now
+        on_disk_at_failure.append(png.read_bytes())
         raise OSError(24, "EMFILE")
 
     monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_fds)
     with pytest.raises(OSError):
         capture_frame.capture(spec, renderer=renderer(_recoloured()))
+    assert on_disk_at_failure and on_disk_at_failure[0] != before_png  # it was replaced, so the rollback ran
     assert png.read_bytes() == before_png and frame.read_text() == before_yaml  # the draft still matches its overlay
     assert not list(png.parent.glob(".*.tmp"))
 
