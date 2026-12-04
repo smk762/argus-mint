@@ -15,6 +15,11 @@ argus-mint's render protocol:
 Requests never use darkroom's Ollama expansion (that would replace the template's prompt,
 breaking hard rules 1 and 7), always name the enforcing policy (default ``default``, the
 SFW policy), and the returned record is checked to be the render that was asked for.
+
+Calls are server to server, so they send no ``Origin``, which darkroom's write guard allows.
+Only safety rejections are retried with a new seed (``derive_seed(seed, n)``); transport retries
+belong inside this client. A template's ``width``/``height`` go inside ``sampling``; match the
+render's aspect to the frame's art window, because the compositor crops the art to cover it.
 """
 
 from __future__ import annotations

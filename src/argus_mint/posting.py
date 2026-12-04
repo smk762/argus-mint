@@ -13,6 +13,10 @@ both or neither; nothing here changes the draft's image or its reviews.
   (:mod:`argus_mint.merkle`). The tree and an :class:`AnchorRecord` are kept under the anchors
   directory (``ARGUS_MINT_ANCHORS_DIR``), one directory per project, outside any repository.
 - **Export**: ``argus-mint export`` writes each teaser's reviewed PNG and its record.
+
+Posting is pulled, never pushed: argus-herald polls ``GET /posts/ready`` and reports each post
+back. An anchor's tree is written before its transaction is sent and its record after it lands,
+so a landed root always has its tree.
 """
 
 from __future__ import annotations

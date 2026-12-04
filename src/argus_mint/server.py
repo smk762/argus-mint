@@ -32,6 +32,12 @@ sha256, and its nonce works once. Neither role can act as the other. The poster 
 Reads are open to the configured CORS origins. Writes from any other browser origin are
 refused (cortex's ``WriteGuard``: CORS alone is not a write boundary), and with
 ``ARGUS_MINT_READ_ONLY=1`` every write is refused. The server binds to localhost by default.
+
+State a deployment should know: open owner challenges live in memory (single use, ten minutes),
+so a restart voids them. Samples and background jobs run on one background thread and are never
+pinned; a job a restart left queued or running reads as failed. Approving a catalogue file
+rewrites its YAML (``catalogue``), so the served directories must be writable, and the approval
+leaves a file change to commit.
 """
 
 from __future__ import annotations

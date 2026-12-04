@@ -28,6 +28,11 @@ inpainted art at its input's size. So the area is the crop in the art's own pixe
 proof's ``CropBox`` takes. That is checked rather than assumed: art of another size, or with an
 EXIF orientation (proof crops after applying it), is an ``error``, and proof's echo of the crop
 must be the crop sent.
+
+**proof's ``POST /score``** takes no token and stores nothing. 400/404/422 are refusals
+(``error``). The ``identity`` scorer reads ``None`` without a face, or for a ``target_category``
+other than ``identity``. proof's ``/health.capabilities`` lists ``score`` unless proof is
+read-only.
 """
 
 from __future__ import annotations

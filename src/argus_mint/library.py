@@ -11,6 +11,7 @@ entry is what the card's template would render now, so :func:`check_entry` requi
 approved template, given the entry's variables, seed and checkpoint, to produce the very
 request the entry was rendered from (template hash aside: approving a draft template changes its
 hash, not its prompt). The draft then records the entry, and its provenance is that of a render.
+Thumbnails are previews only, never a card's image.
 """
 
 from __future__ import annotations

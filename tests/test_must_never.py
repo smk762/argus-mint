@@ -1,4 +1,4 @@
-"""Checks for rows of CLAUDE.md's "Must never happen" table that no behaviour test covers.
+"""Checks for rows of INVARIANTS.md (and CLAUDE.md's "Must never happen" gaps) that no behaviour test covers.
 
 Each test names the rule it holds. If one fails, the rule was broken: fix the change, not the test.
 """
@@ -88,7 +88,7 @@ def test_no_cli_option_takes_a_key():
 
 
 # OpenZeppelin v5.4.0. OZ >= 5.5 emits `clz`, which needs Osaka; bump this, the submodule and
-# evm_version together, and only after checking Base runs Osaka (CLAUDE.md, Settled decisions).
+# evm_version together, and only after checking Base runs Osaka (docs/adr/0011).
 OZ_V5_4_0 = "c64a1edb67b6e3f4a15cca8909c9482ad33a02b0"
 
 
