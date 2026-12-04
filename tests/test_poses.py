@@ -149,7 +149,9 @@ def test_a_poses_hash_covers_its_keypoints_and_ignores_review_fields() -> None:
     pose = Pose.model_validate(pose_doc())
     approved = Pose.model_validate(pose_doc(status="approved", approved_by="a", approved_at="2026-11-18"))
     assert pose.hash() != approved.hash()  # approved_by and approved_at are part of the file, as for every kind
-    assert pose.hash() == Pose.model_validate(pose_doc(status="draft")).hash()
+    retired = Pose.model_validate(pose_doc(status="retired", approved_by="a", approved_at="2026-11-18"))
+    assert retired.hash() == approved.hash()  # status isn't: retiring a pose leaves its hash as it was
+    assert approved.keypoints_sha256() == retired.keypoints_sha256() == pose.keypoints_sha256()  # none of them are
     moved = Pose.model_validate(pose_doc(keypoints=keypoints(shift=1.0)))
     assert moved.hash() != pose.hash() and moved.keypoints_sha256() != pose.keypoints_sha256()
     assert pose.keypoints_sha256() == hashlib.sha256(canonical(keypoints())).hexdigest()
