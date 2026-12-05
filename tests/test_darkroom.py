@@ -269,6 +269,21 @@ def test_unreachable_is_an_error(tdoc):
     assert c.generate(fill(Template.model_validate(tdoc), VALUES, 1)).outcome is Outcome.ERROR
 
 
+def test_a_refused_request_is_a_recorded_error_not_a_crash(tdoc):
+    from argus_mint.render import RenderError, render_requests
+
+    c = DarkroomClient(client=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(400, json={"detail": "no workflow takes 2 LoRAs"})
+    )))  # fmt: skip
+    t = Template.model_validate(tdoc)
+    res = c.generate(fill(t, VALUES, 1))
+    assert res.outcome is Outcome.ERROR and "refused the request" in res.detail and "2 LoRAs" in res.detail
+    # the render loop records the attempt and raises its own error, so a batch job carries on
+    with pytest.raises(RenderError) as e:
+        render_requests(c, lambda s: fill(t, VALUES, s), 1, 3, label="refused")
+    assert len(e.value.attempts) == 1
+
+
 def test_preflight(tdoc):
     out = client(FakeDarkroom()).preflight(fill(Template.model_validate(tdoc), VALUES, 1))
     assert out["outcome"] == "ok"
