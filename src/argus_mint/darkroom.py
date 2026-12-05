@@ -478,7 +478,8 @@ class DarkroomClient:
                 else:
                     if resp.status_code == 400:
                         resp.read()
-                        raise DarkroomError(f"darkroom refused the request: {resp.text}")
+                        # an error result like any other, so the render loop records the attempt
+                        return f"darkroom refused the request: {resp.text}"
                     resp.raise_for_status()
                     for event, data in _sse_events(resp.iter_lines()):
                         if event == "complete":

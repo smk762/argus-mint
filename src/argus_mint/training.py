@@ -754,7 +754,14 @@ def _forge_lora(
     forge reports it on the run (``lora``: ``export_path`` relative to the export, ``sha256``), read
     from the config the trainer ran. A forge from before that field has no ``lora`` key at all: then
     the path is kohya's layout and there is no sha256 to check against.
+
+    forge's ``/run`` takes no config: it runs the one ``/config`` last wrote for the export. So the run
+    is checked against the config mint wrote and recorded: the same export, and a LoRA by its
+    ``output_name``. Another ``/config`` for the export in between would show here, and is refused.
     """
+    ran = state.get("export_dir")
+    if ran is not None and ran != train_export:
+        raise TrainingError(f"forge run {run_id} trained export {ran!r}, not {train_export!r}")
     if "lora" not in state:
         return ctx.exports_dir / train_export / "forge" / "kohya" / "output" / f"{output_name}.safetensors", None
     lora = state["lora"]
@@ -764,6 +771,8 @@ def _forge_lora(
     rel = lora.get("export_path")
     if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
         raise TrainingError(f"forge run {run_id} wrote its LoRA outside the export ({rel!r})")
+    if Path(rel).name != f"{output_name}.safetensors":
+        raise TrainingError(f"forge run {run_id} trained {Path(rel).name}, not the config's {output_name}.safetensors")
     return ctx.exports_dir / train_export / rel, lora.get("sha256")
 
 

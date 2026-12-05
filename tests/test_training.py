@@ -118,7 +118,7 @@ class FakeForge:
     """``report``: how a succeeded run reports its LoRA. ``lora`` (forge >= #52: ``lora`` on the run, written
     away from kohya's default layout so the test proves mint follows it), ``legacy`` (no ``lora`` key: an
     older forge), ``none`` (``lora`` null, as when the trainer left no file), ``bad_sha`` (a sha256 that
-    doesn't match the file)."""
+    doesn't match the file), ``other_config`` (the run executed a config with another output name)."""
 
     def __init__(
         self, exports: Path, *, enabled: bool = True, end: str = "succeeded", write: bool = True, report: str = "lora"
@@ -156,7 +156,8 @@ class FakeForge:
             state["status"] = self.end
             if self.end == "succeeded" and self.write:
                 sub = "output" if self.report == "legacy" else "elsewhere"
-                rel = f"forge/kohya/{sub}/{self.output}.safetensors"
+                name = "someone-elses" if self.report == "other_config" else self.output
+                rel = f"forge/kohya/{sub}/{name}.safetensors"
                 out = self.exports / state["export_dir"] / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 data = b"lora weights " + run_id.encode()
@@ -497,7 +498,12 @@ def test_train_uses_the_lora_forge_reports(world):
 
 @pytest.mark.parametrize(
     ("report", "error"),
-    [("none", "trained no LoRA: the trainer exited 0"), ("bad_sha", "hashes differently")],
+    [
+        ("none", "trained no LoRA: the trainer exited 0"),
+        ("bad_sha", "hashes differently"),
+        # another /config for the export landed between mint's and its /run: the run isn't the recorded one
+        ("other_config", "trained someone-elses.safetensors, not the config's"),
+    ],
 )
 def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, error):
     _, _, exports, loras = world
