@@ -204,7 +204,16 @@ def _frame_yaml(header: str, frame: dict[str, Any], png_name: str) -> str:
             out.append(f"{k}: {flow(v)}")
         else:
             out.append(yaml.safe_dump({k: v}, allow_unicode=True, width=10**6).strip())
-    return header + "\n".join(out) + "\n"
+    body = "\n".join(out) + "\n"
+    # Keys go in as written (to keep the hand-written layout), so check they read back as themselves:
+    # a key YAML reads as another type (`on`, `no`) or as structure (`a: b`, `#`) is refused.
+    try:
+        faithful = yaml.safe_load(body) == doc
+    except yaml.YAMLError:
+        faithful = False
+    if not faithful:
+        raise CaptureError("the frame's keys aren't plain names: YAML would read them back as something else")
+    return header + body
 
 
 def load_spec(spec_path: Path) -> dict[str, Any]:
@@ -266,9 +275,21 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     for other in sorted([*yaml_path.parent.glob("*.yaml"), *yaml_path.parent.glob("*.yml")]):
         if other == yaml_path:
             continue
+        # Fail closed: a sibling that can't be read, or that doesn't parse but names this PNG, may be
+        # a reviewed frame whose overlay this would overwrite.
         try:
-            doc = yaml.safe_load(other.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
+            raw = other.read_text(encoding="utf-8")
+        except (OSError, ValueError) as e:
+            raise CaptureError(
+                f"{other.name} can't be read ({e}), so it may be a reviewed frame naming {png_path.name}"
+            ) from e
+        try:
+            doc = yaml.safe_load(raw)
+        except yaml.YAMLError as e:
+            if png_path.name in raw:
+                raise CaptureError(
+                    f"{other.name} names {png_path.name} but doesn't parse, so whether it is reviewed is unknown"
+                ) from e
             continue
         if isinstance(doc, dict) and doc.get("overlay") == png_path.name and doc.get("status", "draft") != "draft":
             raise CaptureError(
