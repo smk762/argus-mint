@@ -41,17 +41,19 @@ ENV ARGUS_MINT_TEMPLATES_DIR=/app/templates \
     ARGUS_MINT_SAMPLES_DIR=/data/samples \
     ARGUS_MINT_BACKGROUNDS_DIR=/data/backgrounds
 # gpu-tenant.yaml is in /app (COPY . .), where argus-cortex looks for the GPU tenant manifest.
+# .dockerignore keeps .git, .env files, keys and keystores out of the build context, so out of the image.
 
 # Run unprivileged: uid/gid 1000, the usual first host user, so bind mounts stay writable without
 # a chown. The service writes reviews and guard verdicts into the reviewed files (templates, frames,
 # bios, projects), its default library/ and training/ under /app, and everything under /data, so
-# the user owns those; the code stays root-owned. The suite file's group (8120) comes from
-# compose's group_add. /data is made and chowned before VOLUME, so a new volume starts owned by mint.
+# the user owns those, chowned after the COPY so the copied files are included. /app itself, the
+# code and gpu-tenant.yaml stay root-owned. The suite file's group (8120) comes from compose's
+# group_add. /data is made and chowned before VOLUME, so a new volume starts owned by mint.
 RUN groupadd --gid 1000 mint \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/mint --shell /usr/sbin/nologin mint \
-    && mkdir -p /data \
-    && chown mint:mint /app /data \
-    && chown -R mint:mint /app/templates /app/frames /app/bios /app/projects
+    && mkdir -p /data /app/library /app/training \
+    && chown mint:mint /data \
+    && chown -R mint:mint /app/templates /app/frames /app/bios /app/projects /app/library /app/training
 ENV HOME=/home/mint
 USER mint
 

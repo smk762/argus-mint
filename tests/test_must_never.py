@@ -115,35 +115,156 @@ def test_openzeppelin_and_evm_version_move_together():
     assert tree[2] == OZ_V5_4_0, "OpenZeppelin moved: move evm_version with it (and this pin)"
 
 
-def test_kubo_rpc_is_published_on_localhost_only_by_default():
-    """The Kubo RPC (5001) is admin-level: compose publishes it on 127.0.0.1 unless overridden."""
+def _rpc_problems(ports: list) -> list[str]:
+    """Each kubo port mapping that could publish the RPC (5001) beyond loopback."""
+    bad = []
+    for p in ports:
+        if isinstance(p, dict):  # long syntax
+            if int(p.get("target", 0)) == 5001 and p.get("host_ip") != "127.0.0.1":
+                bad.append(str(p))
+        elif str(p).rsplit(":", 1)[-1].split("/")[0] == "5001" and not re.fullmatch(
+            r"127\.0\.0\.1:(\$\{[A-Z_]+:-\d+\}|\d+):5001(/tcp)?", str(p)
+        ):
+            bad.append(str(p))
+    return bad
+
+
+def test_kubo_rpc_is_published_on_localhost_only():
+    """The Kubo RPC (5001) is admin-level: compose publishes it on 127.0.0.1, and the environment can
+    move only its port, never its address."""
     compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
     ports = compose["services"]["kubo"]["ports"]
-    rpc = [p for p in ports if str(p).endswith(":5001")]
-    assert rpc and all(re.fullmatch(r"\$\{[A-Z_]+:-127\.0\.0\.1:5001\}:5001", p) for p in rpc), rpc
+    assert any(str(p).endswith(":5001") for p in ports), "kubo's RPC isn't published at all"
+    assert _rpc_problems(ports) == []
+    # what the check refuses: an address from the environment, all interfaces, the long syntax without one
+    assert _rpc_problems(["${IPFS_API_PUBLISH:-127.0.0.1:5001}:5001", "0.0.0.0:5001:5001", "5001:5001", "5001",
+                          {"target": 5001, "published": 5001}]) == [  # fmt: skip
+        "${IPFS_API_PUBLISH:-127.0.0.1:5001}:5001", "0.0.0.0:5001:5001", "5001:5001", "5001",
+        "{'target': 5001, 'published': 5001}",
+    ]  # fmt: skip
+
+
+def _instructions(dockerfile: str) -> list[tuple[str, str]]:
+    """``(KEYWORD, arguments)`` for each Dockerfile instruction, as Docker reads them: keywords in any
+    case and indented or not, backslash continuations joined, comment and blank lines dropped."""
+    out: list[tuple[str, str]] = []
+    buf = ""
+    for line in dockerfile.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.endswith("\\"):
+            buf += s[:-1] + " "
+            continue
+        keyword, _, args = (buf + s).partition(" ")
+        out.append((keyword.upper(), " ".join(args.split())))
+        buf = ""
+    return out
 
 
 def _users(dockerfile: str) -> list[str]:
-    return re.findall(r"^USER\s+(\S+)", dockerfile, flags=re.MULTILINE)
+    return [args.split()[0] for keyword, args in _instructions(dockerfile) if keyword == "USER" and args]
+
+
+WRITABLE = ("/app/templates", "/app/frames", "/app/bios", "/app/projects", "/app/library", "/app/training")
+
+
+def _unprivileged_problems(dockerfile: str) -> list[str]:
+    """Why an image built from ``dockerfile`` would run as root, or its user couldn't write what the
+    service writes (the reviewed files, library/ and training/ under /app, and /data), or could write
+    more (/app itself, where the code and gpu-tenant.yaml are)."""
+    ins = _instructions(dockerfile)
+    keywords = [k for k, _ in ins]
+    users = _users(dockerfile)
+    if not users:
+        return ["the Dockerfile sets no USER, so the service runs as root"]
+    problems = []
+    if users[-1] != "mint":
+        problems.append(f"the Dockerfile ends on USER {users[-1]}, not mint")
+    last_user = max(i for i, k in enumerate(keywords) if k == "USER")
+    if "CMD" not in keywords or last_user > keywords.index("CMD"):
+        problems.append("USER must come before CMD")
+    runs = [(i, a) for i, (k, a) in enumerate(ins) if k == "RUN"]
+    if not any(re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint", a) for _, a in runs):
+        problems.append("no useradd of mint as uid 1000 with /home/mint")
+    owned: dict[str, int] = {}  # path -> the instruction that chowns it to mint
+    for i, a in runs:
+        for cmd in a.split("&&"):
+            words = cmd.split()
+            if words[:1] == ["chown"]:
+                args = [w for w in words[1:] if not w.startswith("-")]
+                if args and args[0] in ("mint:mint", "mint", "1000:1000"):
+                    owned |= dict.fromkeys(args[1:], i)
+    if "/app" in owned or "/app/" in owned:
+        problems.append("mint owns /app itself, so it could replace the code or gpu-tenant.yaml beside it")
+    copies = [i for i, (k, a) in enumerate(ins) if k in ("COPY", "ADD") and not a.startswith("--from")]
+    for d in WRITABLE:
+        if d not in owned:
+            problems.append(f"{d} isn't chowned to mint")
+        elif copies and owned[d] < max(copies):
+            problems.append(f"{d} is chowned before the last COPY/ADD, so the copied files stay root's")
+    if "/data" not in owned:
+        problems.append("/data isn't chowned to mint")
+    elif "VOLUME" in keywords and owned["/data"] > keywords.index("VOLUME"):
+        problems.append("chown /data before VOLUME, or a new volume starts root-owned")
+    return problems
 
 
 def test_the_image_runs_unprivileged():
     """The service image ends on a non-root USER, set before the CMD, and that user owns what the
-    service writes: the reviewed files under /app (reviews and guard verdicts go into them) and /data."""
-    text = (ROOT / "Dockerfile").read_text()
-    users = _users(text)
-    assert users, "the Dockerfile sets no USER, so the service runs as root"
-    assert users[-1].split(":")[0] not in ("root", "0"), f"the Dockerfile ends on USER {users[-1]}"
-    assert users[-1] == "mint"
-    assert text.rindex("\nUSER mint") < text.index("\nCMD "), "USER must come before CMD"
-    assert re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint", text)
-    assert "chown mint:mint /app /data" in text
-    for d in ("templates", "frames", "bios", "projects"):
-        assert f"/app/{d}" in text.split("chown -R mint:mint", 1)[1].splitlines()[0], d
-    assert text.index("chown mint:mint /app /data") < text.index("\nVOLUME /data"), "chown /data before VOLUME"
+    service writes: the reviewed files under /app (reviews and guard verdicts go into them), its
+    library/ and training/, and /data; never /app itself."""
+    assert _unprivileged_problems((ROOT / "Dockerfile").read_text()) == []
+
+
+GOOD = """FROM python:3.12-slim
+COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /bin/
+WORKDIR /app
+COPY . .
+RUN useradd --uid 1000 --gid 1000 --create-home --home-dir /home/mint mint \\
+    && mkdir -p /data && chown mint:mint /data \\
+    && chown -R mint:mint /app/templates /app/frames /app/bios \\
+       /app/projects /app/library /app/training
+USER mint
+VOLUME /data
+CMD ["argus-mint", "serve"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "problem"),
+    [
+        (GOOD + "user root\n", "ends on USER root"),  # Docker reads keywords in any case
+        (GOOD + "  USER 0\n", "ends on USER 0"),  # and indented
+        (GOOD.replace("USER mint\n", ""), "sets no USER"),
+        (GOOD.replace("COPY . .\n", "") + "COPY . .\n", "chowned before the last COPY/ADD"),
+        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app /data"), "mint owns /app itself"),
+        (GOOD.replace(" \\\n       /app/projects", ""), "/app/projects isn't chowned"),
+    ],
+)
+def test_the_unprivileged_check_catches_each_way_back_to_root(dockerfile, problem):
+    assert _unprivileged_problems(GOOD) == []  # continuation lines are read as one instruction
+    assert any(problem in p for p in _unprivileged_problems(dockerfile)), _unprivileged_problems(dockerfile)
 
 
 def test_compose_runs_mint_as_the_image_user():
-    """compose doesn't override the image's user back to root."""
-    compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
-    assert str(compose["services"]["mint"].get("user", "mint")).split(":")[0] not in ("root", "0")
+    """compose doesn't override the image's user back to root, and with no user of its own it builds
+    this Dockerfile, whose USER (checked above) is then the one that runs."""
+    mint = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["mint"]
+    build = mint.get("build")
+    assert build in (".", {"context": "."}), f"compose builds mint from {build!r}, not this Dockerfile"
+    users = _users((ROOT / "Dockerfile").read_text())
+    user = str(mint.get("user") or (users[-1] if users else "root"))
+    assert user.split(":")[0] not in ("root", "0"), f"compose runs mint as {user}"
+
+
+SECRETS = (".git", ".env", ".env.*", "secrets", "**/*.key", "**/*.pem", "**/keystore*", "**/keystores", ".claude")
+
+
+def test_the_image_build_context_leaves_secrets_out():
+    """`COPY . .` takes the build context: .dockerignore keeps env files, keys and keystores out of the
+    image (a file deleted in a later layer is still in the image's history)."""
+    lines = [ln.strip() for ln in (ROOT / ".dockerignore").read_text().splitlines()]
+    patterns = [ln for ln in lines if ln and not ln.startswith("#")]
+    assert [p for p in SECRETS if p not in patterns] == []
+    assert [p for p in patterns if p.startswith("!")] == [], "a re-include could bring a secret back"
