@@ -15,6 +15,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from argus_mint import training
 from argus_mint.projects import load_bundle
 from argus_mint.server import Settings, create_app
 from argus_mint.server_training import TrainingClients
@@ -48,6 +49,7 @@ TRAINING = {
     "proof_seeds": 2,
 }
 URL = f"/projects/{PID}/identities/keeper/1/training"
+CURATOR_OUT = "/data/out"  # where the stub curator (like the real one) mounts the shared exports volume
 
 
 # -- stub siblings: each does what the real one does to the shared volume -----------------------------
@@ -55,7 +57,9 @@ URL = f"/projects/{PID}/identities/keeper/1/training"
 
 class FakeCurator:
     """Curator: keeps uploads in a folder, 'scans' them (distance from the file's number), keeps all but
-    ``refuse``, and exports a selection flattened into the exports volume with a manifest."""
+    ``refuse``, and exports a selection flattened into the exports volume with a manifest. Its absolute
+    paths (``exported_abs_path``, ``dest``) are its own view of that volume, mounted at ``CURATOR_OUT``,
+    as the real curator's are: mint never reads them, only the files under its own ``exports``."""
 
     def __init__(self, exports: Path, *, refuse: tuple[str, ...] = (), overlap: bool = False):
         self.exports, self.refuse, self.overlap = exports, refuse, overlap
@@ -94,9 +98,13 @@ class FakeCurator:
         for name in selection:
             (dest / name).write_bytes(self.files[name])
             rows.append({"manifest_version": "2.3", "rel_path": name, "abs_path": f"/data/images/{name}",
-                         "exported_path": name, "exported_abs_path": f"/data/out/{body['dest']}/{name}"})  # fmt: skip
+                         "exported_path": name, "exported_abs_path": f"{CURATOR_OUT}/{body['dest']}/{name}"})  # fmt: skip
         (dest / "manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-        return {"copied": len(rows), "dest": str(dest), "exported_paths": {n: n for n in selection}}
+        return {
+            "copied": len(rows),
+            "dest": f"{CURATOR_OUT}/{body['dest']}",
+            "exported_paths": {n: n for n in selection},
+        }
 
 
 class FakeLens:
@@ -118,7 +126,12 @@ class FakeForge:
     """``report``: how a succeeded run reports its LoRA. ``lora`` (forge >= #52: ``lora`` on the run, written
     away from kohya's default layout so the test proves mint follows it), ``legacy`` (no ``lora`` key: an
     older forge), ``none`` (``lora`` null, as when the trainer left no file), ``bad_sha`` (a sha256 that
-    doesn't match the file), ``other_config`` (the run executed a config with another output name)."""
+    doesn't match the file). ``write=False``: the trainer exited 0 and left no file, which forge reports as
+    ``lora`` null (an older forge, ``legacy``, just has no file where kohya's layout puts it).
+
+    ``config`` writes ``forge/kohya/config.toml`` and ``dataset.toml`` into the export as forge does, and
+    the run trains the LoRA they name. ``intrude``: fields of another ``/config`` for the same export that
+    lands between mint's and its ``/run`` (``output_name``, ``trigger``, ``base_model``)."""
 
     def __init__(
         self, exports: Path, *, enabled: bool = True, end: str = "succeeded", write: bool = True, report: str = "lora"
@@ -127,15 +140,30 @@ class FakeForge:
         self.runs: dict[str, dict] = {}
         self.keys: dict[str, str] = {}
         self.lose_answer = self.omit_export = False
+        self.intrude: dict[str, str] = {}
         self.calls: list[tuple[str, Any]] = []
         self.polls = 0
 
     def health(self):
         return {"status": "ok", "training": "enabled" if self.enabled else "disabled"}
 
+    def _forge(self, body):
+        """What forge's kohya emitter writes for ``body``, the fields mint checks."""
+        forged = self.exports / body["export_dir"] / "forge" / "kohya"
+        forged.mkdir(parents=True, exist_ok=True)
+        base = body.get("base_model", "forge-default.safetensors")
+        (forged / "config.toml").write_text(
+            f'pretrained_model_name_or_path = "{base}"\noutput_dir = "/data/out/x"\n'
+            f'output_name = "{body["output_name"]}"\n'
+        )
+        (forged / "dataset.toml").write_text(
+            f'[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "{body["trigger"]}"\n'
+        )
+        self.output = body["output_name"]
+
     def config(self, body):
         self.calls.append(("config", body))
-        self.output = body["output_name"]
+        self._forge(body)
         return {
             "trainer": "kohya",
             "export_dir": body["export_dir"],
@@ -145,6 +173,9 @@ class FakeForge:
 
     def run(self, body, idempotency_key=None):
         self.calls.append(("run", body))
+        if self.intrude:
+            last = next(b for k, b in reversed(self.calls) if k == "config")
+            self._forge(last | self.intrude)
         if idempotency_key in self.keys:  # forge's Idempotency-Key: the same request gets the run it started
             return self.runs[self.keys[idempotency_key]]
         run_id = f"forge-{len(self.runs) + 1}"
@@ -166,10 +197,11 @@ class FakeForge:
             return None
         if state["status"] == "running" and self.polls >= 2:
             state["status"] = self.end
-            if self.end == "succeeded" and self.write:
+            if self.end == "succeeded" and not self.write and self.report != "legacy":
+                state |= {"lora": None, "message": "the trainer exited 0, but forge found no LoRA where it said"}
+            elif self.end == "succeeded" and self.write:
                 sub = "output" if self.report == "legacy" else "elsewhere"
-                name = "someone-elses" if self.report == "other_config" else self.output
-                rel = f"forge/kohya/{sub}/{name}.safetensors"
+                rel = f"forge/kohya/{sub}/{self.output}.safetensors"
                 out = self.exports / state.get("export_dir", self.export) / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 data = b"lora weights " + run_id.encode()
@@ -554,8 +586,6 @@ def test_train_uses_the_lora_forge_reports(world):
     [
         ("none", "trained no LoRA: the trainer exited 0"),
         ("bad_sha", "hashes differently"),
-        # another /config for the export landed between mint's and its /run: the run isn't the recorded one
-        ("other_config", "trained someone-elses.safetensors, not the config's"),
     ],
 )
 def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, error):
@@ -566,6 +596,110 @@ def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, error):
     v = step(c, "train", expect="failed")
     assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
     assert not list(loras.rglob("*.safetensors"))
+
+
+@pytest.mark.parametrize("report", ["lora", "legacy"])
+@pytest.mark.parametrize(
+    ("intrude", "error"),
+    [
+        ({"output_name": "someone-elses"}, "ran a config for output 'someone-elses'"),
+        ({"trigger": "someone_else"}, "ran a config with trigger ['someone_else']"),
+    ],
+)
+def test_train_refuses_a_run_of_another_config_for_the_export(world, report, intrude, error):
+    """Another /config for the export landed between mint's and its /run: forge ran that one, not the one
+    mint recorded, whether or not this forge reports its LoRA."""
+    _, _, exports, loras = world
+    forge = FakeForge(exports, report=report)
+    forge.intrude = intrude
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
+    assert not list(loras.rglob("*.safetensors"))
+
+
+def test_train_refuses_a_run_on_another_base_model(world):
+    _, root, exports, loras = world
+    keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
+    approve(root)
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.intrude = {"base_model": "someone-elses-model"}
+    v = step(c, "train", expect="failed")
+    assert "trained on 'someone-elses-model', not 'sdxl-base-1.0'" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+    assert next(b for k, b in forge.calls if k == "config")["base_model"] == "sdxl-base-1.0"
+
+
+def test_train_accepts_a_run_of_the_base_model_it_asked_for(world):
+    _, root, exports, loras = world
+    keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
+    approve(root)
+    c, _sib, _ = make(world)
+    for s in STEPS[:3]:
+        step(c, s)
+    assert step(c, "train")["record"]["lora"] is not None
+
+
+@pytest.mark.parametrize(
+    ("report", "error"),
+    [("lora", "trained no LoRA: the trainer exited 0"), ("legacy", "left no mint-")],
+)
+def test_train_refuses_a_run_that_left_no_lora(world, report, error):
+    _, _, exports, loras = world
+    c, _sib, _ = make(world, forge=FakeForge(exports, write=False, report=report))
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
+
+
+def test_train_refuses_an_export_a_symlink_leads_off_the_volume(world, tmp_path_factory):
+    """The export directory itself replaced by a symlink to somewhere else: mint never trains from, or takes a
+    LoRA out of, a directory off the shared exports volume."""
+    _, _, exports, loras = world
+    c, _sib, _ = make(world)
+    for s in STEPS[:3]:
+        step(c, s)
+    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    elsewhere = tmp_path_factory.mktemp("elsewhere") / "export"
+    shutil.move(exports / train_export, elsewhere)
+    (exports / train_export).symlink_to(elsewhere, target_is_directory=True)
+    v = step(c, "train", expect="failed")
+    assert "not under the shared exports directory" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+
+
+def _ctx(exports: Path) -> Any:
+    return type("Ctx", (), {"exports_dir": exports})()
+
+
+@pytest.mark.parametrize("name", ["/etc", "../outside", "a/../../outside", ".", ""])
+def test_an_export_outside_the_exports_volume_is_refused(tmp_path, name):
+    with pytest.raises(TrainingError, match="exports directory"):
+        training._export_dir(_ctx(tmp_path), name)
+    assert training._export_dir(_ctx(tmp_path), "mint-x") == (tmp_path / "mint-x").resolve()
+
+
+def test_an_export_a_symlink_leads_out_of_the_volume_is_refused(tmp_path, tmp_path_factory):
+    (tmp_path / "mint-x").symlink_to(tmp_path_factory.mktemp("elsewhere"), target_is_directory=True)
+    with pytest.raises(TrainingError, match="not under the shared exports directory"):
+        training._export_dir(_ctx(tmp_path), "mint-x")
+
+
+@pytest.mark.parametrize("lora", ["forge/kohya/output/x.safetensors", ["x"], 1])
+def test_a_lora_forge_reports_as_no_object_is_refused(tmp_path, lora):
+    forged = tmp_path / "mint-x" / "forge" / "kohya"
+    forged.mkdir(parents=True)
+    (forged / "config.toml").write_text('output_name = "x"\n')
+    (forged / "dataset.toml").write_text('[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "t"\n')
+    config = {"export_dir": "mint-x", "output_name": "x", "trigger": "t"}
+    with pytest.raises(TrainingError, match="not an object"):
+        training._forge_lora(_ctx(tmp_path), config, "forge-1", {"export_dir": "mint-x", "lora": lora})
 
 
 def test_a_bad_lora_copy_never_reaches_the_published_path(world, monkeypatch):
@@ -608,21 +742,37 @@ def test_caption_refuses_an_image_lens_left_out(world):
 
 def test_refusals_before_anything_runs(world):
     tmp_path, root, exports, loras = world
-    c, _sib, _ = make(world)
+    siblings: list[Any] = []
+
+    def nothing_ran(*darkrooms: Stub) -> None:
+        """No record or file written, no render asked for, no sibling called."""
+        written = [p for d in ("training", "t2", "t3") if (tmp_path / d).exists() for p in (tmp_path / d).rglob("*")]
+        assert written == [] and list(exports.iterdir()) == [] and list(loras.iterdir()) == []
+        assert all(d.calls == [] for d in darkrooms)
+        assert all(s.calls == [] for s in siblings if hasattr(s, "calls"))
+
+    c, sib, darkroom = make(world)
+    siblings += sib.values()
     lamp = f"/projects/{PID}/identities/lamp/1/training/candidates"
     assert c.post(lamp, headers=AUTH).status_code == 409  # a viewpoint
+    nothing_ran(darkroom)
     assert c.post(f"/projects/{PID}/identities/keeper/9/training/candidates", headers=AUTH).status_code == 404
+    nothing_ran(darkroom)
+    bare = Stub()
     unconfigured = TestClient(create_app(
         Settings(projects_dir=root.parent, moderator_token=TOKEN, training_dir=tmp_path / "t2",
                  drafts_dir=tmp_path / "d2"),
-        darkroom=Stub(), probe_fn=lambda url: False,
+        darkroom=bare, probe_fn=lambda url: False,
     ))  # fmt: skip
     assert unconfigured.get("/health").json()["capabilities"]["identity_training"] is False
     r = unconfigured.post(f"{URL}/candidates", headers=AUTH)
     assert r.status_code == 503 and "ARGUS_MINT_CURATOR_URL" in r.json()["detail"]
+    nothing_ran(darkroom, bare)
     refused = Stub(render=["no workflow"])
-    c2, _, _ = make(world, darkroom=refused, training_dir=tmp_path / "t3")
+    c2, sib2, _ = make(world, darkroom=refused, training_dir=tmp_path / "t3")
+    siblings += sib2.values()
     assert c2.post(f"{URL}/candidates", headers=AUTH).status_code == 409
+    nothing_ran(darkroom, bare, refused)
 
 
 def test_the_record_is_kept_and_a_changed_file_is_refused(world):

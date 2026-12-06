@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import shutil
 import struct
 import time
@@ -92,10 +93,8 @@ def approve(root: Path, *, skip: tuple[str, ...] = (), refuse: str | None = None
         rel = f.relative_to(root).as_posix()
         if rel in skip:
             continue
-        if rel.startswith("frames/"):  # the project's own frame: approved like a global one
-            f.write_text(
-                f.read_text().replace("status: draft", "status: approved\napproved_by: tester\napproved_at: 2026-11-18")
-            )
+        if rel.startswith("frames/"):  # the project's own frame: approved like a global one (a frame has no texts
+            _approve_frame_file(f)  # to guard, so no verdicts), its comments kept
             continue
         doc = json.loads(f.read_text()) if f.suffix == ".json" else yaml.safe_load(f.read_text())
         doc |= {"status": "approved", "approved_by": "tester", "approved_at": "2026-11-18", "guard": []}
@@ -109,14 +108,26 @@ def approve(root: Path, *, skip: tuple[str, ...] = (), refuse: str | None = None
         f.write_text(json.dumps(doc) if f.suffix == ".json" else yaml.safe_dump(doc, sort_keys=False))
 
 
+def _approve_frame_file(f: Path) -> None:
+    """Approve a draft frame in place, by its ``status`` line (so its comments stay), and check it took.
+    One already approved (a test approving its project again) is left as it is."""
+    if yaml.safe_load(f.read_text()).get("status") == "approved":
+        return
+    text, n = re.subn(
+        r"""^status:[ \t]*["']?draft["']?""", "status: approved\napproved_by: tester\napproved_at: 2026-11-18",
+        f.read_text(), count=1, flags=re.MULTILINE,
+    )  # fmt: skip
+    assert n == 1, f"{f.name} has no draft status line to approve"
+    f.write_text(text)
+    assert yaml.safe_load(text)["status"] == "approved", f"{f.name} didn't read back as approved"
+
+
 def approve_frame(frames: Path) -> Path:
     for f in ("example-teaser-v1.yaml", "example-teaser-v1.png", "example-plain-v1.yaml", "example-plain-v1.png"):
         shutil.copy(REPO / "frames" / f, frames / f)
     shutil.copytree(REPO / "frames" / "fonts", frames / "fonts")
     f = frames / "example-teaser-v1.yaml"
-    f.write_text(
-        f.read_text().replace("status: draft", "status: approved\napproved_by: tester\napproved_at: 2026-11-18")
-    )
+    _approve_frame_file(f)
     return f
 
 
@@ -140,16 +151,19 @@ class Stub:
         self.parent: Stub | None = None
 
     def batch(self) -> Stub:
-        b = Stub()
+        """darkroom at ``batch`` priority: the same darkroom, so the same outcomes, checks and records."""
+        b = Stub(render=self.render, inpaint=self.inpaint)
         b.priority, b.parent, b.outcomes = "batch", self, self.outcomes
         return b
 
     def check_render(self, model: str, loras: int) -> list[str]:
-        self.render_asks.append((model, loras))
-        return [] if self.render is None else self.render
+        root = self.parent or self
+        root.render_asks.append((model, loras))
+        return [] if root.render is None else root.render
 
     def check_inpaint(self, model: str, loras: int) -> list[str]:
-        return [] if self.inpaint is None else self.inpaint
+        root = self.parent or self
+        return [] if root.inpaint is None else root.inpaint
 
     def check_text(self, text, policy=None):
         return True, ""
@@ -810,3 +824,25 @@ def test_check_render_reads_darkrooms_workflows():
     assert check_render(models, model, 1) == []
     assert "with 1 LoRA" in check_render({"checkpoints": [{"name": model, "lora_counts": [0]}]}, model, 1)[0]
     assert "no such checkpoint" in check_render(models, "flux/x.safetensors", 0)[0]
+
+
+def test_a_batch_darkroom_is_the_same_darkroom():
+    """``batch()`` is darkroom at another priority, not another darkroom: what the stub refuses and records
+    holds for its batch too, so a batch path can't pass for want of the parent's configuration."""
+    d = Stub(render=["no workflow"], inpaint=["no inpaint workflow"])
+    b = d.batch()
+    assert b.check_render("m", 1) == ["no workflow"] and b.check_inpaint("m", 0) == ["no inpaint workflow"]
+    assert d.render_asks == [("m", 1)] and b.priority == "batch"
+
+
+@pytest.mark.parametrize("status", ["status: draft", 'status: "draft"', "status:   'draft'   # draft | approved"])
+def test_approving_a_frame_takes_or_fails_loudly(tmp_path, status):
+    f = tmp_path / "x-v1.yaml"
+    f.write_text(f"id: x\n{status}\n")
+    _approve_frame_file(f)
+    assert yaml.safe_load(f.read_text())["status"] == "approved"
+    _approve_frame_file(f)  # again: already approved, left as it is
+    assert f.read_text().count("approved_by") == 1
+    f.write_text("id: x\nstatus: retired\n")
+    with pytest.raises(AssertionError, match="no draft status line"):
+        _approve_frame_file(f)

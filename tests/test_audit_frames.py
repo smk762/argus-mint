@@ -242,3 +242,25 @@ def test_whole_floats_are_written_as_javascript_writes_them(x, want):
     got = _whole_as_int(x)
     assert got == want and type(got) is type(want)
     assert float(got) == x  # the same number, only its digits chosen as JavaScript's
+
+
+@pytest.mark.parametrize("name", ["signer.key", "keystore.json", ".env", "wallet.pem", "notes.txt", "id_ed25519"])
+def test_the_capture_never_serves_a_secret_beside_the_page(tmp_path, name):
+    """The page's own directory is allowed, but only for what a page renders: a key or keystore beside it
+    is refused (and recorded, so the capture fails), not served into the PNG."""
+    (tmp_path / name).write_text("0x" + "11" * 32)
+    loaded, refused = [], []
+    route = capture_frame._router([tmp_path], loaded, refused)
+    r = _Route((tmp_path / name).as_uri())
+    route(r)
+    assert r.aborted and r.served is None and loaded == [] and refused == [(tmp_path / name).as_uri()]
+
+
+@pytest.mark.parametrize("name", ["page.html", "page.css", "font.woff2", "Overlay.PNG", "icon.svg"])
+def test_the_capture_serves_page_assets_inside_its_roots(tmp_path, name):
+    (tmp_path / name).write_bytes(b"x")
+    loaded, refused = [], []
+    route = capture_frame._router([tmp_path], loaded, refused)
+    r = _Route((tmp_path / name).as_uri())
+    route(r)
+    assert r.served == (tmp_path / name).resolve() and refused == []

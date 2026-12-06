@@ -57,7 +57,10 @@ def test_only_a_finite_number_is_a_score(bad):
 def test_a_lora_outside_the_export_is_named_in_the_error():
     with pytest.raises(TrainingError, match=r"outside the export \('\.\./evil\.safetensors'\)"):
         _forge_lora(
-            None, "e", "forge-1", "o", {"export_dir": "e", "lora": {"export_path": "../evil.safetensors", "path": "/x"}}
+            None,
+            {"export_dir": "e", "output_name": "o", "trigger": "t"},
+            "forge-1",
+            {"export_dir": "e", "lora": {"export_path": "../evil.safetensors", "path": "/x"}},
         )
 
 

@@ -3,6 +3,7 @@ with proof down, the draft is held. Stub proof clients only."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from datetime import UTC, datetime
@@ -100,7 +101,9 @@ def parts(root: Path, identity: str = "keeper", scene: str = "lamp-room") -> tup
 
 
 def art_for(scene: Scene) -> bytes:
-    return png(scene.width, scene.height, (10, 20, 30))
+    """Art for ``scene``: a flat colour derived from its id and version, so two scenes' art never match."""
+    r, g, b = hashlib.sha256(f"{scene.id} v{scene.version}".encode()).digest()[:3]
+    return png(scene.width, scene.height, (r, g, b))
 
 
 # -- the check --------------------------------------------------------------------------------------

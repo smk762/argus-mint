@@ -44,7 +44,10 @@ from tests.test_teasers import (
 POSTER = "herald-poster-token"
 POSTER_AUTH = {"Authorization": f"Bearer {POSTER}"}
 CARD = "0xCAa3573b5550870A5e15C47c650b8700D70a8fA7"
-SIGNER = Account.from_key("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+SIGNER = Account.create()  # a throwaway key each run: no test signer is a key anyone else holds
+# Only for replaying tests/fixtures/published-card, whose signature this key made: anvil's public dev account
+# #1, which anyone can derive. It signs nothing outside that one test.
+RECORDED_SIGNER = Account.from_key("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
 AT = "2026-11-18T09:30:00Z"
 
 
@@ -142,8 +145,10 @@ def test_only_an_approved_teaser_is_posted(mint):
     r = c.post(f"/drafts/{pending['id']}/posted", json=post_body(pending["draft"]["image_sha256"]), headers=POSTER_AUTH)
     assert r.status_code == 409 and "approved" in r.json()["detail"]
 
-    fixture = json.loads(next((REPO / "fixtures" / "api" / "drafts").glob("*.json")).read_text())
+    recorded = [json.loads(f.read_text()) for f in sorted((REPO / "fixtures" / "api" / "drafts").glob("*.json"))]
+    fixture = next(d for d in recorded if d["draft"].get("kind") == "card")  # the same card on every machine
     card = CardDraft.model_validate(fixture["draft"])
+    assert card.kind == "card"
     DraftStore(mint[3] / "drafts").save("cardcard", card, b"art", b"image")
     r = c.post("/drafts/cardcard/posted", json=post_body(card.image_sha256), headers=POSTER_AUTH)
     assert r.status_code == 409 and "only a teaser" in r.json()["detail"]
@@ -307,7 +312,8 @@ def test_a_viewpoint_teaser_records_no_inpainting(world):  # noqa: F811
 
 def test_the_teaser_asset_id_is_fixed_by_project_and_number():
     assert teaser_asset_id("p", "T1") == _keccak(b"argus-mint/teaser/p/T1")
-    assert teaser_asset_id("p", "T1") != teaser_asset_id("p", "T2") != teaser_asset_id("q", "T2")
+    ids = {(p, n): teaser_asset_id(p, n) for p in ("p", "q") for n in ("T1", "T2")}
+    assert len(set(ids.values())) == len(ids)  # every pair apart, (p, T1) and (q, T2) included
     with pytest.raises(ValueError):
         teaser_asset_id("a/b", "T1")
 
@@ -331,7 +337,8 @@ def test_card_metadata_is_byte_identical():
 
     dom = pub["typed_data"]["domain"]
     out = publish(
-        d, art, image, pinner=Recorded(), signer=SIGNER, chain_id=dom["chainId"], card=dom["verifyingContract"],
+        d, art, image, pinner=Recorded(), signer=RECORDED_SIGNER, chain_id=dom["chainId"],
+        card=dom["verifyingContract"],
         price=pub["voucher"]["price"], deadline=pub["voucher"]["deadline"],
     )  # fmt: skip
     out = json.loads(json.dumps(out))
