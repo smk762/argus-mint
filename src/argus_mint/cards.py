@@ -177,14 +177,27 @@ class IdentityCheck(BaseModel):
     outcome: IdentityOutcome
     reason: str = Field(min_length=1)
     metric: Literal["identity", "likeness"] | None = None
-    score: float | None = None
-    min_score: float | None = None
+    score: float | None = Field(default=None, allow_inf_nan=False)
+    min_score: float | None = Field(default=None, allow_inf_nan=False)
     export: str | None = None
     crop: ScoreBox | None = None
     proof_version: str | None = None
     scorer: str | None = None
     scorer_version: str | None = None
     model_file: ScorerFile | None = None
+
+    @model_validator(mode="after")
+    def _outcome_fits_score(self) -> IdentityCheck:
+        """``outcome`` says what ``score`` against ``min_score`` says: a record can't claim a pass its numbers deny."""
+        s, m = self.score, self.min_score
+        fits = {
+            "passed": s is not None and m is not None and s >= m,
+            "below": s is not None and m is not None and s < m,
+            "uncalibrated": s is not None and m is None,
+        }.get(self.outcome, s is None)  # skipped, unavailable, error: nothing was scored
+        if not fits:
+            raise ValueError(f"outcome {self.outcome!r} doesn't fit score {s!r} and min_score {m!r}")
+        return self
 
     @property
     def held(self) -> bool:
@@ -214,6 +227,12 @@ class AutoCheck(BaseModel):
     checks: tuple[str, ...]  # what was checked, in words
     held: tuple[str, ...] = ()  # why a person must look instead
     identity: IdentityCheck | None = None  # a teaser's identity check (argus-proof's score of its figure)
+
+    @model_validator(mode="after")
+    def _held_is_not_passed(self) -> AutoCheck:
+        if self.passed and self.held:
+            raise ValueError("a check held for a person hasn't passed")
+        return self
 
 
 class Post(BaseModel):
@@ -566,6 +585,8 @@ class DraftStore:
         return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
 
     def save_published(self, draft_id: str, result: dict[str, Any]) -> None:
+        if not self.exists(draft_id):  # a publish record only ever belongs to a draft
+            raise DraftNotFound(f"no draft {draft_id}")
         f = self.path(draft_id) / PUBLISHED_FILE
         write_atomic(f, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
 

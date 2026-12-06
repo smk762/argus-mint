@@ -27,5 +27,6 @@ The records below were backfilled from CLAUDE.md, the CHANGELOG and merged PRs (
 | [0012](0012-moderator-and-owner-approve-the-exact-image-before-publish.md) | The moderator and the owner each approve the exact image before anything is pinned or signed | proposed | 2026-11-09 |
 | [0013](0013-teasers-are-a-second-draft-kind-posting-and-minting-optional.md) | Teasers are a second kind of draft, and posting and minting are each optional after review | proposed | 2026-11-18 |
 | [0014](0014-identity-references-need-cleared-provenance-and-consent.md) | An identity's references need cleared provenance, and a real person needs a consent record | proposed | 2026-11-18 |
+| [0015](0015-publish-the-kubo-rpc-on-loopback-only.md) | Publish the Kubo RPC on 127.0.0.1 only, with no override of its address | proposed | 2026-12-06 |
 
 `0000-template.md` is the template, not a decision.

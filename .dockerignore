@@ -13,3 +13,21 @@ samples
 dist
 .env
 *.png.tmp
+# Secrets never enter the image: env files, keys, keystores and wallets (a deleted file stays in its layer).
+.env.*
+secrets
+**/*.key
+**/*.pem
+**/keystore*
+**/keystores
+**/*wallet*.json
+.claude
+.cursor
+# Local data and caches the service makes at run time (library/ and training/ are made empty in the image).
+library
+training
+backgrounds
+anchors
+.pytest_cache
+.ruff_cache
+.mypy_cache

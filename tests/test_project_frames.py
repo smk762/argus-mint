@@ -275,6 +275,30 @@ def test_capture_never_overwrites_a_reviewed_frame(spec):
     assert not (frame.parent / "test-feed-v2.yaml").exists()
 
 
+def test_a_sibling_that_cant_be_parsed_but_names_the_overlay_stops_the_capture(spec):
+    """Fail closed: a broken sibling naming the PNG may be a reviewed frame, so its overlay is kept."""
+    _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())
+    before = (frame.parent / "test-feed-v1.png").read_bytes()
+    frame.write_text("status: approved\noverlay: test-feed-v1.png\nwindow: [unclosed\n")
+    doc = json.loads(spec.read_text())
+    doc["yaml"], doc["frame"] = "../test-feed-v2.yaml", {**SPEC_FRAME, "version": 2}
+    spec.write_text(json.dumps(doc))
+    with pytest.raises(capture_frame.CaptureError, match="names test-feed-v1.png but doesn't parse"):
+        capture_frame.capture(spec, renderer=stub_renderer(size=(50, 50)))
+    assert (frame.parent / "test-feed-v1.png").read_bytes() == before
+    assert not (frame.parent / "test-feed-v2.yaml").exists()
+
+
+@pytest.mark.parametrize("name", ["on", "no", "a: b", "x #y", "- z"])
+def test_a_key_yaml_would_read_back_as_something_else_is_refused(spec, name):
+    doc = json.loads(spec.read_text())
+    doc["frame"] = {**SPEC_FRAME, "texts": {name: SPEC_FRAME["texts"]["quote"]}}
+    spec.write_text(json.dumps(doc))
+    with pytest.raises(capture_frame.CaptureError, match="keys aren't plain names"):
+        capture_frame.capture(spec, renderer=stub_renderer())
+    assert not (spec.parent.parent / "test-feed-v1.yaml").exists()
+
+
 def test_capture_leaves_nothing_behind_when_the_frame_wont_validate(spec):
     with pytest.raises(capture_frame.CaptureError, match="is 50x50, not 200x100"):
         capture_frame.capture(spec, renderer=stub_renderer(size=(50, 50)))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import traceback
 
 import pytest
 from typer.testing import CliRunner
@@ -64,5 +65,8 @@ def test_rpc_errors_never_carry_the_provider_key():
     with pytest.raises(NoRpcAvailable) as e:
         connect("base", urls, timeout=0.5)
     assert "SECRET" not in str(e.value) and "http://127.0.0.1:1" in str(e.value)
+    # nor in what a traceback or log prints: no web3/httpx error (which repeats the URL) rides along
+    assert e.value.__cause__ is None and e.value.__context__ is None
+    assert "SECRET" not in "".join(traceback.format_exception(e.value))
     assert redact_url("https://eth-mainnet.g.alchemy.com/v2/KEY") == "https://eth-mainnet.g.alchemy.com"
     assert redact_url("not a url") == "<rpc url>"
