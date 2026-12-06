@@ -788,9 +788,9 @@ def _check_forged_config(export: Path, config: dict[str, Any], run_id: str) -> N
             f"forge run {run_id} trained on {cfg.get('pretrained_model_name_or_path')!r}, not {config['base_model']!r}"
         )
     subsets = [s for d in _toml(forged / "dataset.toml", run_id).get("datasets") or [] for s in d.get("subsets") or []]
-    tokens = sorted({str(s.get("class_tokens")) for s in subsets})
-    if tokens != [config["trigger"]]:
-        raise TrainingError(f"forge run {run_id} ran a config with trigger {tokens}, not {config['trigger']!r}")
+    triggers = sorted({str(s.get("class_tokens")) for s in subsets})  # kohya's fallback caption: the trigger word
+    if triggers != [config["trigger"]]:
+        raise TrainingError(f"forge run {run_id} ran a config with trigger {triggers}, not {config['trigger']!r}")
 
 
 def _forge_lora(
