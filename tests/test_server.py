@@ -349,10 +349,11 @@ def test_mints_public_url_is_not_a_peer_variable(monkeypatch):
     assert Settings.from_env() == Settings.from_env({})
 
 
-def test_settings_treat_empty_variables_as_unset():
-    # compose's ${VAR:-} sets a variable to "": the defaults must still apply.
+@pytest.mark.parametrize("blank", ["", " ", "\t"], ids=["empty", "space", "tab"])
+def test_settings_treat_empty_variables_as_unset(blank):
+    # compose's ${VAR:-} sets a variable to "" (and an .env line can leave whitespace): the defaults still apply.
     names = ("DRAFTS_DIR", "SAMPLES_DIR", "VOUCHER_TTL", "POLICY", "NETWORK", "CONSUMER")
-    s = Settings.from_env({f"ARGUS_MINT_{n}": " " for n in names})
+    s = Settings.from_env({f"ARGUS_MINT_{n}": blank for n in names})
     assert s == Settings.from_env({})
     assert s.drafts_dir == Path("drafts") and s.voucher_ttl == 3600 and s.policy == "default"
 

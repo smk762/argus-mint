@@ -10,6 +10,11 @@ on:
   pull_request:
     branches: [main, dev]
 
+# Every job only reads the repository (the build job's artifact upload needs no token scope);
+# a job that needs more says so itself.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -68,7 +73,9 @@ jobs:
       - name: Committed ABIs match the contracts
         run: |
           uv run --no-project python scripts/export_abi.py
-          git diff --exit-code src/argus_mint/abi/
+          # status, not diff: an ABI export_abi.py newly writes is untracked, which diff doesn't see
+          drift=$(git status --porcelain --untracked-files=all -- src/argus_mint/abi/)
+          if [ -n "$drift" ]; then echo "$drift"; git diff -- src/argus_mint/abi/; exit 1; fi
       - name: Python against anvil (vouchers mint, proofs verify)
         env:
           ARGUS_MINT_REQUIRE_ANVIL: "1"

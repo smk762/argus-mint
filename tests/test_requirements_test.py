@@ -6,9 +6,29 @@ import re
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def pins(requirements: str) -> dict[str, str]:
+    """Each requirement's name -> the version it pins with ``==`` ("" when it pins none).
+
+    As pip reads the file: a trailing ``\\`` continues the line, ``#`` starts a comment, a line of its
+    own options (``-r``, ``--hash=…``) names no package, and a requirement's own ``--hash`` options and
+    environment marker (``; python_version < "3.12"``) aren't part of its version.
+    """
+    out = {}
+    for line in re.sub(r"\\\n", " ", requirements).splitlines():
+        line = re.split(r"(^|\s)#", line, maxsplit=1)[0].strip()
+        line = re.split(r"\s--?\w", " " + line, maxsplit=1)[0].strip()  # its options, --hash among them
+        if not line:
+            continue
+        req = Requirement(line)
+        exact = [s.version for s in req.specifier if s.operator == "=="]
+        out[canonicalize_name(req.name)] = exact[0] if len(exact) == 1 else ""
+    return out
 
 
 def stale_pins(lock: str, requirements: str) -> dict[str, tuple[str, list[str]]]:
@@ -19,14 +39,9 @@ def stale_pins(lock: str, requirements: str) -> dict[str, tuple[str, list[str]]]
     locked: dict[str, set[str]] = {}
     for p in tomllib.loads(lock)["package"]:
         locked.setdefault(canonicalize_name(p["name"]), set()).add(p.get("version"))
-    pins = {}
-    for line in requirements.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            name, _, version = line.partition("==")
-            pins[canonicalize_name(name.split("[", 1)[0])] = version
-    assert pins, "requirements-test.txt pins nothing"
-    return {n: (v, sorted(locked.get(n, ()))) for n, v in pins.items() if v not in locked.get(n, ())}
+    pinned = pins(requirements)
+    assert pinned, "requirements-test.txt pins nothing"
+    return {n: (v, sorted(locked.get(n, ()))) for n, v in pinned.items() if v not in locked.get(n, ())}
 
 
 def test_requirements_test_matches_the_lock():
@@ -55,9 +70,30 @@ def test_requirements_test_covers_every_dependency():
         wanted += [d for d in project["optional-dependencies"][extra] if not d.startswith("argus-mint")]
     names = {canonicalize_name(re.split(r"[\[<>=!~ ]", d, maxsplit=1)[0]) for d in wanted}
     names -= {"ruff"}  # lint runs via uvx
-    pinned = {
-        canonicalize_name(re.split(r"[\[=]", line.strip(), maxsplit=1)[0])
-        for line in (ROOT / "requirements-test.txt").read_text().splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
+    pinned = set(pins((ROOT / "requirements-test.txt").read_text()))
     assert names <= pinned, f"missing from requirements-test.txt: {sorted(names - pinned)}"
+
+
+def test_markers_hashes_and_continuations_are_not_part_of_a_pin():
+    lock = """
+[[package]]
+name = "numpy"
+version = "2.2.6"
+[[package]]
+name = "pydantic-core"
+version = "2.33.2"
+[[package]]
+name = "uvicorn"
+version = "0.34.0"
+"""
+    requirements = """\
+numpy==2.2.6 ; python_version < "3.12"   # a marker
+pydantic_core==2.33.2 \\
+    --hash=sha256:aaaa \\
+    --hash=sha256:bbbb
+uvicorn[standard]==0.34.0 --hash=sha256:cccc
+-r other.txt
+"""
+    assert pins(requirements) == {"numpy": "2.2.6", "pydantic-core": "2.33.2", "uvicorn": "0.34.0"}
+    assert stale_pins(lock, requirements) == {}
+    assert stale_pins(lock, "numpy==2.0.0 ; python_version < '3.12'") == {"numpy": ("2.0.0", ["2.2.6"])}

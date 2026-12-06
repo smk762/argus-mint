@@ -72,6 +72,28 @@ def test_no_contract_pays_out(contract):
     assert payable == (["function:mint"] if contract == "Card" else [])
 
 
+# An option whose name says it takes a secret: a key, a keystore's password, a recovery phrase.
+SECRET_OPTION = re.compile(
+    r"private|secret|mnemonic|seed.?phrase|signer.?key|pass(word|phrase|wd)|pwd|^-*(key|pk|sk)$", re.IGNORECASE
+)
+# Short flags say nothing of what they take, so each is listed here with what it is: none yet.
+SHORT_FLAGS: dict[str, str] = {}
+
+
+def _takes_a_secret(opt: str) -> bool:
+    return bool(SECRET_OPTION.search(opt)) or (re.fullmatch(r"-[^-]", opt) is not None and opt not in SHORT_FLAGS)
+
+
+@pytest.mark.parametrize(
+    ("opt", "secret"),
+    [("--private-key", True), ("--key", True), ("-k", True), ("--password", True), ("--passphrase", True),
+     ("--keystore-pwd", True), ("--pk", True), ("--sk", True), ("--mnemonic", True), ("--seed-phrase", True),
+     ("--account", False), ("--seed", False), ("--token-id", False), ("--keystore", False), ("--rpc-url", False)],
+)  # fmt: skip
+def test_the_secret_option_check_knows_a_secret_when_it_names_one(opt, secret):
+    assert _takes_a_secret(opt) is secret
+
+
 def test_no_cli_option_takes_a_key():
     """A signer key never goes on the command line: --account names a keystore, else $ARGUS_MINT_SIGNER_KEY."""
     pytest.importorskip("typer")
@@ -83,8 +105,8 @@ def test_no_cli_option_takes_a_key():
 
     def walk(cmd, path: str) -> None:
         for p in cmd.params:
-            for opt in (p.name or "", *getattr(p, "opts", ())):
-                if re.search(r"private|secret|mnemonic|seed.?phrase|signer.?key|^-*key$", opt, re.IGNORECASE):
+            for opt in (p.name or "", *getattr(p, "opts", ()), *getattr(p, "secondary_opts", ())):
+                if _takes_a_secret(opt):
                     found.append(f"{path} {opt}")
         for name, sub in getattr(cmd, "commands", {}).items():
             walk(sub, f"{path} {name}")

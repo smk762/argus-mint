@@ -60,6 +60,7 @@ import re
 import shutil
 import threading
 import time
+import tomllib
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -747,8 +748,53 @@ def _lora_names(ctx: TrainingContext) -> tuple[str, str]:
     return train_export, f"mint/{train_export}.safetensors"
 
 
+def _export_dir(ctx: TrainingContext, name: str) -> Path:
+    """The export ``name`` on the shared volume, resolved, refused unless it is a directory under it."""
+    root = ctx.exports_dir.resolve()
+    export = (root / name).resolve()
+    if not name or Path(name).is_absolute() or ".." in Path(name).parts or not export.is_relative_to(root):
+        raise TrainingError(f"export {name!r} is not under the shared exports directory")
+    if export == root:
+        raise TrainingError(f"export {name!r} is the shared exports directory itself")
+    return export
+
+
+def _toml(path: Path, run_id: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise TrainingError(f"forge run {run_id}'s {path.name} can't be read to check it: {e}") from None
+
+
+def _check_forged_config(export: Path, config: dict[str, Any], run_id: str) -> None:
+    """Refuse a run unless the kohya config it executed is the one mint asked ``/config`` for.
+
+    forge's ``/run`` takes no config: its trainer reads ``forge/kohya/config.toml`` and
+    ``dataset.toml``, as the export's last ``/config`` wrote them. They are read back here and must
+    carry the recorded ``output_name``, ``base_model`` (when one is set; else forge's default) and
+    ``trigger`` (kohya's fallback caption), so another ``/config`` for the export landing in between
+    is refused, on a forge that reports its LoRA and on one that doesn't.
+    """
+    forged = (export / "forge" / "kohya").resolve()
+    if not forged.is_relative_to(export):
+        raise TrainingError(f"forge run {run_id}'s config leads outside the export, to {forged}")
+    cfg = _toml(forged / "config.toml", run_id)
+    if cfg.get("output_name") != config["output_name"]:
+        raise TrainingError(
+            f"forge run {run_id} ran a config for output {cfg.get('output_name')!r}, not {config['output_name']!r}"
+        )
+    if "base_model" in config and cfg.get("pretrained_model_name_or_path") != config["base_model"]:
+        raise TrainingError(
+            f"forge run {run_id} trained on {cfg.get('pretrained_model_name_or_path')!r}, not {config['base_model']!r}"
+        )
+    subsets = [s for d in _toml(forged / "dataset.toml", run_id).get("datasets") or [] for s in d.get("subsets") or []]
+    triggers = sorted({str(s.get("class_tokens")) for s in subsets})  # kohya's fallback caption: the trigger word
+    if triggers != [config["trigger"]]:
+        raise TrainingError(f"forge run {run_id} ran a config with trigger {triggers}, not {config['trigger']!r}")
+
+
 def _forge_lora(
-    ctx: TrainingContext, train_export: str, run_id: str, output_name: str, state: dict[str, Any]
+    ctx: TrainingContext, config: dict[str, Any], run_id: str, state: dict[str, Any]
 ) -> tuple[Path, str | None]:
     """(the LoRA a succeeded forge run trained, as mint sees the shared volume; forge's sha256 of it).
 
@@ -757,9 +803,10 @@ def _forge_lora(
     the path is kohya's layout and there is no sha256 to check against.
 
     forge's ``/run`` takes no config: it runs the one ``/config`` last wrote for the export. So the run
-    is checked against the config mint wrote and recorded: the same export, and a LoRA by its
-    ``output_name``. Another ``/config`` for the export in between would show here, and is refused.
+    is checked against the ``config`` mint wrote and recorded: the same export, the forged files it
+    executed (:func:`_check_forged_config`), and a LoRA by its ``output_name``.
     """
+    train_export, output_name = config["export_dir"], config["output_name"]
     ran = state.get("export_dir")  # always on forge's RunState: a run that doesn't say isn't checked, so refused
     if ran != train_export:
         raise TrainingError(f"forge run {run_id} trained export {ran!r}, not {train_export!r}")
@@ -771,13 +818,17 @@ def _forge_lora(
         if not lora:
             why = state.get("message") or "it reported none"
             raise TrainingError(f"forge run {run_id} succeeded but trained no LoRA: {why}")
+        if not isinstance(lora, dict):
+            raise TrainingError(f"forge run {run_id} reported its LoRA as {type(lora).__name__}, not an object")
         rel, forge_sha = lora.get("export_path"), lora.get("sha256")
-        if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        if not isinstance(rel, str) or not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
             raise TrainingError(f"forge run {run_id} wrote its LoRA outside the export ({rel!r})")
+    # what forge reported is checked first; then the volume. Resolved, so a symlink in the export (or a name
+    # with a separator in it) can't point mint elsewhere
+    export = _export_dir(ctx, train_export)
+    _check_forged_config(export, config, run_id)
     if Path(rel).name != want:
         raise TrainingError(f"forge run {run_id} trained {Path(rel).name}, not the config's {want}")
-    # resolved, so a symlink in the export (or a name with a separator in it) can't point mint elsewhere
-    export = (ctx.exports_dir / train_export).resolve()
     out = (export / rel).resolve()
     if not out.is_relative_to(export):
         raise TrainingError(f"forge run {run_id}'s LoRA {rel} leads outside the export, to {out}")
@@ -840,7 +891,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             raise TrainingError(f"forge run {run_id} is still {status} after {waited:.0f}s")
         ctx.sleep(ctx.poll_seconds)
         waited += ctx.poll_seconds
-    out, forge_sha = _forge_lora(ctx, sel.train_export, run_id, output_name, state)
+    out, forge_sha = _forge_lora(ctx, config, run_id, state)
     if not out.is_file():
         raise TrainingError(f"forge run {run_id} succeeded but left no {out.name} in its output")
     sha = _sha(out)

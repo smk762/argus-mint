@@ -82,8 +82,17 @@ def _inside(path: Path, roots: Sequence[Path]) -> bool:
     return any(path.is_relative_to(Path(root).resolve()) for root in roots)
 
 
+# The kinds of file a page renders from: itself (and a frame of its own), stylesheets, scripts, fonts
+# and images. A key, a keystore (JSON), a .env or anything else beside the page is never served.
+PAGE_ASSETS = frozenset({
+    ".html", ".htm", ".css", ".js", ".mjs", ".woff", ".woff2", ".ttf", ".otf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg",
+})  # fmt: skip
+
+
 def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> Callable[[Any], None]:
-    """The Playwright route handler: a ``file://`` request inside ``allowed`` is answered with that file.
+    """The Playwright route handler: a ``file://`` request for a page asset (``PAGE_ASSETS``) inside
+    ``allowed`` is answered with that file.
 
     The path is resolved once; that one path is checked, recorded in ``loaded`` and served
     (``fulfill``), so Chromium never reads the request's own path, and a symlink retargeted after the
@@ -95,7 +104,7 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
         parsed = urlparse(url)
         if parsed.scheme == "file":
             path = Path(unquote(parsed.path)).resolve()
-            if _inside(path, allowed):
+            if path.suffix.lower() in PAGE_ASSETS and _inside(path, allowed):
                 if path.is_file():
                     loaded.append(path)
                     r.fulfill(path=path)
@@ -111,8 +120,9 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
 def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path] = ()) -> Rendered:
     """Render ``html`` at ``width`` x ``height`` (scale 1) to a PNG with a transparent background.
 
-    The page may load local files only from its own directory and ``roots`` (resolved, so ``..`` and
-    symlinks can't step out): anything else, a key or a wallet beside it included, is refused.
+    The page may load local files only of the kinds a page renders (``PAGE_ASSETS``: stylesheets,
+    scripts, fonts, images) and only from its own directory and ``roots`` (resolved, so ``..`` and
+    symlinks can't step out): anything else, a key, keystore or ``.env`` beside it included, is refused.
     """
     try:
         from importlib.metadata import version

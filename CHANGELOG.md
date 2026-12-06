@@ -30,6 +30,9 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- **The train step checks the run trained the config mint recorded.** forge's `/run` executes whatever `/config` last wrote for the export, so mint now reads back the `forge/kohya/config.toml` and `dataset.toml` it ran and refuses the run unless they carry the recorded `output_name`, `base_model` (when the identity sets one) and trigger. This also applies to an older forge that doesn't report its LoRA, where the check was a tautology before. The export must be a directory under `ARGUS_MINT_TRAINING_EXPORTS_DIR`, and a `lora` forge reports that isn't an object is a training error, not a crash.
+- **`scripts/capture_frame.py` serves a page only the kinds of file a page renders** (HTML, CSS, scripts, fonts, images), so a key, keystore or `.env` beside the page is refused rather than captured.
+- CI runs with `permissions: contents: read`, and the ABI check fails on a newly exported ABI that isn't committed (it used `git diff`, which doesn't see untracked files).
 - **A framed card can't be published without its unframed art in its provenance.** `CardDraft.provenance` raises `DraftError` when a framed card is given no art CID, instead of leaving `art` out of a record that is then pinned and anchored.
 - **`ARGUS_MINT_CORS_ORIGINS` may not be `*`.** `argus-mint serve` refuses to start with a wildcard origin; name each origin. **Behaviour change** for a deployment that set `*` (it was never documented).
 - The release workflow pins every third-party action to a commit SHA, as CI already did.
