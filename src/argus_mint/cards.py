@@ -412,13 +412,15 @@ class CardDraft(BaseModel):
         """The card's provenance. ``art_cid`` (the unframed render) is required for a framed card."""
         if self.kind != "card" or self.asset_id is None or self.consumer is None:
             raise DraftError("a teaser has no card provenance: its metadata is built from teaser_provenance")
+        if self.frame is not None and not art_cid:
+            raise DraftError("a framed card's provenance needs the CID of its unframed art")
         return Provenance.for_render(
             self.request,
             attempts=len(self.attempts),
             asset_id=self.asset_id,
             consumer=self.consumer,
             frame=self.frame,
-            art=f"ipfs://{art_cid}" if self.frame is not None and art_cid else None,
+            art=f"ipfs://{art_cid}" if self.frame is not None else None,
             bio=self.bio.ref if self.bio is not None else None,
             style=self.style,
         )

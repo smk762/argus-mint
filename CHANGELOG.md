@@ -27,6 +27,9 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- **A framed card can't be published without its unframed art in its provenance.** `CardDraft.provenance` raises `DraftError` when a framed card is given no art CID, instead of leaving `art` out of a record that is then pinned and anchored.
+- **`ARGUS_MINT_CORS_ORIGINS` may not be `*`.** `argus-mint serve` refuses to start with a wildcard origin; name each origin. **Behaviour change** for a deployment that set `*` (it was never documented).
+- The release workflow pins every third-party action to a commit SHA, as CI already did.
 - **Training never starts a second forge run for one try's lost answer.** The train step records an `Idempotency-Key` before `POST /run` and sends it, so a retry after mint stopped before recording the run id gets that run back from forge. A succeeded run must name the export it trained, and its LoRA is resolved and must stay inside that export (a symlink in it can't point mint elsewhere).
 - **A project that lists no `frames` lets its teasers use none.** The teaser links' check skipped the frame rule when `project.yaml` listed no frames, so any frame passed.
 - **`scripts/capture_frame.py` serves the page each file it checked**, by its resolved path (`route.fulfill`), and records that path, so a symlink retargeted after the check can't swap in another file; a spec that isn't UTF-8 is a capture error, not a traceback.
