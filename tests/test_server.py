@@ -282,6 +282,12 @@ def test_settings_from_env():
     assert s.cors_origins == ("https://a", "https://b") and s.read_only is True
 
 
+def test_a_wildcard_cors_origin_stops_startup(tmp_path):
+    settings = Settings(drafts_dir=tmp_path, cors_origins=("https://a", "*"))
+    with pytest.raises(ValueError, match="CORS_ORIGINS may not be"):
+        create_app(settings)
+
+
 PEERS = ("darkroom", "curator", "lens", "forge", "proof")
 
 

@@ -29,9 +29,9 @@ wallet the card is minted to; the message names the draft, the decision and the 
 sha256, and its nonce works once. Neither role can act as the other. The poster token
 (``ARGUS_MINT_POSTER_TOKEN``, argus-herald's) records posts and does nothing else.
 
-Reads are open to the configured CORS origins. Writes from any other browser origin are
-refused (cortex's ``WriteGuard``: CORS alone is not a write boundary), and with
-``ARGUS_MINT_READ_ONLY=1`` every write is refused. The server binds to localhost by default.
+Reads are open to the configured CORS origins, each named (``*`` is refused at startup).
+Writes from any other browser origin are refused (cortex's ``WriteGuard``: CORS alone is not
+a write boundary), and with ``ARGUS_MINT_READ_ONLY=1`` every write is refused. The server binds to localhost by default.
 
 State a deployment should know: open owner challenges live in memory (single use, ten minutes),
 so a restart voids them. Samples and background jobs run on one background thread and are never
@@ -327,6 +327,8 @@ def create_app(
     cfg = settings or Settings.from_env()
     if cfg.poster_token and secrets.compare_digest(cfg.poster_token.encode(), cfg.moderator_token.encode()):
         raise ValueError("the poster token must differ from the moderator token: it only records posts")
+    if "*" in cfg.cors_origins:
+        raise ValueError("ARGUS_MINT_CORS_ORIGINS may not be '*': name each origin the server serves")
     net = networks.get(cfg.network)
     store = DraftStore(cfg.drafts_dir)
     lock = threading.Lock()  # one writer at a time over the drafts directory
@@ -407,13 +409,13 @@ def create_app(
             yield
 
     app = FastAPI(title="argus-mint", version=argus_mint.__version__, lifespan=lifespan)
-    named = [o for o in cfg.cors_origins if o != "*"]
+    named = list(cfg.cors_origins)
     app.add_middleware(WriteGuard, refuse=cross_site_refuse(named))
     if cfg.read_only:
         app.add_middleware(WriteGuard, refuse=constant_refuse(READ_ONLY_REFUSAL))
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if "*" in cfg.cors_origins else named,
+        allow_origins=named,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
     )
