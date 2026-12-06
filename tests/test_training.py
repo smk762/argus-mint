@@ -33,7 +33,7 @@ from argus_mint.training import (
     split_held_out,
     step_state,
 )
-from argus_mint.training_clients import CuratorClient, ForgeClient, LensClient, ProofClient
+from argus_mint.training_clients import CuratorClient, ForgeClient, LensClient, ProofClient, TrainingClientError
 from tests.test_teasers import AUTH, PID, REPO, TOKEN, Stub, approve, png
 
 TRAINING = {
@@ -125,6 +125,8 @@ class FakeForge:
     ):
         self.exports, self.enabled, self.end, self.write, self.report = exports, enabled, end, write, report
         self.runs: dict[str, dict] = {}
+        self.keys: dict[str, str] = {}
+        self.lose_answer = self.omit_export = False
         self.calls: list[tuple[str, Any]] = []
         self.polls = 0
 
@@ -141,10 +143,20 @@ class FakeForge:
             "warnings": [],
         }
 
-    def run(self, body):
+    def run(self, body, idempotency_key=None):
         self.calls.append(("run", body))
+        if idempotency_key in self.keys:  # forge's Idempotency-Key: the same request gets the run it started
+            return self.runs[self.keys[idempotency_key]]
         run_id = f"forge-{len(self.runs) + 1}"
         self.runs[run_id] = {"run_id": run_id, "status": "running", "export_dir": body["export_dir"]}
+        self.export = body["export_dir"]
+        if idempotency_key:
+            self.keys[idempotency_key] = run_id
+        if self.lose_answer:  # the run started, and the answer never reached mint
+            self.lose_answer = False
+            raise TrainingClientError("forge: connection reset")
+        if self.omit_export:
+            del self.runs[run_id]["export_dir"]
         return self.runs[run_id]
 
     def status(self, run_id):
@@ -158,7 +170,7 @@ class FakeForge:
                 sub = "output" if self.report == "legacy" else "elsewhere"
                 name = "someone-elses" if self.report == "other_config" else self.output
                 rel = f"forge/kohya/{sub}/{name}.safetensors"
-                out = self.exports / state["export_dir"] / rel
+                out = self.exports / state.get("export_dir", self.export) / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 data = b"lora weights " + run_id.encode()
                 out.write_bytes(data)
@@ -166,7 +178,7 @@ class FakeForge:
                 if self.report == "none":
                     state |= {"lora": None, "message": "the trainer exited 0, but forge found no LoRA: no LoRA at x"}
                 elif self.report != "legacy":
-                    state["lora"] = {"path": f"/data/out/{state['export_dir']}/{rel}", "export_path": rel,
+                    state["lora"] = {"path": f"/data/out/{self.export}/{rel}", "export_path": rel,
                                      "sha256": sha, "size_bytes": len(data)}  # fmt: skip
         return state
 
@@ -301,7 +313,7 @@ def test_training_runs_one_step_at_a_time_and_pins_a_draft_version(world):
     config = next(b for k, b in sib["forge"].calls if k == "config")
     assert config == {"export_dir": sel["train_export"], "trainer": "kohya", "trigger": "kpr_keeper",
                       "output_name": f"mint-{PID}-keeper-v1", "collect_captions": False, "dry_run": False}  # fmt: skip
-    assert v["record"]["runs"][-1]["sibling"] == {"forge_run": "forge-1"}
+    assert v["record"]["runs"][-1]["sibling"]["forge_run"] == "forge-1"
 
     v = step(c, "evaluate")
     ev = v["record"]["evaluation"]
@@ -477,13 +489,54 @@ def test_train_needs_forge_training_and_follows_a_run_already_started(world):
     assert "trusted GPU host" in v["record"]["runs"][-1]["error"] and forge.calls == []
     forge.enabled, forge.end = True, "failed"
     v = step(c, "train", expect="failed")
-    assert v["record"]["runs"][-1]["sibling"] == {"forge_run": "forge-1"}
+    assert v["record"]["runs"][-1]["sibling"]["forge_run"] == "forge-1"
     forge.end = "succeeded"
     forge.runs["forge-1"]["status"] = "running"  # still training in forge, say, when mint gave up
     forge.polls = 0
     v = step(c, "train")
     assert [k for k, _ in forge.calls].count("run") == 1  # followed, not started twice
     assert v["record"]["lora"]["forge_run"] == "forge-1"
+
+
+def test_a_run_whose_start_answer_was_lost_is_followed_not_started_again(world):
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.lose_answer = True  # forge started forge-1; mint never heard back, so recorded no run id
+    v = step(c, "train", expect="failed")
+    assert "forge_run" not in v["record"]["runs"][-1]["sibling"] and list(forge.runs) == ["forge-1"]
+    v = step(c, "train")
+    assert list(forge.runs) == ["forge-1"]  # the retry got forge-1 back rather than training twice
+    assert v["record"]["lora"]["forge_run"] == "forge-1"
+
+
+def test_train_refuses_a_run_that_doesnt_name_its_export(world):
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    forge.omit_export = True
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert "trained export None" in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
+
+
+@pytest.mark.parametrize("report", ["lora", "legacy"])
+def test_train_refuses_a_lora_a_symlink_leads_out_of_the_export(world, report, tmp_path_factory):
+    _, _, exports, loras = world
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    c, sib, _ = make(world, forge=FakeForge(exports, report=report))
+    for s in STEPS[:3]:
+        step(c, s)
+    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    sub = "output" if report == "legacy" else "elsewhere"
+    (exports / train_export / "forge" / "kohya").mkdir(parents=True, exist_ok=True)
+    (exports / train_export / "forge" / "kohya" / sub).symlink_to(elsewhere, target_is_directory=True)
+    v = step(c, "train", expect="failed")
+    assert "leads outside the export" in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
+    assert not list(loras.rglob("*.safetensors"))
 
 
 def test_train_uses_the_lora_forge_reports(world):
@@ -603,9 +656,11 @@ def _mock(handler):
 
 def test_clients_speak_each_siblings_routes():
     seen: list[tuple[str, str, bytes]] = []
+    keys: list[httpx.Headers] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.path, request.read()))
+        keys.append(request.headers)
         if request.url.path == "/run/stream":
             body = b'{"run_id":"r","type":"start","total":2}\n{"run_id":"r","type":"complete","report":{}}\n'
             return httpx.Response(200, content=body, headers={"content-type": "application/x-ndjson"})
@@ -632,7 +687,10 @@ def test_clients_speak_each_siblings_routes():
     forge.health()
     forge.config({"export_dir": "e", "trainer": "kohya"})
     forge.run({"export_dir": "e", "trainer": "kohya"})
+    assert "idempotency-key" not in keys[-1]
     assert [s[:2] for s in seen[-3:]] == [("GET", "/health"), ("POST", "/config"), ("POST", "/run")]
+    forge.run({"export_dir": "e", "trainer": "kohya"}, idempotency_key="k1")
+    assert keys[-1]["idempotency-key"] == "k1"
     assert forge.status("gone") is None
 
     proof = ProofClient("http://proof:8104", client=_mock(handler))

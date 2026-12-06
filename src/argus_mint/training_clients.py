@@ -145,8 +145,11 @@ class ForgeClient(_Http):
     def config(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "/config", json=body, timeout=_LONG)
 
-    def run(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self._json("POST", "/run", json=body)
+    def run(self, body: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        """Start a run. With ``idempotency_key``, a repeat of the request gets the run it started (forge's
+        ``Idempotency-Key``), so a retry after a lost answer never trains twice."""
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else {}
+        return self._json("POST", "/run", json=body, headers=headers)
 
     def status(self, run_id: str) -> dict[str, Any] | None:
         return self._maybe(f"/run/{_seg(run_id)}")
