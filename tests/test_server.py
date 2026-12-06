@@ -12,7 +12,7 @@ from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
 
 import argus_mint
-from argus_mint.cards import DraftError, DraftStore
+from argus_mint.cards import CardDraft, DraftError, DraftStore
 from argus_mint.pin import LocalPinner
 from argus_mint.render import GenResult
 from argus_mint.server import Settings, create_app
@@ -212,6 +212,18 @@ def test_full_flow(setup, owner):
     assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 409  # once
     listing = c.get("/drafts", params={"status": "published"}).json()
     assert listing["total"] == 1 and listing["items"][0]["id"] == draft_id
+
+
+def test_a_framed_cards_provenance_needs_its_unframed_art(setup, owner):
+    r = _create(setup(), owner)
+    assert r.status_code == 201, r.text
+    draft = CardDraft.model_validate(r.json()["draft"])
+    assert draft.frame is not None
+    for missing in (None, ""):
+        with pytest.raises(DraftError, match="unframed art"):
+            draft.provenance(missing)
+    cid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+    assert draft.provenance(cid).art == f"ipfs://{cid}"
 
 
 def test_owner_must_sign_with_the_cards_wallet(setup, owner):
