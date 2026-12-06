@@ -82,6 +82,32 @@ def _inside(path: Path, roots: Sequence[Path]) -> bool:
     return any(path.is_relative_to(Path(root).resolve()) for root in roots)
 
 
+def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> Callable[[Any], None]:
+    """The Playwright route handler: a ``file://`` request inside ``allowed`` is answered with that file.
+
+    The path is resolved once; that one path is checked, recorded in ``loaded`` and served
+    (``fulfill``), so Chromium never reads the request's own path, and a symlink retargeted after the
+    check can't swap in another file. Anything else is recorded in ``refused`` and aborted.
+    """
+
+    def route(r: Any) -> None:
+        url = r.request.url
+        parsed = urlparse(url)
+        if parsed.scheme == "file":
+            path = Path(unquote(parsed.path)).resolve()
+            if _inside(path, allowed):
+                if path.is_file():
+                    loaded.append(path)
+                    r.fulfill(path=path)
+                else:  # missing: it fails to load, as it would have from disk
+                    r.abort()
+                return
+        refused.append(url)
+        r.abort()
+
+    return route
+
+
 def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path] = ()) -> Rendered:
     """Render ``html`` at ``width`` x ``height`` (scale 1) to a PNG with a transparent background.
 
@@ -97,16 +123,7 @@ def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path]
     loaded: list[Path] = []
     refused: list[str] = []
     allowed = [html.resolve().parent, *(Path(r).resolve() for r in roots)]
-
-    def route(r: Any) -> None:
-        url = r.request.url
-        parsed = urlparse(url)
-        if parsed.scheme == "file" and _inside(Path(unquote(parsed.path)).resolve(), allowed):
-            loaded.append(Path(unquote(parsed.path)))
-            r.continue_()
-        else:
-            refused.append(url)
-            r.abort()
+    route = _router(allowed, loaded, refused)
 
     with sync_playwright() as p:
         try:
@@ -193,7 +210,7 @@ def _frame_yaml(header: str, frame: dict[str, Any], png_name: str) -> str:
 def load_spec(spec_path: Path) -> dict[str, Any]:
     try:
         spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:  # ValueError: bad JSON, or bytes that aren't UTF-8
         raise CaptureError(f"{spec_path}: {e}") from e
     if not isinstance(spec, dict):
         raise CaptureError(f"{spec_path}: the spec is a JSON object")
