@@ -697,7 +697,7 @@ def teaser_problems(b: ProjectBundle, links: TeaserLinks) -> list[str]:
             out.append(f"{n}: no scene {t.scene.id} v{t.scene.version}")
         if t.frame.project not in (None, b.id):
             out.append(f"{n}: frame {t.frame.id} is project {t.frame.project}'s")
-        elif allowed and t.frame.key not in allowed:
+        elif t.frame.key not in allowed:  # none listed: teasers may use none
             out.append(f"{n}: frame {t.frame.id} v{t.frame.version} isn't one of the project's frames")
         if t.pose is not None:
             if t.pose.key not in b.poses:

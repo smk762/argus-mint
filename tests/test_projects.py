@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import yaml
 from argus_cortex.hashing import sha256_hex
 
 from argus_mint.catalogue import record_decision, record_guard
@@ -216,6 +217,14 @@ def test_frame_must_be_one_of_the_projects(project: Path) -> None:
     doc["teasers"]["T1"]["frame"] = {"id": "card-green", "version": 1}
     _write_teasers(project, doc)
     assert any("isn't one of the project's frames" in p for p in problems(load_bundle(project), None))
+
+
+def test_a_project_that_lists_no_frames_lets_teasers_use_none(project: Path) -> None:
+    doc = yaml.safe_load((project / "project.yaml").read_text())
+    doc["frames"] = []
+    (project / "project.yaml").write_text(yaml.safe_dump(doc))
+    found = problems(load_bundle(project), None)
+    assert any("isn't one of the project's frames" in p for p in found)
 
 
 def test_files_of_another_project_are_reported(project: Path) -> None:
