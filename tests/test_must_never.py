@@ -115,3 +115,29 @@ def test_kubo_rpc_is_published_on_localhost_only_by_default():
     ports = compose["services"]["kubo"]["ports"]
     rpc = [p for p in ports if str(p).endswith(":5001")]
     assert rpc and all(re.fullmatch(r"\$\{[A-Z_]+:-127\.0\.0\.1:5001\}:5001", p) for p in rpc), rpc
+
+
+def _users(dockerfile: str) -> list[str]:
+    return re.findall(r"^USER\s+(\S+)", dockerfile, flags=re.MULTILINE)
+
+
+def test_the_image_runs_unprivileged():
+    """The service image ends on a non-root USER, set before the CMD, and that user owns what the
+    service writes: the reviewed files under /app (reviews and guard verdicts go into them) and /data."""
+    text = (ROOT / "Dockerfile").read_text()
+    users = _users(text)
+    assert users, "the Dockerfile sets no USER, so the service runs as root"
+    assert users[-1].split(":")[0] not in ("root", "0"), f"the Dockerfile ends on USER {users[-1]}"
+    assert users[-1] == "mint"
+    assert text.rindex("\nUSER mint") < text.index("\nCMD "), "USER must come before CMD"
+    assert re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint", text)
+    assert "chown mint:mint /app /data" in text
+    for d in ("templates", "frames", "bios", "projects"):
+        assert f"/app/{d}" in text.split("chown -R mint:mint", 1)[1].splitlines()[0], d
+    assert text.index("chown mint:mint /app /data") < text.index("\nVOLUME /data"), "chown /data before VOLUME"
+
+
+def test_compose_runs_mint_as_the_image_user():
+    """compose doesn't override the image's user back to root."""
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text())
+    assert str(compose["services"]["mint"].get("user", "mint")).split(":")[0] not in ("root", "0")

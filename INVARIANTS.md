@@ -59,3 +59,4 @@ in CLAUDE.md's "Must never happen (gaps)" until one does. Tests are in `tests/`;
 | An effect's parameter outside its bounds, missing, or unknown | `test_frame_effects::test_effect_parameters_are_fixed_and_bounded` |
 | A project's frame is approved while a spoiler rule matches its file (any string, or a comment) | `test_project_frames::test_a_projects_frame_is_held_by_a_spoiler_in_any_string_or_comment` (text drawn into the overlay PNG isn't read: the reviewer checks it by eye, docs/catalogue.md) |
 | Committed generated files go stale: ABIs, `docs/cli.md`, the wire schema, Python-built fixtures | CI `contracts` job (`git diff --exit-code src/argus_mint/abi/`), `test_cli_docs::test_cli_docs_are_current`, `test_server::test_wire_schema_is_committed`, `test_fixtures` |
+| The service image runs as root, or its user cannot write the reviewed files and `/data` it writes to | `must_never::test_the_image_runs_unprivileged`, `::test_compose_runs_mint_as_the_image_user` |
