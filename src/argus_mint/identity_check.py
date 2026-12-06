@@ -152,6 +152,8 @@ def _judge(result: Any, metric: str, crop: ScoreBox, identity: Identity, record:
                 except ValueError:
                     return record("error", f"proof's {metric} scorer names weights that aren't a pinned file", **more)
             break
+    if "model_file" not in more:  # a score from weights nobody pinned can't be traced to what made it
+        return record("error", f"proof's answer pins no weights for its {metric} scorer", **more)
     images = result.get("images")
     if not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict):
         return record("error", "proof's answer doesn't score the one image sent", **more)

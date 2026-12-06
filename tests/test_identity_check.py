@@ -215,6 +215,12 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
             Proof(images=[{"crop": AREA, "metrics": [0.9]}]),
             "no likeness score",
         ),
+        # a score from weights nobody pinned: the row has no model_file, a null one, a name, or there is no row
+        *(
+            (Proof(scorers=[{"name": "dinov2", "metric": "likeness", "version": "0.2.0", **mf}]), "pins no weights")
+            for mf in ({}, {"model_file": None}, {"model_file": "dinov2-base.safetensors"})
+        ),
+        (Proof(scorers=[]), "pins no weights"),
     ]:
         c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
         assert c.outcome == "error" and c.held and words in c.reason, c.reason
@@ -226,9 +232,37 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
 # -- auto-moderation --------------------------------------------------------------------------------
 
 
-def _check(art: bytes, outcome: str, presence: str = "embodied", score: float | None = 0.8) -> IdentityCheck:
+FITTING = {"passed": (0.8, 0.6), "below": (0.4, 0.6), "uncalibrated": (0.42, None)}  # (score, min_score)
+
+
+def _check(art: bytes, outcome: str, presence: str = "embodied") -> IdentityCheck:
+    score, min_score = FITTING.get(outcome, (None, 0.6))  # skipped, unavailable, error: nothing was scored
     return IdentityCheck(at=datetime.now(UTC), art_sha256=sha256_hex(art), presence=presence, outcome=outcome,
-                         reason=f"{outcome} in words", metric="likeness", score=score, min_score=0.6)  # fmt: skip
+                         reason=f"{outcome} in words", metric="likeness", score=score, min_score=min_score)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("outcome", "score", "min_score"),
+    [
+        ("passed", 0.2, 0.5),  # a pass its numbers deny
+        ("passed", None, 0.5),
+        ("passed", 0.9, None),
+        ("below", 0.7, 0.5),
+        ("below", None, 0.5),
+        ("uncalibrated", 0.4, 0.5),
+        ("uncalibrated", None, None),
+        ("skipped", 0.9, 0.5),
+        ("unavailable", 0.9, 0.5),
+        ("error", 0.9, None),
+        ("passed", float("inf"), 0.5),  # inf passes any threshold
+        ("passed", float("nan"), None),
+        ("below", 0.1, float("nan")),  # NaN fails every comparison
+    ],
+)
+def test_an_identity_record_whose_outcome_its_numbers_deny_doesnt_validate(outcome, score, min_score):
+    with pytest.raises(ValueError):
+        IdentityCheck(at=datetime.now(UTC), art_sha256="0" * 64, presence="embodied", outcome=outcome,
+                      reason="r", metric="likeness", score=score, min_score=min_score)  # fmt: skip
 
 
 @pytest.fixture
