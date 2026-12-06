@@ -76,10 +76,15 @@ def test_build_is_model_major_resumable_and_compares_like_for_like(tmp_path, tdo
     # Any width is served from a few cached sizes, and nonsense widths are a LibraryError, not a crash.
     for w in (65, 70, 90, 96):
         lib.thumbnail(lib.entries[0].id, w)
-    assert sorted(p.name for p in (tmp_path / "lib" / "thumbs").iterdir()) == [f"{lib.entries[0].id}-96.jpg"]
+    e = lib.entries[0]
+    assert sorted(p.name for p in (tmp_path / "lib" / "thumbs").iterdir()) == [f"{e.id}-{e.sha256[:16]}-96.jpg"]
     for w in (0, -5, 4096):
         with pytest.raises(LibraryError, match="pixels wide"):
-            lib.thumbnail(lib.entries[0].id, w)
+            lib.thumbnail(e.id, w)
+    # A cached preview is served only while the image is the one the manifest names.
+    (tmp_path / "lib" / e.file).write_bytes(ART + b"\0")
+    with pytest.raises(LibraryError, match="differs from the one rendered"):
+        lib.thumbnail(e.id, 96)
 
 
 class Failing:

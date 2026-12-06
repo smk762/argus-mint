@@ -166,12 +166,14 @@ class Library:
             raise LibraryError(f"a thumbnail is 1 to {THUMB_WIDTHS[-1]} pixels wide, not {width}")
         width = next(w for w in THUMB_WIDTHS if w >= width)
         e = self.entry(entry_id)
-        cached = self.root / "thumbs" / f"{e.id}-{width}.jpg"
+        source = self.image(entry_id)  # checked against the manifest's sha256, cached preview or not
+        # Keyed on that sha256 too, so a preview cached from other bytes is never served for this entry.
+        cached = self.root / "thumbs" / f"{e.id}-{e.sha256[:16]}-{width}.jpg"
         if cached.is_file():
             return cached.read_bytes()
         from PIL import Image
 
-        with Image.open(io.BytesIO(self.image(entry_id))) as im:
+        with Image.open(io.BytesIO(source)) as im:
             im = im.convert("RGB")
             im.thumbnail((width, width * 4))
             buf = io.BytesIO()
