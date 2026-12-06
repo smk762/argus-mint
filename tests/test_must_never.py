@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -137,6 +138,15 @@ def test_openzeppelin_and_evm_version_move_together():
     assert tree[2] == OZ_V5_4_0, "OpenZeppelin moved: move evm_version with it (and this pin)"
 
 
+def _container_ports(mapping: str) -> range:
+    """The container ports a short-syntax mapping publishes: its last ``:`` field, a port or a range."""
+    lo, _, hi = mapping.split("/")[0].rsplit(":", 1)[-1].partition("-")
+    try:
+        return range(int(lo), int(hi or lo) + 1)
+    except ValueError:  # not a number (an unexpanded variable): can't tell, so take it as the RPC's
+        return range(5001, 5002)
+
+
 def _rpc_problems(ports: list) -> list[str]:
     """Each kubo port mapping that could publish the RPC (5001) beyond loopback."""
     bad = []
@@ -144,7 +154,7 @@ def _rpc_problems(ports: list) -> list[str]:
         if isinstance(p, dict):  # long syntax
             if int(p.get("target", 0)) == 5001 and p.get("host_ip") != "127.0.0.1":
                 bad.append(str(p))
-        elif str(p).rsplit(":", 1)[-1].split("/")[0] == "5001" and not re.fullmatch(
+        elif 5001 in _container_ports(str(p)) and not re.fullmatch(
             r"127\.0\.0\.1:(\$\{[A-Z_]+:-\d+\}|\d+):5001(/tcp)?", str(p)
         ):
             bad.append(str(p))
@@ -158,12 +168,16 @@ def test_kubo_rpc_is_published_on_localhost_only():
     ports = compose["services"]["kubo"]["ports"]
     assert any(str(p).endswith(":5001") for p in ports), "kubo's RPC isn't published at all"
     assert _rpc_problems(ports) == []
-    # what the check refuses: an address from the environment, all interfaces, the long syntax without one
+    # what the check refuses: an address from the environment, all interfaces, the long syntax without one,
+    # and a port range that takes 5001 in
     assert _rpc_problems(["${IPFS_API_PUBLISH:-127.0.0.1:5001}:5001", "0.0.0.0:5001:5001", "5001:5001", "5001",
-                          {"target": 5001, "published": 5001}]) == [  # fmt: skip
+                          {"target": 5001, "published": 5001}, "0.0.0.0:5000-5002:5000-5002",
+                          "5000-5002:5000-5002/tcp", "4001-5001"]) == [  # fmt: skip
         "${IPFS_API_PUBLISH:-127.0.0.1:5001}:5001", "0.0.0.0:5001:5001", "5001:5001", "5001",
-        "{'target': 5001, 'published': 5001}",
+        "{'target': 5001, 'published': 5001}", "0.0.0.0:5000-5002:5000-5002", "5000-5002:5000-5002/tcp",
+        "4001-5001",
     ]  # fmt: skip
+    assert _rpc_problems(["4001:4001", "0.0.0.0:8080:8080", "5002-5010:5002-5010"]) == []
 
 
 def _instructions(dockerfile: str) -> list[tuple[str, str]]:
@@ -216,8 +230,9 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:
             if words[:1] == ["chown"]:
                 args = [w for w in words[1:] if not w.startswith("-")]
                 if args and args[0] in ("mint:mint", "mint", "1000:1000"):
-                    owned |= dict.fromkeys(args[1:], i)
-    if "/app" in owned or "/app/" in owned:
+                    # /app/, /app/. and /app/* are /app
+                    owned |= dict.fromkeys((posixpath.normpath(re.sub(r"/\*$", "", a)) for a in args[1:]), i)
+    if "/app" in owned:
         problems.append("mint owns /app itself, so it could replace the code or gpu-tenant.yaml beside it")
     copies = [i for i, (k, a) in enumerate(ins) if k in ("COPY", "ADD") and not a.startswith("--from")]
     for d in WRITABLE:
@@ -261,6 +276,10 @@ CMD ["argus-mint", "serve"]
         (GOOD.replace("USER mint\n", ""), "sets no USER"),
         (GOOD.replace("COPY . .\n", "") + "COPY . .\n", "chowned before the last COPY/ADD"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app /data"), "mint owns /app itself"),
+        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/. /data"), "mint owns /app itself"),
+        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app// /data"), "mint owns /app itself"),
+        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/./ /data"), "mint owns /app itself"),
+        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/* /data"), "mint owns /app itself"),
         (GOOD.replace(" \\\n       /app/projects", ""), "/app/projects isn't chowned"),
     ],
 )
@@ -280,7 +299,17 @@ def test_compose_runs_mint_as_the_image_user():
     assert user.split(":")[0] not in ("root", "0"), f"compose runs mint as {user}"
 
 
-SECRETS = (".git", ".env", ".env.*", "secrets", "**/*.key", "**/*.pem", "**/keystore*", "**/keystores", ".claude")
+SECRETS = (
+    ".git",
+    "**/.env",
+    "**/.env.*",
+    "**/secrets",
+    "**/*.key",
+    "**/*.pem",
+    "**/keystore*",
+    "**/keystores",
+    ".claude",
+)
 
 
 def test_the_image_build_context_leaves_secrets_out():
