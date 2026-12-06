@@ -68,7 +68,7 @@ services:
       # The suite file (settings every Argus service on this host shares: the GPU broker's URL and token, the
       # suite-wide ARGUS_<PEER>_URL of curator, lens, forge and proof): /etc/argus/suite.env, owned by root, group
       # argus (gid 8120), mode 640. The directory is mounted, not the file, so a host without it still starts.
-      # `python -m argus_cortex.settings --container` prints the host steps; `--as 0:8120` checks it for this image.
+      # `python -m argus_cortex.settings --container` prints the host steps; `--as 1000:8120` checks it for this image.
       - /etc/argus:/etc/argus:ro
       # your reviewed files instead of the examples (uncomment):
       # - ./templates:/app/templates:ro
