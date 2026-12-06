@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -450,6 +451,46 @@ def _edit_as_owner(c, draft_id, wallet, edit):
     ch = c.post(f"/drafts/{draft_id}/challenge", json={"action": "edit", "edit": edit}).json()
     sig = wallet.sign_message(encode_defunct(text=ch["message"])).signature.hex()
     return c.post(f"/drafts/{draft_id}/edit", json=edit | {"message": ch["message"], "signature": sig})
+
+
+def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
+    """A card's name, its display text and an owner's edits (name, bio, text) are drawn on the card and kept in
+    its metadata; none reaches darkroom (a render or a text check) or the bio writer, on any path a card takes."""
+    slot = {"x": 10, "y": 280, "width": 280, "height": 18, "size": 12}
+    texts = {
+        "name": {"x": 10, "y": 300, "width": 280, "height": 60, "size": 40, "colour": "#102030"},
+        "bio": {"x": 10, "y": 362, "width": 280, "height": 50, "size": 20, "min_size": 10, "wrap": True},
+        "class": slot,
+    }
+    _frame(tmp_path / "frames", texts=texts)
+    sent: list[str] = []
+
+    class Recording(FakeDarkroom):
+        def generate(self, req):
+            sent.append(req.model_dump_json())
+            return super().generate(req)
+
+        def check_text(self, text):
+            sent.append(text)
+            return super().check_text(text)
+
+    def write(self, **kw):
+        sent.append(json.dumps(kw))
+        return "{name} polishes a lyrical lute."
+
+    monkeypatch.setattr(FakeWriter, "write", write)
+    c = setup(darkroom=Recording())
+    free = ["Zorvathine", "Quillmarch", "Thessaly Vane", "Brannock Ushwell", "Ilvetra"]
+    r = _create(c, owner, name=free[0], texts={"class": free[1]})
+    assert r.status_code == 201, r.text
+    draft_id = r.json()["id"]
+    edit = {"name": free[2], "bio": f"{free[3]} keeps the light.", "texts": {"class": free[4]}}
+    assert _edit_as_owner(c, draft_id, owner, edit).status_code == 200
+    assert sent and any("lyrical" not in x and "ranger" in x for x in sent)  # a render and a bio did go out
+    leaked = sorted({w for w in free for x in sent if w in x})
+    assert not leaked, f"free text reached a model: {leaked}"
+    drawn = c.get(f"/drafts/{draft_id}").json()["draft"]
+    assert drawn["name"] == free[2] and drawn["texts"] == {"class": free[4]}  # it went on the card instead
 
 
 def test_editing_text_redraws_and_needs_new_approvals(setup, owner):

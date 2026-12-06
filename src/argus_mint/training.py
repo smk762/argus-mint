@@ -60,6 +60,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -759,21 +760,28 @@ def _forge_lora(
     is checked against the config mint wrote and recorded: the same export, and a LoRA by its
     ``output_name``. Another ``/config`` for the export in between would show here, and is refused.
     """
-    ran = state.get("export_dir")
-    if ran is not None and ran != train_export:
+    ran = state.get("export_dir")  # always on forge's RunState: a run that doesn't say isn't checked, so refused
+    if ran != train_export:
         raise TrainingError(f"forge run {run_id} trained export {ran!r}, not {train_export!r}")
+    want = f"{output_name}.safetensors"
     if "lora" not in state:
-        return ctx.exports_dir / train_export / "forge" / "kohya" / "output" / f"{output_name}.safetensors", None
-    lora = state["lora"]
-    if not lora:
-        why = state.get("message") or "it reported none"
-        raise TrainingError(f"forge run {run_id} succeeded but trained no LoRA: {why}")
-    rel = lora.get("export_path")
-    if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
-        raise TrainingError(f"forge run {run_id} wrote its LoRA outside the export ({rel!r})")
-    if Path(rel).name != f"{output_name}.safetensors":
-        raise TrainingError(f"forge run {run_id} trained {Path(rel).name}, not the config's {output_name}.safetensors")
-    return ctx.exports_dir / train_export / rel, lora.get("sha256")
+        rel, forge_sha = f"forge/kohya/output/{want}", None
+    else:
+        lora = state["lora"]
+        if not lora:
+            why = state.get("message") or "it reported none"
+            raise TrainingError(f"forge run {run_id} succeeded but trained no LoRA: {why}")
+        rel, forge_sha = lora.get("export_path"), lora.get("sha256")
+        if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+            raise TrainingError(f"forge run {run_id} wrote its LoRA outside the export ({rel!r})")
+    if Path(rel).name != want:
+        raise TrainingError(f"forge run {run_id} trained {Path(rel).name}, not the config's {want}")
+    # resolved, so a symlink in the export (or a name with a separator in it) can't point mint elsewhere
+    export = (ctx.exports_dir / train_export).resolve()
+    out = (export / rel).resolve()
+    if not out.is_relative_to(export):
+        raise TrainingError(f"forge run {run_id}'s LoRA {rel} leads outside the export, to {out}")
+    return out, forge_sha
 
 
 def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
@@ -791,21 +799,31 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         **({"base_model": t.base_model} if t.base_model else {}),
     }  # fmt: skip
     note(inputs=config)  # recorded on every try, so a later one can tell what a run was started for
-    earlier = [x for x in ctx.record().runs if x.step == "train" and x.sibling.get("forge_run")]
+    earlier = [
+        x for x in ctx.record().runs if x.step == "train" and (x.sibling.get("forge_run") or x.sibling.get("forge_key"))
+    ]
+    key = None
     # a run an earlier try started for this same config: follow it rather than train twice. One started
     # for another selection, trigger or base model is never adopted.
     if earlier and earlier[-1].inputs == config:
-        prev = earlier[-1].sibling["forge_run"]
-        state = forge.status(prev)
-        if state is not None and state.get("status") in ("running", "succeeded"):
-            run_id = prev
+        prev = earlier[-1].sibling
+        if prev.get("forge_run"):
+            state = forge.status(prev["forge_run"])
+            if state is not None and state.get("status") in ("running", "succeeded"):
+                run_id = prev["forge_run"]
+        else:
+            # it asked forge to start a run and stopped before the answer was recorded: the run may have
+            # started. The same key gets that run back from forge rather than a second one.
+            key = prev["forge_key"]
     if run_id is None:
+        key = key or uuid.uuid4().hex
+        note(sibling={"forge_key": key})  # recorded before the run can start, so no try loses track of one
         forged = forge.config(config)
         # forge >= smk762/argus-forge#52 refuses this with a 403 when its training is disabled; an older
         # one rendered a dry run and said so only in a warning.
         if any("dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []):
             raise TrainingError(f"forge only previewed the config: {forged.get('warnings')}")
-        started = forge.run({"export_dir": sel.train_export, "trainer": "kohya"})
+        started = forge.run({"export_dir": sel.train_export, "trainer": "kohya"}, idempotency_key=key)
         run_id = str(started["run_id"])
     note(sibling={"forge_run": run_id})
     waited = 0.0

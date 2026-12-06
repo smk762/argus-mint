@@ -8,7 +8,7 @@ in CLAUDE.md's "Must never happen (gaps)" until one does. Tests are in `tests/`;
 | Never | Enforced by |
 |---|---|
 | A variable value outside the template's list, or a missing/extra one, reaches a render | `test_templates::test_value_outside_list_rejected`, `::test_missing_and_extra_variables_rejected` |
-| Free text (the card name, display text) reaches a model | `test_bios::test_name_goes_in_after_the_model_and_never_to_it` |
+| Free text (the card name, display text) reaches a model | `test_server::test_free_text_never_reaches_a_model` (every path a card takes: its render, bio writer and text guard, and an owner's edits of name, bio and display text), `test_bios::test_name_goes_in_after_the_model_and_never_to_it` |
 | A draft or retired template, frame or bio template makes a card | `test_templates::test_non_approved_rejected`, `test_render::test_unapproved_template_never_reaches_darklight`, `test_frames::test_draft_refuses_a_draft_frame`, `test_bios::test_bio_templates_are_reviewed_and_keep_the_name_out` |
 | A safety rejection is answered by changing the prompt or skipping the check | `test_render::test_retries_safety_rejections_with_new_seeds`, `test_darkroom::test_safety_outcomes_retry_with_new_seeds` |
 | A bio holds a number | `test_bios::test_a_bio_with_a_number_is_retried_and_never_reaches_the_card` |

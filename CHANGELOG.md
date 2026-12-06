@@ -27,6 +27,9 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- **Training never starts a second forge run for one try's lost answer.** The train step records an `Idempotency-Key` before `POST /run` and sends it, so a retry after mint stopped before recording the run id gets that run back from forge. A succeeded run must name the export it trained, and its LoRA is resolved and must stay inside that export (a symlink in it can't point mint elsewhere).
+- **A project that lists no `frames` lets its teasers use none.** The teaser links' check skipped the frame rule when `project.yaml` listed no frames, so any frame passed.
+- **`scripts/capture_frame.py` serves the page each file it checked**, by its resolved path (`route.fulfill`), and records that path, so a symlink retargeted after the check can't swap in another file; a spec that isn't UTF-8 is a capture error, not a traceback.
 - **`anchor` and `teasers anchor` resolve the sender before writing the tree**, and write it staged and renamed: a missing or bad account used to leave a tree dump behind, which `teasers anchor` then refused to write over on the retry.
 - **darkroom's pose record is read defensively**: an `area` that isn't a list or a `controlnet` that isn't an object is reported as a mismatch (the image is refused) instead of crashing the check.
 - **`teasers anchor` no longer overwrites a recorded anchor's tree.** The tree is written before the transaction, and its default path is `epoch-<N>-tree.json`, so anchoring an epoch the chain still allows (another ledger or network) replaced the only proof of a root already landed. A tree path any record in `anchors.json` names is now refused before anything is sent; `--tree` writes the new one elsewhere.

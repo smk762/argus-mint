@@ -76,6 +76,12 @@ def test_a_non_object_spec_or_frame_is_a_capture_error(spec):
         capture_frame.load_spec(spec)
 
 
+def test_a_spec_that_isnt_utf8_is_a_capture_error(spec):
+    spec.write_bytes(b'{"html": "\xff\xfe"}')
+    with pytest.raises(capture_frame.CaptureError):
+        capture_frame.load_spec(spec)
+
+
 def test_the_frame_yaml_always_says_draft_and_names_the_new_overlay():
     text = capture_frame._frame_yaml("", SPEC_FRAME | {"status": "approved", "overlay": "old.png"}, "new.png")
     doc = yaml.safe_load(text)
@@ -148,6 +154,46 @@ def test_the_route_check_resolves_dot_dot(tmp_path):
     roots = [tmp_path / "frames"]
     assert capture_frame._inside(tmp_path / "frames" / "src" / ".." / "fonts", roots)
     assert not capture_frame._inside(tmp_path / "frames" / ".." / "secret", roots)
+
+
+class _Route:
+    def __init__(self, url: str):
+        self.request = type("Request", (), {"url": url})()
+        self.served: Path | None = None
+        self.aborted = False
+
+    def fulfill(self, *, path):
+        self.served = path
+
+    def abort(self):
+        self.aborted = True
+
+
+def test_the_route_serves_and_records_the_resolved_file_it_checked(tmp_path):
+    root, outside = tmp_path / "frames", tmp_path / "keys"
+    root.mkdir()
+    outside.mkdir()
+    (root / "font.ttf").write_bytes(b"font")
+    (outside / "wallet").write_text("key")
+    (root / "link.ttf").symlink_to(root / "font.ttf")
+    loaded, refused = [], []
+    route = capture_frame._router([root.resolve()], loaded, refused)
+
+    r = _Route((root / "src" / ".." / "link.ttf").as_uri().replace("/src/../", "/src/%2E%2E/"))
+    route(r)
+    # Chromium is handed the file that was checked, by its resolved path, and that's what is recorded
+    assert r.served == (root / "font.ttf").resolve() and loaded == [(root / "font.ttf").resolve()]
+
+    # a symlink inside the root that points out of it is refused, not followed
+    (root / "escape").symlink_to(outside / "wallet")
+    r = _Route((root / "escape").as_uri())
+    route(r)
+    assert r.aborted and r.served is None and refused == [r.request.url]
+
+    # a missing file inside the root just fails to load; it isn't a refusal
+    r = _Route((root / "missing.woff2").as_uri())
+    route(r)
+    assert r.aborted and len(refused) == 1
 
 
 # -- backgrounds ----------------------------------------------------------------------------------

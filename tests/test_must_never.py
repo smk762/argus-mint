@@ -59,9 +59,15 @@ def test_no_contract_pays_out(contract):
     names = {f["name"] for f in fns}
     assert not names & ERC20_ONLY, f"{contract} has an ERC-20 surface"
     assert not [n for n in names if PAYOUT_WORDS.search(n)], f"{contract} has a payout-shaped function"
-    # Every entry, not just functions: a payable receive() or fallback() takes ETH too.
+    # Every entry, not just functions: a payable receive() or fallback() takes ETH too. Each callable entry
+    # must say its mutability, so the check can't pass for an ABI written in another shape; an older ABI's
+    # boolean `payable` counts too.
+    callable_ = [x for x in _abi(contract) if x["type"] in ("function", "fallback", "receive", "constructor")]
+    assert all("stateMutability" in x or "payable" in x for x in callable_), f"{contract}: an entry without mutability"
     payable = sorted(
-        f"{x['type']}:{x.get('name', '')}" for x in _abi(contract) if x.get("stateMutability") == "payable"
+        f"{x['type']}:{x.get('name', '')}"
+        for x in callable_
+        if x.get("stateMutability") == "payable" or x.get("payable") is True
     )
     assert payable == (["function:mint"] if contract == "Card" else [])
 
