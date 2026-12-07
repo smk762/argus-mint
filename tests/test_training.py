@@ -126,7 +126,7 @@ class FakeForge:
     """``report``: how a succeeded run reports its LoRA. ``lora`` (forge >= #52: ``lora`` on the run, written
     away from kohya's default layout so the test proves mint follows it), ``legacy`` (no ``lora`` key: an
     older forge), ``none`` (``lora`` null, as when the trainer left no file), ``bad_sha`` (a sha256 that
-    doesn't match the file). ``write=False``: the trainer exited 0 and left no file, which forge reports as
+    doesn't match the file), ``no_sha`` / ``short_sha`` (a ``lora`` with no sha256, or not a sha256). ``write=False``: the trainer exited 0 and left no file, which forge reports as
     ``lora`` null (an older forge, ``legacy``, just has no file where kohya's layout puts it).
 
     ``config`` writes ``forge/kohya/config.toml`` and ``dataset.toml`` into the export as forge does, and
@@ -168,6 +168,7 @@ class FakeForge:
             "trainer": "kohya",
             "export_dir": body["export_dir"],
             "output_name": body["output_name"],
+            "base_model": body.get("base_model", "forge-default.safetensors"),  # what it wrote, its default or not
             "warnings": [],
         }
 
@@ -212,6 +213,10 @@ class FakeForge:
                 elif self.report != "legacy":
                     state["lora"] = {"path": f"/data/out/{self.export}/{rel}", "export_path": rel,
                                      "sha256": sha, "size_bytes": len(data)}  # fmt: skip
+                    if self.report == "no_sha":
+                        del state["lora"]["sha256"]
+                    elif self.report == "short_sha":
+                        state["lora"]["sha256"] = sha[:12]
         return state
 
 
@@ -586,6 +591,8 @@ def test_train_uses_the_lora_forge_reports(world):
     [
         ("none", "trained no LoRA: the trainer exited 0"),
         ("bad_sha", "hashes differently"),
+        ("no_sha", "without a sha256 to check it by (None)"),
+        ("short_sha", "without a sha256 to check it by"),
     ],
 )
 def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, error):
@@ -633,6 +640,24 @@ def test_train_refuses_a_run_on_another_base_model(world):
     assert "trained on 'someone-elses-model', not 'sdxl-base-1.0'" in v["record"]["runs"][-1]["error"]
     assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
     assert next(b for k, b in forge.calls if k == "config")["base_model"] == "sdxl-base-1.0"
+
+
+@pytest.mark.parametrize("report", ["lora", "legacy"])
+def test_train_refuses_another_base_model_when_the_identity_sets_none(world, report):
+    """With no base_model of its own the identity trains on forge's default, as forge's /config answered
+    it: a run on any other base model is refused too."""
+    _, _, exports, loras = world
+    forge = FakeForge(exports, report=report)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.intrude = {"base_model": "someone-elses-model"}
+    v = step(c, "train", expect="failed")
+    run = v["record"]["runs"][-1]
+    assert "trained on 'someone-elses-model', not 'forge-default.safetensors'" in run["error"]
+    assert run["sibling"]["forge_base_model"] == "forge-default.safetensors"
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+    assert "base_model" not in next(b for k, b in forge.calls if k == "config")
 
 
 def test_train_accepts_a_run_of_the_base_model_it_asked_for(world):
@@ -699,7 +724,7 @@ def test_a_lora_forge_reports_as_no_object_is_refused(tmp_path, lora):
     (forged / "dataset.toml").write_text('[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "t"\n')
     config = {"export_dir": "mint-x", "output_name": "x", "trigger": "t"}
     with pytest.raises(TrainingError, match="not an object"):
-        training._forge_lora(_ctx(tmp_path), config, "forge-1", {"export_dir": "mint-x", "lora": lora})
+        training._forge_lora(_ctx(tmp_path), config, "forge-1", {"export_dir": "mint-x", "lora": lora}, base_model="b")
 
 
 def test_a_bad_lora_copy_never_reaches_the_published_path(world, monkeypatch):
@@ -744,9 +769,12 @@ def test_refusals_before_anything_runs(world):
     tmp_path, root, exports, loras = world
     siblings: list[Any] = []
 
+    inputs = set(tmp_path.rglob("*"))  # the project files the fixture wrote
+
     def nothing_ran(*darkrooms: Stub) -> None:
-        """No record or file written, no render asked for, no sibling called."""
-        written = [p for d in ("training", "t2", "t3") if (tmp_path / d).exists() for p in (tmp_path / d).rglob("*")]
+        """No record or file written (anywhere: the training and drafts directories of every app, the
+        exports, the LoRAs), no render asked for, no sibling called."""
+        written = sorted(p for p in set(tmp_path.rglob("*")) - inputs if p.is_file())
         assert written == [] and list(exports.iterdir()) == [] and list(loras.iterdir()) == []
         assert all(d.calls == [] for d in darkrooms)
         assert all(s.calls == [] for s in siblings if hasattr(s, "calls"))

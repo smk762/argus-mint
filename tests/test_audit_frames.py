@@ -159,11 +159,13 @@ def test_the_route_check_resolves_dot_dot(tmp_path):
 class _Route:
     def __init__(self, url: str):
         self.request = type("Request", (), {"url": url})()
-        self.served: Path | None = None
+        self.served: bytes | Path | None = None
+        self.content_type: str | None = None
         self.aborted = False
 
-    def fulfill(self, *, path):
-        self.served = path
+    def fulfill(self, *, path=None, body=None, content_type=None, status=200):
+        self.served = path if path is not None else body  # a path would be reopened by name: never sent
+        self.content_type = content_type
 
     def abort(self):
         self.aborted = True
@@ -181,8 +183,8 @@ def test_the_route_serves_and_records_the_resolved_file_it_checked(tmp_path):
 
     r = _Route((root / "src" / ".." / "link.ttf").as_uri().replace("/src/../", "/src/%2E%2E/"))
     route(r)
-    # Chromium is handed the file that was checked, by its resolved path, and that's what is recorded
-    assert r.served == (root / "font.ttf").resolve() and loaded == [(root / "font.ttf").resolve()]
+    # Chromium is handed the bytes of the file that was checked, and its resolved path is what is recorded
+    assert r.served == b"font" and r.content_type == "font/ttf" and loaded == [(root / "font.ttf").resolve()]
 
     # a symlink inside the root that points out of it is refused, not followed
     (root / "escape").symlink_to(outside / "wallet")
@@ -263,4 +265,27 @@ def test_the_capture_serves_page_assets_inside_its_roots(tmp_path, name):
     route = capture_frame._router([tmp_path], loaded, refused)
     r = _Route((tmp_path / name).as_uri())
     route(r)
-    assert r.served == (tmp_path / name).resolve() and refused == []
+    assert r.served == b"x" and loaded == [(tmp_path / name).resolve()] and refused == []
+
+
+def test_a_file_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch):
+    """The file is read once, without following a symlink: one put in its place between the check and
+    the read serves nothing, and the capture fails."""
+    root, secret = tmp_path / "frames", tmp_path / "wallet.png"
+    root.mkdir()
+    secret.write_bytes(b"not the page's")
+    page = root / "font.woff2"
+    page.write_bytes(b"font")
+    real = capture_frame._inside
+
+    def swap_after_check(path, roots):
+        ok = real(path, roots)
+        page.unlink()
+        page.symlink_to(secret)  # retargeted once the check has passed
+        return ok
+
+    monkeypatch.setattr(capture_frame, "_inside", swap_after_check)
+    loaded, refused = [], []
+    r = _Route(page.as_uri())
+    capture_frame._router([root], loaded, refused)(r)
+    assert r.aborted and r.served is None and loaded == [] and refused == [page.as_uri()]

@@ -275,6 +275,27 @@ def test_capture_never_overwrites_a_reviewed_frame(spec):
     assert not (frame.parent / "test-feed-v2.yaml").exists()
 
 
+@pytest.mark.parametrize("spelling", ["./test-feed-v1.png", "sub/../test-feed-v1.png"])
+def test_a_reviewed_sibling_naming_the_overlay_another_way_stops_the_capture(spec, spelling):
+    """The overlay a sibling names is resolved as the frame loader resolves it, so another spelling of the
+    same PNG is still that approved frame's overlay."""
+    _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())
+    (frame.parent / "sub").mkdir()
+    frame.write_text(
+        frame.read_text()
+        .replace("overlay: test-feed-v1.png", f"overlay: {spelling}")
+        .replace("status: draft", "status: approved\napproved_by: r\napproved_at: 2026-11-18")
+    )
+    before = (frame.parent / "test-feed-v1.png").read_bytes()
+    doc = json.loads(spec.read_text())
+    doc["yaml"], doc["frame"] = "../test-feed-v2.yaml", {**SPEC_FRAME, "version": 2}
+    spec.write_text(json.dumps(doc))
+    with pytest.raises(capture_frame.CaptureError, match="overlay of test-feed-v1.yaml, which is approved"):
+        capture_frame.capture(spec, renderer=stub_renderer(size=(50, 50)))
+    assert (frame.parent / "test-feed-v1.png").read_bytes() == before
+    assert not (frame.parent / "test-feed-v2.yaml").exists()
+
+
 def test_a_sibling_that_cant_be_parsed_but_names_the_overlay_stops_the_capture(spec):
     """Fail closed: a broken sibling naming the PNG may be a reviewed frame, so its overlay is kept."""
     _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())

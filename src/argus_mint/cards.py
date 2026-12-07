@@ -232,6 +232,8 @@ class AutoCheck(BaseModel):
     def _held_is_not_passed(self) -> AutoCheck:
         if self.passed and self.held:
             raise ValueError("a check held for a person hasn't passed")
+        if self.passed and not self.checks:
+            raise ValueError("a pass names what was checked: with no checks, nothing stood in for the moderator")
         return self
 
 

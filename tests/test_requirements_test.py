@@ -12,14 +12,16 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def pins(requirements: str) -> dict[str, str]:
-    """Each requirement's name -> the version it pins with ``==`` ("" when it pins none).
+def pins(requirements: str) -> dict[str, tuple[str, ...]]:
+    """Each requirement's name -> the version each of its lines pins with ``==`` ("" for one that pins none).
+
+    A name listed more than once (a pin per environment marker) keeps every pin, so none is shadowed.
 
     As pip reads the file: a trailing ``\\`` continues the line, ``#`` starts a comment, a line of its
     own options (``-r``, ``--hash=…``) names no package, and a requirement's own ``--hash`` options and
     environment marker (``; python_version < "3.12"``) aren't part of its version.
     """
-    out = {}
+    out: dict[str, tuple[str, ...]] = {}
     for line in re.sub(r"\\\n", " ", requirements).splitlines():
         line = re.split(r"(^|\s)#", line, maxsplit=1)[0].strip()
         line = re.split(r"\s--?\w", " " + line, maxsplit=1)[0].strip()  # its options, --hash among them
@@ -27,12 +29,14 @@ def pins(requirements: str) -> dict[str, str]:
             continue
         req = Requirement(line)
         exact = [s.version for s in req.specifier if s.operator == "=="]
-        out[canonicalize_name(req.name)] = exact[0] if len(exact) == 1 else ""
+        name = canonicalize_name(req.name)
+        out[name] = (*out.get(name, ()), exact[0] if len(exact) == 1 else "")
     return out
 
 
 def stale_pins(lock: str, requirements: str) -> dict[str, tuple[str, list[str]]]:
-    """Each pin uv.lock doesn't lock at that version: name -> (pinned, every version locked).
+    """Each name with a pin uv.lock doesn't lock at that version: name -> (its stale pins, every version
+    locked).
 
     A forked resolution locks one name more than once (a version per marker), so a pin matches any.
     """
@@ -41,7 +45,8 @@ def stale_pins(lock: str, requirements: str) -> dict[str, tuple[str, list[str]]]
         locked.setdefault(canonicalize_name(p["name"]), set()).add(p.get("version"))
     pinned = pins(requirements)
     assert pinned, "requirements-test.txt pins nothing"
-    return {n: (v, sorted(locked.get(n, ()))) for n, v in pinned.items() if v not in locked.get(n, ())}
+    stale = {n: [v for v in vs if v not in locked.get(n, ())] for n, vs in pinned.items()}
+    return {n: (", ".join(vs), sorted(locked.get(n, ()))) for n, vs in stale.items() if vs}
 
 
 def test_requirements_test_matches_the_lock():
@@ -61,6 +66,18 @@ version = "2.3.1"
     assert stale_pins(lock, "numpy==2.2.6") == {}  # the earlier entry, which a dict by name would drop
     assert stale_pins(lock, "numpy==2.3.1") == {}
     assert stale_pins(lock, "numpy==2.0.0") == {"numpy": ("2.0.0", ["2.2.6", "2.3.1"])}
+
+
+def test_a_name_pinned_twice_has_each_pin_checked():
+    lock = """
+[[package]]
+name = "numpy"
+version = "2.2.6"
+"""
+    twice = 'numpy==2.0.0 ; python_version < "3.12"\nnumpy==2.2.6 ; python_version >= "3.12"\n'
+    assert pins(twice) == {"numpy": ("2.0.0", "2.2.6")}
+    assert stale_pins(lock, twice) == {"numpy": ("2.0.0", ["2.2.6"])}  # the later line doesn't hide the earlier
+    assert stale_pins(lock, "numpy==2.2.6\nnumpy\n") == {"numpy": ("", ["2.2.6"])}  # nor an unpinned one
 
 
 def test_requirements_test_covers_every_dependency():
@@ -94,6 +111,6 @@ pydantic_core==2.33.2 \\
 uvicorn[standard]==0.34.0 --hash=sha256:cccc
 -r other.txt
 """
-    assert pins(requirements) == {"numpy": "2.2.6", "pydantic-core": "2.33.2", "uvicorn": "0.34.0"}
+    assert pins(requirements) == {"numpy": ("2.2.6",), "pydantic-core": ("2.33.2",), "uvicorn": ("0.34.0",)}
     assert stale_pins(lock, requirements) == {}
     assert stale_pins(lock, "numpy==2.0.0 ; python_version < '3.12'") == {"numpy": ("2.0.0", ["2.2.6"])}
