@@ -51,3 +51,6 @@ def test_an_auto_check_held_for_a_person_cant_say_it_passed():
     assert not AutoCheck(**base, passed=False, held=("auto-moderation is off",)).passed
     with pytest.raises(ValueError, match="held for a person"):
         AutoCheck(**base, passed=True, held=("auto-moderation is off",))
+    with pytest.raises(ValueError, match="names what was checked"):
+        AutoCheck(**(base | {"checks": ()}), passed=True)
+    assert not AutoCheck(**(base | {"checks": ()}), passed=False, held=("the word filter flagged: name",)).passed

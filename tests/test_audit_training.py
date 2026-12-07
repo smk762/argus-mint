@@ -60,7 +60,8 @@ def test_a_lora_outside_the_export_is_named_in_the_error():
             None,
             {"export_dir": "e", "output_name": "o", "trigger": "t"},
             "forge-1",
-            {"export_dir": "e", "lora": {"export_path": "../evil.safetensors", "path": "/x"}},
+            {"export_dir": "e", "lora": {"export_path": "../evil.safetensors", "path": "/x", "sha256": "0" * 64}},
+            base_model="b",
         )
 
 

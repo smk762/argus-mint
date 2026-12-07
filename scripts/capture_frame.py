@@ -40,6 +40,7 @@ import argparse
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
@@ -84,19 +85,37 @@ def _inside(path: Path, roots: Sequence[Path]) -> bool:
 
 # The kinds of file a page renders from: itself (and a frame of its own), stylesheets, scripts, fonts
 # and images. A key, a keystore (JSON), a .env or anything else beside the page is never served.
-PAGE_ASSETS = frozenset({
-    ".html", ".htm", ".css", ".js", ".mjs", ".woff", ".woff2", ".ttf", ".otf",
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg",
-})  # fmt: skip
+# Each is served with its content type.
+PAGE_ASSETS = {
+    ".html": "text/html", ".htm": "text/html", ".css": "text/css",
+    ".js": "text/javascript", ".mjs": "text/javascript",
+    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml",
+}  # fmt: skip
+
+
+def _read_checked(path: Path) -> bytes | None:
+    """``path``'s bytes, read through one descriptor opened without following a symlink; None if it is
+    missing. Raises OSError if it is no longer the regular file that was checked (a symlink, a FIFO)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return f.read()
 
 
 def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> Callable[[Any], None]:
     """The Playwright route handler: a ``file://`` request for a page asset (``PAGE_ASSETS``) inside
     ``allowed`` is answered with that file.
 
-    The path is resolved once; that one path is checked, recorded in ``loaded`` and served
-    (``fulfill``), so Chromium never reads the request's own path, and a symlink retargeted after the
-    check can't swap in another file. Anything else is recorded in ``refused`` and aborted.
+    The path is resolved once; that one path is checked, read once (without following a symlink, so a
+    file swapped for one after the check is refused, not followed), recorded in ``loaded``, and its
+    bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
+    reopens the file by name. Anything else is recorded in ``refused`` and aborted.
     """
 
     def route(r: Any) -> None:
@@ -105,12 +124,17 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
         if parsed.scheme == "file":
             path = Path(unquote(parsed.path)).resolve()
             if path.suffix.lower() in PAGE_ASSETS and _inside(path, allowed):
-                if path.is_file():
-                    loaded.append(path)
-                    r.fulfill(path=path)
-                else:  # missing: it fails to load, as it would have from disk
-                    r.abort()
-                return
+                try:
+                    data = _read_checked(path)
+                except OSError:  # no longer the file that was checked: refused below
+                    pass
+                else:
+                    if data is None:  # missing: it fails to load, as it would have from disk
+                        r.abort()
+                    else:
+                        loaded.append(path)
+                        r.fulfill(status=200, body=data, content_type=PAGE_ASSETS[path.suffix.lower()])
+                    return
         refused.append(url)
         r.abort()
 
@@ -252,6 +276,21 @@ def load_spec(spec_path: Path) -> dict[str, Any]:
     return spec
 
 
+def _same_file(frame_dir: Path, overlay: Any, png_path: Path) -> bool:
+    """Does a frame in ``frame_dir`` whose ``overlay`` is this name use ``png_path``? Resolved as the frame
+    loader resolves it (relative to the frame), and compared as files where both exist, so ``./x.png``,
+    ``sub/../x.png`` or, on a case-insensitive disk, ``X.PNG`` is the same overlay."""
+    if not isinstance(overlay, str) or not overlay:
+        return False
+    theirs, ours = (frame_dir / overlay).resolve(), png_path.resolve()
+    if theirs == ours:
+        return True
+    try:
+        return theirs.exists() and ours.exists() and os.path.samefile(theirs, ours)
+    except OSError:
+        return False
+
+
 def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Path]:
     """Render the spec's page and write its overlay PNG and frame YAML; return their paths.
 
@@ -296,12 +335,14 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
         try:
             doc = yaml.safe_load(raw)
         except yaml.YAMLError as e:
-            if png_path.name in raw:
+            if png_path.name.lower() in raw.lower():  # in any spelling: "./x.png", "sub/../X.PNG"
                 raise CaptureError(
                     f"{other.name} names {png_path.name} but doesn't parse, so whether it is reviewed is unknown"
                 ) from e
             continue
-        if isinstance(doc, dict) and doc.get("overlay") == png_path.name and doc.get("status", "draft") != "draft":
+        if isinstance(doc, dict) and _same_file(other.parent, doc.get("overlay"), png_path) and doc.get(
+            "status", "draft"
+        ) != "draft":
             raise CaptureError(
                 f"{png_path.name} is the overlay of {other.name}, which is {doc.get('status')}: "
                 "an approved or retired frame's overlay never changes; name a new PNG"
