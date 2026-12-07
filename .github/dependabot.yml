@@ -7,5 +7,6 @@ updates:
       interval: monthly
     target-branch: dev
     # A release must be a week old before it is proposed: a hijacked or broken one is usually pulled by then.
+    # Wait a week before proposing a newly published version: a fresh release can be malicious or broken.
     cooldown:
       default-days: 7
