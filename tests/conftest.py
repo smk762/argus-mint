@@ -32,6 +32,8 @@ def _no_suite_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in SUITE_PEER_VARS:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.replace("ARGUS_", "ARGUS_MINT_"), raising=False)
+    for name in ("LENS_API_TOKEN", "ARGUS_MINT_LENS_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

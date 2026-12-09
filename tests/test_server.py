@@ -337,6 +337,19 @@ def test_a_malformed_peer_url_stops_startup_and_is_not_echoed(var, monkeypatch):
     assert var in str(refused.value) and "made-up-prefix" not in str(refused.value)
 
 
+def test_lens_token_is_mints_own_then_lenss_name_then_the_suite_file(tmp_path, monkeypatch):
+    suite = tmp_path / "suite.env"
+    suite.write_text("LENS_API_TOKEN=from-file\n")
+    suite.chmod(0o600)
+    monkeypatch.setenv("ARGUS_ENV_FILE", str(suite))
+    assert Settings.from_env().lens_token == "from-file"
+    monkeypatch.setenv("LENS_API_TOKEN", "from-env")
+    assert Settings.from_env().lens_token == "from-env"
+    monkeypatch.setenv("ARGUS_MINT_LENS_TOKEN", "mints-own")
+    cfg = Settings.from_env()
+    assert cfg.lens_token == "mints-own" and "mints-own" not in repr(cfg)
+
+
 def test_a_mapping_passed_to_from_env_is_read_as_given(monkeypatch):
     monkeypatch.setenv("ARGUS_LENS_URL", "http://suite.test:1")
     s = Settings.from_env({"ARGUS_MINT_CURATOR_URL": "http://own.test:2"})

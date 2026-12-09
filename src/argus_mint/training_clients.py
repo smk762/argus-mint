@@ -2,8 +2,10 @@
 and argus-proof. Each sends exactly what the sibling's server takes and returns its JSON as is;
 ``training`` checks what comes back.
 
-None of the four takes a token: they sit on a private network and refuse cross-site browser
-writes by ``Origin``, which a server-to-server call doesn't send. Long calls (a scan, a batch of
+Curator, forge and proof take no token: they sit on a private network and refuse cross-site
+browser writes by ``Origin``, which a server-to-server call doesn't send. Lens, bound anywhere but
+loopback, takes ``Authorization: Bearer $LENS_API_TOKEN`` on every ``POST`` (lens ADR 0020): only
+``LensClient`` holds that token, so no other sibling is sent it, and it never appears in an error. Long calls (a scan, a batch of
 captions, a proof run) block until the sibling answers, so their timeouts are long.
 
 What the siblings can't do, which ``training`` works around:
@@ -123,12 +125,34 @@ class CuratorClient(_Http):
 class LensClient(_Http):
     """argus-lens (:8100). ``POST /caption/batch``: multipart ``files`` plus form fields
     (``trigger_word``, ``target_style``, ``target_category``, ``target_backend``…) ->
-    ``{results: {name: CaptionResult}, errors: {name: str}}``."""
+    ``{results: {name: CaptionResult}, errors: {name: str}}``.
+
+    ``token`` (``LENS_API_TOKEN``) is sent as a bearer header when set. Lens answers 401 to a
+    missing or wrong token and 503 when it has none configured; both name the variable, not the value."""
 
     service = "lens"
 
+    def __init__(self, base_url: str, client: httpx.Client | None = None, *, token: str = ""):
+        super().__init__(base_url, client)
+        self._token = token
+        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+    def __repr__(self) -> str:  # never the token
+        return f"LensClient({self.base_url!r})"
+
     def caption_batch(self, files: list[tuple[str, bytes]], form: dict[str, str]) -> dict[str, Any]:
-        return self._json("POST", "/caption/batch", data=form, files=_files("files", files), timeout=_LONG)
+        try:
+            return self._json(
+                "POST", "/caption/batch", data=form, files=_files("files", files), headers=self._headers, timeout=_LONG
+            )
+        except TrainingClientError as e:
+            message = str(e).replace(self._token, "***") if self._token else str(e)  # lens's detail, never the token
+            if e.status == 401:
+                state = "was refused" if self._token else "is not set (ARGUS_MINT_LENS_TOKEN or LENS_API_TOKEN)"
+                message = f"lens POST /caption/batch: 401: lens's API token {state}"
+            elif e.status == 503:
+                message += " (a lens with no LENS_API_TOKEN of its own refuses every POST)"
+            raise TrainingClientError(message, e.status) from None
 
 
 class ForgeClient(_Http):
