@@ -230,3 +230,10 @@ argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` a
 
 Herald reaches mint server to server (no `Origin`), so CORS doesn't apply. If mint is only on localhost, reach it over an SSH tunnel or the tailnet, as for the Kubo RPC above.
 
+## 9. Behind a public hostname (optional)
+
+The suite's services bind loopback by default; a public hostname for one is a reverse proxy or tunnel (Caddy, a Cloudflare Tunnel) on its host, terminating TLS and forwarding to the loopback port. Mint needs nothing more than that to be served this way:
+
+- **Serving mint.** Leave `MINT_PUBLISH` at `127.0.0.1:8108` and point the proxy or tunnel at it. Set `ARGUS_MINT_CORS_ORIGINS` to the UIs' origins (`https://studio.example.org`, each named) and `ARGUS_MINT_SIWE_DOMAIN` to the host wallets show the owner. Writes still need the moderator token, the poster token or an owner's signature; reads are open, as on localhost. Never publish `:8108` on every interface instead, and never Kubo's RPC (5001) at all.
+- **Reaching the siblings.** A mint container reaches the host as `host.docker.internal`, which is not the host's loopback: a sibling published on `127.0.0.1` there refuses it. Give mint each sibling's public `https://` URL (`ARGUS_<PEER>_URL` in the suite file, read by every service on the host, or mint's own `ARGUS_MINT_<PEER>_URL`), or put both on a shared Docker network and use the service name.
+- **Tokens go over https.** Mint sends `ARGUS_MINT_WRITER_KEY` only to the writer and lens's `LENS_API_TOKEN` (or `ARGUS_MINT_LENS_TOKEN`) only to lens, in an `Authorization` header. Over a plain `http://` URL to another machine that header crosses the network readable; use the `https://` hostname, or plain http only on a private network you trust.

@@ -4,6 +4,19 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+**Upgrading beside the rest of the suite.** Its services now bind loopback by default and expose themselves only on
+an explicit opt-in (argus-curator ADR 0013, argus-forge ADR 0010), and argus-lens needs `LENS_API_TOKEN` on every
+`POST` off loopback (lens ADR 0020). A mint container's `host.docker.internal` can't reach a port published on the
+host's loopback, so point each peer at a URL mint can reach: its public `https://` hostname behind the host's
+reverse proxy or tunnel (`ARGUS_<PEER>_URL` in the suite file, once for every service), or a network the two share.
+Set `LENS_API_TOKEN` (or `ARGUS_MINT_LENS_TOKEN`) before lens enforces it. Mint itself is unchanged: `serve` binds
+`127.0.0.1`, compose publishes `127.0.0.1:8108` (`MINT_PUBLISH`), and every write needs the moderator token, the
+poster token or an owner's SIWE signature. To serve it on a public hostname, point the proxy or tunnel at
+`127.0.0.1:8108` and set `ARGUS_MINT_CORS_ORIGINS` and `ARGUS_MINT_SIWE_DOMAIN` to the UI's hostname
+([docs/deploy.md](docs/deploy.md#9-behind-a-public-hostname-optional)).
+
 ### Changed
 
 - **Training binds a forge run to the exact config mint asked for.** mint records the sha256 of the `config.toml` and `dataset.toml` forge's `/config` answer shows (`forge_config_toml_sha256`, `forge_dataset_toml_sha256` on the train run) and refuses a run whose files differ, so another `/config` that changes only, say, the learning rate is caught too. A `/config` answer for a base model other than the identity's own is refused before any run starts. Each forged file is refused if a symlink leads it out of the export, and both are read as UTF-8 whatever the host's locale. A LoRA copy that fails partway leaves no `.part` behind; an export name with a NUL is a `TrainingError`.
