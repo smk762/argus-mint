@@ -11,7 +11,10 @@ an explicit opt-in (argus-curator ADR 0013, argus-forge ADR 0010), and argus-len
 `POST` off loopback (lens ADR 0020). A mint container's `host.docker.internal` can't reach a port published on the
 host's loopback, so point each peer at a URL mint can reach: its public `https://` hostname behind the host's
 reverse proxy or tunnel (`ARGUS_<PEER>_URL` in the suite file, once for every service), or a network the two share.
-Set `LENS_API_TOKEN` (or `ARGUS_MINT_LENS_TOKEN`) before lens enforces it. Mint itself is unchanged: `serve` binds
+Set `ARGUS_LENS_API_TOKEN` in the suite file before lens enforces it (one line for lens and its callers;
+`ARGUS_CURATOR_API_TOKEN` and `ARGUS_FORGE_API_TOKEN` likewise once those services require them), and give mint
+`https://` URLs for those peers: a token is no longer sent over plain http to another host unless
+`ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. Mint itself is unchanged: `serve` binds
 `127.0.0.1`, compose publishes `127.0.0.1:8108` (`MINT_PUBLISH`), and every write needs the moderator token, the
 poster token or an owner's SIWE signature. To serve it on a public hostname, point the proxy or tunnel at
 `127.0.0.1:8108` and set `ARGUS_MINT_CORS_ORIGINS` and `ARGUS_MINT_SIWE_DOMAIN` to the UI's hostname
