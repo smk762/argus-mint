@@ -21,10 +21,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializerFunctionWrapHandler,
     ValidationError,
     field_validator,
-    model_serializer,
     model_validator,
 )
 
@@ -354,14 +352,7 @@ class RenderRequest(BaseModel):
     variables: dict[str, str]
     seed: int = Field(ge=0, le=SEED_MAX)
     init_image: InitImageRef | None = None
-    pose: PoseUse | None = None
-
-    @model_serializer(mode="wrap")
-    def _no_unset_pose(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        doc = handler(self)
-        if doc.get("pose") is None:
-            doc.pop("pose", None)
-        return doc
+    pose: PoseUse | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def load_template(path: Path) -> Template:

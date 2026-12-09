@@ -44,9 +44,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
-    SerializerFunctionWrapHandler,
     ValidationError,
-    model_serializer,
     model_validator,
 )
 
@@ -426,14 +424,7 @@ class TeaserLink(BaseModel):
     frame: FrameLink
     alt: str = Field(min_length=1, max_length=1000)  # posts refuse an image without it
     background: str | None = Field(default=None, min_length=1, max_length=64)  # the chosen render, once there is one
-    pose: Ref | None = None
-
-    @model_serializer(mode="wrap")
-    def _no_unset_pose(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        doc = handler(self)
-        if doc.get("pose") is None:
-            doc.pop("pose", None)
-        return doc
+    pose: Ref | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class TeaserLinks(_Reviewed):
