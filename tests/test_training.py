@@ -882,6 +882,35 @@ def test_clients_speak_each_siblings_routes():
     ]
 
 
+def test_lens_alone_is_sent_its_token_as_a_bearer_header():
+    """lens ADR 0020 (smk762/argus-mint#118): the token goes to lens and nowhere else."""
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization")))
+        return httpx.Response(200, json={"results": {}, "errors": {}})
+
+    LensClient("http://lens:8100", client=_mock(handler), token="s3cret").caption_batch([("a.png", b"x")], {})
+    LensClient("http://lens:8100", client=_mock(handler)).caption_batch([("a.png", b"x")], {})
+    CuratorClient("http://curator:8101", client=_mock(handler)).export({})
+    assert seen == [("lens", "Bearer s3cret"), ("lens", None), ("curator", None)]
+    assert "s3cret" not in repr(LensClient("http://lens:8100", token="s3cret"))
+
+
+@pytest.mark.parametrize(
+    ("status", "token", "says"),
+    [(401, "", "is not set"), (401, "s3cret", "was refused"), (503, "s3cret", "no LENS_API_TOKEN of its own")],
+)
+def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token, says):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"detail": f"bad token {request.headers.get('authorization')}"})
+
+    with pytest.raises(TrainingClientError) as refused:
+        LensClient("http://lens:8100", client=_mock(handler), token=token).caption_batch([("a.png", b"x")], {})
+    assert refused.value.status == status and says in str(refused.value)
+    assert "s3cret" not in str(refused.value)
+
+
 def test_references_are_checked_again_whenever_training_uses_them(tmp_path):
     """Consent can be revoked after the identity was approved: select and evaluate check it again,
     before any reference reaches curator or proof (and with no consent records here, refuse)."""
