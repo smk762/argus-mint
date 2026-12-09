@@ -382,6 +382,18 @@ def test_wire_schema_is_committed():
     assert committed == render_schema(WIRE_MODELS, title=f"argus-mint wire {WIRE_VERSION}")
 
 
+def test_wire_schema_types_every_model():
+    # A model_serializer (wrap) on a model turns it into a bare object in the schema, so clients
+    # (argus-assay, argus-studio) lose its fields: wire 1.19's pose did that to RenderRequest and
+    # TeaserRecord. Leave a field out with Field(exclude_if=...) instead.
+    import json
+    from pathlib import Path
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    untyped = [name for name, d in defs.items() if d.get("type") == "object" and "properties" not in d]
+    assert untyped == []
+
+
 def _wait(c, job_id):
     import time
 

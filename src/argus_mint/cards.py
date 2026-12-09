@@ -34,10 +34,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    SerializerFunctionWrapHandler,
     ValidationError,
     field_validator,
-    model_serializer,
     model_validator,
 )
 
@@ -300,20 +298,13 @@ class TeaserRecord(BaseModel):
     background: TeaserBackground
     alt: str = Field(min_length=1, max_length=1000)
     # The reviewed pose an embodied figure was painted in; None: no pose (left out of the document).
-    pose: TeaserFile | None = None
+    pose: TeaserFile | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _pose_needs_a_figure(self) -> TeaserRecord:
         if self.pose is not None and self.presence != "embodied":
             raise ValueError("a pose is for a figure painted into the image: a viewpoint teaser has none")
         return self
-
-    @model_serializer(mode="wrap")
-    def _no_unset_pose(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        doc = handler(self)
-        if doc.get("pose") is None:
-            doc.pop("pose", None)
-        return doc
 
 
 class CardDraft(BaseModel):
