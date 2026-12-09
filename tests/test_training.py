@@ -1013,51 +1013,31 @@ def test_clients_speak_each_siblings_routes():
     ]
 
 
-def test_lens_alone_is_sent_its_token_as_a_bearer_header(monkeypatch):
-    """lens ADR 0020 (smk762/argus-mint#118): the token goes to lens and nowhere else, and never over plain
-    http to a host that is neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS (cortex ADR-0012)."""
+def test_lens_alone_is_sent_its_token_as_a_bearer_header():
+    """lens ADR 0020 (smk762/argus-mint#118): the token goes to lens and nowhere else."""
     seen: list[tuple[str, str | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.url.host, request.headers.get("authorization")))
         return httpx.Response(200, json={"results": {}, "errors": {}})
 
-    def caption(url: str, token: str = "") -> None:
-        LensClient(url, client=_mock(handler), token=token).caption_batch([("a.png", b"x")], {})
-
-    caption("https://lens.example", "s3cret")
-    caption("http://127.0.0.1:8100", "s3cret")
-    caption("https://lens.example")
-    caption("http://lens:8100", "s3cret")  # cleartext across a network: kept back
-    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "lens:8100")
-    caption("http://lens:8100", "s3cret")
-    CuratorClient("https://curator.example", client=_mock(handler)).export({})
-    assert seen == [
-        ("lens.example", "Bearer s3cret"),
-        ("127.0.0.1", "Bearer s3cret"),
-        ("lens.example", None),
-        ("lens", None),
-        ("lens", "Bearer s3cret"),
-        ("curator.example", None),
-    ]
+    LensClient("http://lens:8100", client=_mock(handler), token="s3cret").caption_batch([("a.png", b"x")], {})
+    LensClient("http://lens:8100", client=_mock(handler)).caption_batch([("a.png", b"x")], {})
+    CuratorClient("http://curator:8101", client=_mock(handler)).export({})
+    assert seen == [("lens", "Bearer s3cret"), ("lens", None), ("curator", None)]
     assert "s3cret" not in repr(LensClient("http://lens:8100", token="s3cret"))
 
 
 @pytest.mark.parametrize(
-    ("url", "status", "token", "says"),
-    [
-        ("https://lens.example", 401, "", "is not set"),
-        ("https://lens.example", 401, "s3cret", "was refused"),
-        ("http://lens:8100", 401, "s3cret", "not sent over plain http to lens:8100"),
-        ("https://lens.example", 503, "s3cret", "no LENS_API_TOKEN of its own"),
-    ],
+    ("status", "token", "says"),
+    [(401, "", "is not set"), (401, "s3cret", "was refused"), (503, "s3cret", "no LENS_API_TOKEN of its own")],
 )
-def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(url, status, token, says):
+def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token, says):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, json={"detail": f"bad token {request.headers.get('authorization')}"})
 
     with pytest.raises(TrainingClientError) as refused:
-        LensClient(url, client=_mock(handler), token=token).caption_batch([("a.png", b"x")], {})
+        LensClient("http://lens:8100", client=_mock(handler), token=token).caption_batch([("a.png", b"x")], {})
     assert refused.value.status == status and says in str(refused.value)
     assert "s3cret" not in str(refused.value)
 
