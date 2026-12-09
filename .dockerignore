@@ -21,6 +21,17 @@ dist
 **/keystore*
 **/keystores
 **/*wallet*.json
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*.seed
+**/*mnemonic*
+**/.npmrc
+**/.netrc
 .claude
 .cursor
 # Local data and caches the service makes at run time (library/ and training/ are made empty in the image).

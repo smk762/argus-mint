@@ -165,7 +165,10 @@ def _judge(result: Any, metric: str, crop: ScoreBox, identity: Identity, record:
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         why = "no face found" if metric == "identity" else "its scorer didn't run"
         return record("error", f"proof returned no {metric} score ({why}, or no references)", **more)
-    score = float(score)
+    try:
+        score = float(score)
+    except OverflowError:  # json reads an int of any size, and one past a float's range can't be one
+        return record("error", f"proof returned a non-finite {metric} score", **more)
     if not math.isfinite(score):  # json reads Infinity/NaN: inf would pass any min_score
         return record("error", f"proof returned a non-finite {metric} score {score!r}", **more)
     more["score"] = score

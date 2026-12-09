@@ -224,6 +224,8 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
             for mf in ({}, {"model_file": None}, {"model_file": "dinov2-base.safetensors"})
         ),
         (Proof(scorers=[]), "pins no weights"),
+        (Proof(float("inf")), "non-finite likeness score"),
+        (Proof(10**400), "non-finite likeness score"),  # json reads an int this big: past any float
     ]:
         c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
         assert c.outcome == "error" and c.held and words in c.reason, c.reason

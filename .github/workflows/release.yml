@@ -25,6 +25,12 @@ on:
 permissions:
   contents: read
 
+# One release run at a time, never cancelled: a tag push and a cortex dispatch
+# racing could otherwise let the older run push `latest` (and `major.minor`) last.
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   build:
     # Not on a cortex dispatch, so the PyPI and Release jobs that chain off it
