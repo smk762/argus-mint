@@ -4,8 +4,10 @@ and argus-proof. Each sends exactly what the sibling's server takes and returns 
 
 Curator, forge and proof take no token: they sit on a private network and refuse cross-site
 browser writes by ``Origin``, which a server-to-server call doesn't send. Lens, bound anywhere but
-loopback, takes ``Authorization: Bearer $LENS_API_TOKEN`` on every ``POST`` (lens ADR 0020): only
-``LensClient`` holds that token, so no other sibling is sent it, and it never appears in an error. Long calls (a scan, a batch of
+loopback, takes ``Authorization: Bearer $LENS_API_TOKEN`` on every ``POST`` (lens ADR 0020, cortex
+ADR-0012): only ``LensClient`` holds that token, so no other sibling is sent it, it never appears in
+an error, and, as cortex's clients do, it is never sent over plain http to a host that is neither
+loopback nor in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Long calls (a scan, a batch of
 captions, a proof run) block until the sibling answers, so their timeouts are long.
 
 What the siblings can't do, which ``training`` works around:
@@ -32,6 +34,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from argus_cortex.net import PLAIN_HTTP_KEY_HOSTS_VAR, plaintext_credential_host
 
 __all__ = ["CuratorClient", "ForgeClient", "LensClient", "ProofClient", "TrainingClientError"]
 
@@ -127,15 +130,18 @@ class LensClient(_Http):
     (``trigger_word``, ``target_style``, ``target_category``, ``target_backend``…) ->
     ``{results: {name: CaptionResult}, errors: {name: str}}``.
 
-    ``token`` (``LENS_API_TOKEN``) is sent as a bearer header when set. Lens answers 401 to a
-    missing or wrong token and 503 when it has none configured; both name the variable, not the value."""
+    ``token`` (``LENS_API_TOKEN``) is sent as a bearer header when set, unless ``base_url`` is plain
+    http to a host neither loopback nor allow-listed: then it is kept back and the 401 says why. Lens
+    answers 401 to a missing or wrong token and 503 when it has none configured; both name the
+    variable, not the value."""
 
     service = "lens"
 
     def __init__(self, base_url: str, client: httpx.Client | None = None, *, token: str = ""):
         super().__init__(base_url, client)
         self._token = token
-        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._withheld = plaintext_credential_host(self.base_url) if token else None
+        self._headers = {"Authorization": f"Bearer {token}"} if token and not self._withheld else {}
 
     def __repr__(self) -> str:  # never the token
         return f"LensClient({self.base_url!r})"
@@ -148,7 +154,14 @@ class LensClient(_Http):
         except TrainingClientError as e:
             message = str(e).replace(self._token, "***") if self._token else str(e)  # lens's detail, never the token
             if e.status == 401:
-                state = "was refused" if self._token else "is not set (ARGUS_MINT_LENS_TOKEN or LENS_API_TOKEN)"
+                if self._withheld:
+                    state = (
+                        f"was not sent over plain http to {self._withheld} (use https, or {PLAIN_HTTP_KEY_HOSTS_VAR})"
+                    )
+                elif self._token:
+                    state = "was refused"
+                else:
+                    state = "is not set (ARGUS_MINT_LENS_TOKEN, LENS_API_TOKEN or ARGUS_LENS_API_TOKEN)"
                 message = f"lens POST /caption/batch: 401: lens's API token {state}"
             elif e.status == 503:
                 message += " (a lens with no LENS_API_TOKEN of its own refuses every POST)"

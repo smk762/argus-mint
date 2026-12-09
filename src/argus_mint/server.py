@@ -63,10 +63,9 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from argus_cortex.hashing import sha256_hex
-from argus_cortex.peers import peer_url
+from argus_cortex.peers import peer_token, peer_url
 from argus_cortex.server import WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
-from argus_cortex.settings import get as suite_get
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -222,12 +221,12 @@ class Settings:
             var = f"{name.upper()}_URL"
             return (peer_url(name, PREFIX + var) or "") if from_process else get(var)
 
-        def secret(name: str, suite_name: str) -> str:
-            # mint's own ARGUS_MINT_<NAME>, then the name the sibling itself reads, each from the process
-            # environment and then the suite file, as for a peer's URL. A mapping passed in is read as given.
-            if not from_process:
-                return get(name)
-            return suite_get(PREFIX + name) or suite_get(suite_name) or ""
+        def token(name: str, *legacy: str) -> str:
+            # The token mint sends a peer (cortex ADR-0012): ARGUS_MINT_<PEER>_TOKEN, then each legacy name, then
+            # the suite-wide ARGUS_<PEER>_API_TOKEN, each from the process environment and then the suite file.
+            # A mapping passed in is read as given: only mint's own variable.
+            var = f"{name.upper()}_TOKEN"
+            return (peer_token(name, PREFIX + var, *legacy) or "") if from_process else get(var)
 
         origins = tuple(o.strip() for o in get("CORS_ORIGINS").split(",") if o.strip())
         return cls(
@@ -261,7 +260,7 @@ class Settings:
             backgrounds_dir=Path(get("BACKGROUNDS_DIR", "backgrounds")),
             curator_url=peer("curator"),
             lens_url=peer("lens"),
-            lens_token=secret("LENS_TOKEN", "LENS_API_TOKEN"),
+            lens_token=token("lens", "LENS_API_TOKEN"),
             forge_url=peer("forge"),
             proof_url=peer("proof"),
             training_dir=Path(get("TRAINING_DIR", "training")),

@@ -129,7 +129,7 @@ def test_chat_writer_and_darkroom_text_check():
         seen.append((request.url.path, request.headers.get("authorization"), json.loads(request.content)))
         return httpx.Response(200, json={"choices": [{"message": {"content": "{name} sings."}}]})
 
-    w = ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)))
+    w = ChatWriter("https://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)))
     assert w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
     path, auth, body = seen[0]
     assert (
@@ -137,6 +137,11 @@ def test_chat_writer_and_darkroom_text_check():
         and auth == "Bearer k"
         and body["messages"][1] == {"role": "user", "content": "p"}
     )
+    # argus-cortex 0.20: the key never crosses plain http to a host that isn't loopback or allow-listed.
+    ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat))).write(
+        model="m", system="s", prompt="p", temperature=0.5, max_tokens=10
+    )
+    assert seen[-1][1] is None
 
     def preflight(request):
         body = json.loads(request.content)

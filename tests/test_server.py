@@ -339,9 +339,11 @@ def test_a_malformed_peer_url_stops_startup_and_is_not_echoed(var, monkeypatch):
 
 def test_lens_token_is_mints_own_then_lenss_name_then_the_suite_file(tmp_path, monkeypatch):
     suite = tmp_path / "suite.env"
-    suite.write_text("LENS_API_TOKEN=from-file\n")
+    suite.write_text("ARGUS_LENS_API_TOKEN=suite-wide\n")
     suite.chmod(0o600)
     monkeypatch.setenv("ARGUS_ENV_FILE", str(suite))
+    assert Settings.from_env().lens_token == "suite-wide"  # cortex ADR-0012's name, one line for lens and its callers
+    suite.write_text("ARGUS_LENS_API_TOKEN=suite-wide\nLENS_API_TOKEN=from-file\n")
     assert Settings.from_env().lens_token == "from-file"
     monkeypatch.setenv("LENS_API_TOKEN", "from-env")
     assert Settings.from_env().lens_token == "from-env"

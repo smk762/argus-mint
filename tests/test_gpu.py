@@ -103,7 +103,9 @@ def test_a_brokers_lease_sends_the_bio_to_the_node_it_names():
 
 
 @pytest.mark.parametrize("coordinator", [Coordinator(via="fallback"), Coordinator(via="local"), None])
-def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator):
+def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator, monkeypatch):
+    # A plain-http writer on the LAN gets its key only when the host is allow-listed (argus-cortex 0.20).
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "ollama-here:11434")
     seen = _routed(coordinator)
     assert seen == [("http://ollama-here:11434/v1/chat/completions", "Bearer k")]
 
