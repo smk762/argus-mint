@@ -122,8 +122,11 @@ def test_max_chars_holds_once_the_name_is_in(bio_doc, template_doc):
     assert len(b.text) <= 60 and b.text.startswith("Hana of the Strait")
 
 
-def test_chat_writer_and_darkroom_text_check():
+def test_chat_writer_and_darkroom_text_check(monkeypatch):
     seen = []
+    monkeypatch.setenv(
+        "ARGUS_PLAIN_HTTP_KEY_HOSTS", "writer"
+    )  # cortex sends a key over plain http only to a listed host
 
     def chat(request):
         seen.append((request.url.path, request.headers.get("authorization"), json.loads(request.content)))
@@ -137,6 +140,11 @@ def test_chat_writer_and_darkroom_text_check():
         and auth == "Bearer k"
         and body["messages"][1] == {"role": "user", "content": "p"}
     )
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "")
+    ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat))).write(
+        model="m", system="s", prompt="p", temperature=0.5, max_tokens=10
+    )
+    assert seen[-1][1] is None  # an unlisted plain-http writer is not sent the key
 
     def preflight(request):
         body = json.loads(request.content)

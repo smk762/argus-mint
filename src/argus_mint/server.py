@@ -66,7 +66,6 @@ from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
 from argus_cortex.server import WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
-from argus_cortex.settings import get as suite_get
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -198,7 +197,6 @@ class Settings:
     backgrounds_dir: Path = Path("backgrounds")  # rendered scene backgrounds, one directory per scene version
     curator_url: str = ""  # argus-curator: selects an identity's training images
     lens_url: str = ""  # argus-lens: captions them
-    lens_token: str = field(default="", repr=False)  # lens's LENS_API_TOKEN, sent to lens only (never logged)
     forge_url: str = ""  # argus-forge: trains the LoRA (on the trusted GPU host only)
     proof_url: str = ""  # argus-proof: evaluates it against the held-out references
     training_dir: Path = Path("training")  # training records and candidates, one directory per identity version
@@ -221,13 +219,6 @@ class Settings:
             # read as given: only its own variable.
             var = f"{name.upper()}_URL"
             return (peer_url(name, PREFIX + var) or "") if from_process else get(var)
-
-        def secret(name: str, suite_name: str) -> str:
-            # mint's own ARGUS_MINT_<NAME>, then the name the sibling itself reads, each from the process
-            # environment and then the suite file, as for a peer's URL. A mapping passed in is read as given.
-            if not from_process:
-                return get(name)
-            return suite_get(PREFIX + name) or suite_get(suite_name) or ""
 
         origins = tuple(o.strip() for o in get("CORS_ORIGINS").split(",") if o.strip())
         return cls(
@@ -261,7 +252,6 @@ class Settings:
             backgrounds_dir=Path(get("BACKGROUNDS_DIR", "backgrounds")),
             curator_url=peer("curator"),
             lens_url=peer("lens"),
-            lens_token=secret("LENS_TOKEN", "LENS_API_TOKEN"),
             forge_url=peer("forge"),
             proof_url=peer("proof"),
             training_dir=Path(get("TRAINING_DIR", "training")),
@@ -354,7 +344,7 @@ def create_app(
     spoiler_list = load_spoilers(cfg.spoilers)  # fail at start, not on the first save, if it can't be read
     training = training or TrainingClients(
         curator=CuratorClient(cfg.curator_url) if cfg.curator_url else None,
-        lens=LensClient(cfg.lens_url, token=cfg.lens_token) if cfg.lens_url else None,
+        lens=LensClient(cfg.lens_url) if cfg.lens_url else None,
         forge=ForgeClient(cfg.forge_url) if cfg.forge_url else None,
         proof=ProofClient(cfg.proof_url) if cfg.proof_url else None,
         exports_dir=cfg.training_exports_dir,
