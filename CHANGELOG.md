@@ -4,6 +4,22 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+**Upgrading beside the rest of the suite.** Its services now bind loopback by default and expose themselves only on
+an explicit opt-in (argus-curator ADR 0013, argus-forge ADR 0010), and argus-lens needs `LENS_API_TOKEN` on every
+`POST` off loopback (lens ADR 0020). A mint container's `host.docker.internal` can't reach a port published on the
+host's loopback, so point each peer at a URL mint can reach: its public `https://` hostname behind the host's
+reverse proxy or tunnel (`ARGUS_<PEER>_URL` in the suite file, once for every service), or a network the two share.
+Set `ARGUS_LENS_API_TOKEN` in the suite file before lens enforces it (one line for lens and its callers;
+`ARGUS_CURATOR_API_TOKEN` and `ARGUS_FORGE_API_TOKEN` likewise once those services require them), and give mint
+`https://` URLs for those peers: a token is no longer sent over plain http to another host unless
+`ARGUS_PLAIN_HTTP_KEY_HOSTS` lists it. Mint itself is unchanged: `serve` binds
+`127.0.0.1`, compose publishes `127.0.0.1:8108` (`MINT_PUBLISH`), and every write needs the moderator token, the
+poster token or an owner's SIWE signature. To serve it on a public hostname, point the proxy or tunnel at
+`127.0.0.1:8108` and set `ARGUS_MINT_CORS_ORIGINS` and `ARGUS_MINT_SIWE_DOMAIN` to the UI's hostname
+([docs/deploy.md](docs/deploy.md#9-behind-a-public-hostname-optional)).
+
 ### Changed
 
 - **Sibling tokens come from argus-cortex's `peers` (cortex 0.20, cortex ADR-0012).** The cortex pin is now `>=0.20.0,<0.21`. `LensClient` finds lens's token with `peer_auth_headers("lens", url, "ARGUS_MINT_LENS_TOKEN", "LENS_API_TOKEN")`: both old names still work and win, and the suite-wide `ARGUS_LENS_API_TOKEN`, the variable lens's server checks, is read after them, each from the environment and then the suite file. `CuratorClient` and `ForgeClient` now send `ARGUS_CURATOR_API_TOKEN` and `ARGUS_FORGE_API_TOKEN` when set, ahead of those services requiring a token on their write routes; nothing is sent while they are unset, and proof is sent nothing. Each client still sends only its own sibling's token, and none appears in an error or `repr`. `Settings.lens_token` is gone: the client reads the token itself.

@@ -18,6 +18,7 @@ node_modules/
 # Local deploy settings (see .env.example)
 .env
 contracts/broadcast/**/*.lock
+contracts/broadcast/**/dry-run/
 
 # local card work
 /drafts/

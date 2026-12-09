@@ -230,3 +230,10 @@ argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` a
 
 Herald reaches mint server to server (no `Origin`), so CORS doesn't apply. If mint is only on localhost, reach it over an SSH tunnel or the tailnet, as for the Kubo RPC above.
 
+## 9. Behind a public hostname (optional)
+
+The suite's services bind loopback by default; a public hostname for one is a reverse proxy or tunnel (Caddy, a Cloudflare Tunnel) on its host, terminating TLS and forwarding to the loopback port. Mint needs nothing more than that to be served this way:
+
+- **Serving mint.** Leave `MINT_PUBLISH` at `127.0.0.1:8108` and point the proxy or tunnel at it. Set `ARGUS_MINT_CORS_ORIGINS` to the UIs' origins (`https://studio.example.org`, each named) and `ARGUS_MINT_SIWE_DOMAIN` to the host wallets show the owner. Writes still need the moderator token, the poster token or an owner's signature; reads are open, as on localhost. Never publish `:8108` on every interface instead, and never Kubo's RPC (5001) at all.
+- **Reaching the siblings.** A mint container reaches the host as `host.docker.internal`, which is not the host's loopback: a sibling published on `127.0.0.1` there refuses it. Give mint each sibling's public `https://` URL (`ARGUS_<PEER>_URL` in the suite file, read by every service on the host, or mint's own `ARGUS_MINT_<PEER>_URL`), or put both on a shared Docker network and use the service name.
+- **Tokens go over https.** Each sibling is sent only its own service token (cortex ADR-0012): the suite-wide `ARGUS_<PEER>_API_TOKEN` (`ARGUS_LENS_API_TOKEN`, `ARGUS_CURATOR_API_TOKEN`, `ARGUS_FORGE_API_TOKEN`), one line in the suite file for the service and its callers, with lens also taking `ARGUS_MINT_LENS_TOKEN` or `LENS_API_TOKEN` first. `ARGUS_MINT_WRITER_KEY` goes only to the writer. None is sent over plain `http://` to a host that is neither loopback nor listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (`host:port`, comma-separated): the service then answers 401. Use the `https://` hostname, or list a host only on a private network you trust.
