@@ -161,11 +161,13 @@ class _Route:
         self.request = type("Request", (), {"url": url})()
         self.served: bytes | Path | None = None
         self.content_type: str | None = None
+        self.status: int | None = None
         self.aborted = False
 
     def fulfill(self, *, path=None, body=None, content_type=None, status=200):
         self.served = path if path is not None else body  # a path would be reopened by name: never sent
         self.content_type = content_type
+        self.status = status
 
     def abort(self):
         self.aborted = True
@@ -185,6 +187,7 @@ def test_the_route_serves_and_records_the_resolved_file_it_checked(tmp_path):
     route(r)
     # Chromium is handed the bytes of the file that was checked, and its resolved path is what is recorded
     assert r.served == b"font" and r.content_type == "font/ttf" and loaded == [(root / "font.ttf").resolve()]
+    assert r.status == 200
 
     # a symlink inside the root that points out of it is refused, not followed
     (root / "escape").symlink_to(outside / "wallet")
@@ -265,7 +268,7 @@ def test_the_capture_serves_page_assets_inside_its_roots(tmp_path, name):
     route = capture_frame._router([tmp_path], loaded, refused)
     r = _Route((tmp_path / name).as_uri())
     route(r)
-    assert r.served == b"x" and loaded == [(tmp_path / name).resolve()] and refused == []
+    assert r.served == b"x" and r.status == 200 and loaded == [(tmp_path / name).resolve()] and refused == []
 
 
 def test_a_file_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch):
@@ -289,3 +292,48 @@ def test_a_file_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tm
     r = _Route(page.as_uri())
     capture_frame._router([root], loaded, refused)(r)
     assert r.aborted and r.served is None and loaded == [] and refused == [page.as_uri()]
+
+
+def test_a_directory_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch):
+    """O_NOFOLLOW guards only the last component: a directory on the way put back as a symlink between the
+    check and the read is refused too, not followed out of the roots."""
+    root, outside = tmp_path / "frames", tmp_path / "keys"
+    (root / "fonts").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "font.woff2").write_bytes(b"not the page's")
+    page = root / "fonts" / "font.woff2"
+    page.write_bytes(b"font")
+    real = capture_frame._inside
+
+    def swap_after_check(path, roots):
+        ok = real(path, roots)
+        page.unlink()
+        (root / "fonts").rmdir()
+        (root / "fonts").symlink_to(outside, target_is_directory=True)  # its directory, retargeted
+        return ok
+
+    monkeypatch.setattr(capture_frame, "_inside", swap_after_check)
+    loaded, refused = [], []
+    r = _Route(page.as_uri())
+    capture_frame._router([root], loaded, refused)(r)
+    assert r.aborted and r.served is None and loaded == [] and refused == [page.as_uri()]
+
+
+@pytest.mark.parametrize("overlay", ["bad\x00name.png", "loop.png"])
+def test_a_malformed_or_looping_overlay_is_not_the_same_file(tmp_path, overlay):
+    """A frame JSON's overlay with a NUL in it, or a symlink loop: not this PNG, and no exception."""
+    (tmp_path / "loop.png").symlink_to(tmp_path / "loop.png")
+    (tmp_path / "ours.png").write_bytes(b"x")
+    assert capture_frame._same_file(tmp_path, overlay, tmp_path / "ours.png") is False
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user")
+def test_the_capture_reads_an_asset_under_a_directory_it_can_search_but_not_list(tmp_path):
+    """Walking a path takes search permission only: a home directory at 0711 still serves the page."""
+    (tmp_path / "home" / "frames").mkdir(parents=True)
+    (tmp_path / "home" / "frames" / "page.css").write_bytes(b"x")
+    os.chmod(tmp_path / "home", 0o311)
+    try:
+        assert capture_frame._read_checked(tmp_path / "home" / "frames" / "page.css") == b"x"
+    finally:
+        os.chmod(tmp_path / "home", 0o755)

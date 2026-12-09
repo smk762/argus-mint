@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +132,8 @@ class FakeForge:
 
     ``config`` writes ``forge/kohya/config.toml`` and ``dataset.toml`` into the export as forge does, and
     the run trains the LoRA they name. ``intrude``: fields of another ``/config`` for the same export that
-    lands between mint's and its ``/run`` (``output_name``, ``trigger``, ``base_model``)."""
+    lands between mint's and its ``/run`` (``output_name``, ``trigger``, ``base_model``, or ``learning_rate``:
+    a field mint doesn't read back). ``base_model``: the one forge writes whatever mint asks for."""
 
     def __init__(
         self, exports: Path, *, enabled: bool = True, end: str = "succeeded", write: bool = True, report: str = "lora"
@@ -141,6 +143,7 @@ class FakeForge:
         self.keys: dict[str, str] = {}
         self.lose_answer = self.omit_export = False
         self.intrude: dict[str, str] = {}
+        self.base_model: str | None = None
         self.calls: list[tuple[str, Any]] = []
         self.polls = 0
 
@@ -148,27 +151,33 @@ class FakeForge:
         return {"status": "ok", "training": "enabled" if self.enabled else "disabled"}
 
     def _forge(self, body):
-        """What forge's kohya emitter writes for ``body``, the fields mint checks."""
+        """What forge's kohya emitter writes for ``body``, the fields mint checks; returns the files as
+        forge's ``/config`` answer shows them."""
         forged = self.exports / body["export_dir"] / "forge" / "kohya"
         forged.mkdir(parents=True, exist_ok=True)
-        base = body.get("base_model", "forge-default.safetensors")
-        (forged / "config.toml").write_text(
-            f'pretrained_model_name_or_path = "{base}"\noutput_dir = "/data/out/x"\n'
-            f'output_name = "{body["output_name"]}"\n'
-        )
-        (forged / "dataset.toml").write_text(
-            f'[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "{body["trigger"]}"\n'
-        )
+        base = self._base(body)
+        files = {
+            "config.toml": f'pretrained_model_name_or_path = "{base}"\noutput_dir = "/data/out/x"\n'
+            f'output_name = "{body["output_name"]}"\nlearning_rate = {body.get("learning_rate", 0.0001)}\n',
+            "dataset.toml": f'[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "{body["trigger"]}"\n',
+        }
+        for name, content in files.items():
+            (forged / name).write_text(content, encoding="utf-8")
         self.output = body["output_name"]
+        return [{"name": f"forge/kohya/{n}", "path": str(forged / n), "content": c} for n, c in files.items()]
+
+    def _base(self, body):
+        return self.base_model or body.get("base_model", "forge-default.safetensors")
 
     def config(self, body):
         self.calls.append(("config", body))
-        self._forge(body)
+        files = self._forge(body)
         return {
             "trainer": "kohya",
             "export_dir": body["export_dir"],
             "output_name": body["output_name"],
-            "base_model": body.get("base_model", "forge-default.safetensors"),  # what it wrote, its default or not
+            "base_model": self._base(body),  # what it wrote, its default or not
+            "files": files,
             "warnings": [],
         }
 
@@ -664,10 +673,111 @@ def test_train_accepts_a_run_of_the_base_model_it_asked_for(world):
     _, root, exports, loras = world
     keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
     approve(root)
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train")
+    assert v["record"]["lora"] is not None
+    assert v["record"]["runs"][-1]["sibling"]["forge_base_model"] == "sdxl-base-1.0"
+    assert next(b for k, b in forge.calls if k == "config")["base_model"] == "sdxl-base-1.0"
+    train_export = v["record"]["selection"]["train_export"]
+    cfg = tomllib.loads((exports / train_export / "forge" / "kohya" / "config.toml").read_text(encoding="utf-8"))
+    assert cfg["pretrained_model_name_or_path"] == "sdxl-base-1.0"
+
+
+def test_train_refuses_a_config_forge_wrote_for_another_base_model(world):
+    """forge answered mint's /config with a config for a base model other than the identity's: no run starts."""
+    _, root, exports, loras = world
+    keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
+    approve(root)
+    forge = FakeForge(exports)
+    forge.base_model = "forge-default.safetensors"
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert "base model 'forge-default.safetensors', not 'sdxl-base-1.0'" in v["record"]["runs"][-1]["error"]
+    assert "run" not in [k for k, _ in forge.calls] and v["record"]["lora"] is None
+
+
+@pytest.mark.parametrize("report", ["lora", "legacy"])
+def test_train_refuses_a_run_of_a_config_that_differs_only_where_mint_reads_nothing(world, report):
+    """Another /config with the same output_name, base model and trigger, but its own learning rate: the
+    files forge ran aren't the ones its answer to mint showed."""
+    _, _, exports, loras = world
+    forge = FakeForge(exports, report=report)
+    forge.intrude = {"learning_rate": "0.5"}
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert "ran a config.toml other than the one mint's /config wrote" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+
+
+@pytest.mark.parametrize("name", ["config.toml", "dataset.toml"])
+def test_train_refuses_a_forged_file_a_symlink_leads_out_of_the_export(world, tmp_path_factory, name):
+    """The export is on the volume, but a file the trainer ran is a symlink to one elsewhere."""
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    real = forge._forge
+
+    def forge_then_link(body):
+        files = real(body)
+        f = exports / body["export_dir"] / "forge" / "kohya" / name
+        elsewhere = tmp_path_factory.mktemp("elsewhere") / name
+        shutil.copyfile(f, elsewhere)  # the same bytes, so only the containment check can refuse it
+        f.unlink()
+        f.symlink_to(elsewhere)
+        return files
+
+    forge._forge = forge_then_link
+    v = step(c, "train", expect="failed")
+    assert f"{name} leads outside the export" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+
+
+def test_train_reads_the_forged_config_as_utf8_whatever_the_locale(world, monkeypatch):
+    """A base model named outside ASCII, on a host whose default encoding isn't UTF-8 (cp1252, say)."""
+    _, root, exports, loras = world
+    keeper_with_training(root, training=TRAINING | {"base_model": "modèles/sdxl-base-1.0"})
+    approve(root)
     c, _sib, _ = make(world)
     for s in STEPS[:3]:
         step(c, s)
+    real = Path.read_text
+
+    def locale_default(self, encoding=None, errors=None, **kw):
+        return real(self, encoding=encoding or "cp1252", errors=errors, **kw)
+
+    monkeypatch.setattr(Path, "read_text", locale_default)
     assert step(c, "train")["record"]["lora"] is not None
+
+
+def test_train_starts_no_second_run_beside_one_it_cant_check(world):
+    """An earlier try (from before mint recorded the base model) started a run that is still training:
+    it isn't adopted, and no second run starts beside it."""
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.end = "failed"
+    step(c, "train", expect="failed")
+    store = training.TrainingStore(world[0] / "training")
+    r = store.all()[0]
+    last = r.runs[-1]
+    legacy = {k: v for k, v in last.sibling.items() if k == "forge_run"}  # only the run id, as an older try kept
+    store.save(r.model_copy(update={"runs": (*r.runs[:-1], last.model_copy(update={"sibling": legacy}))}))
+    forge.runs["forge-1"]["status"] = "running"
+    forge.polls = -100  # it keeps running
+    v = step(c, "train", expect="failed")
+    assert "forge-1 an earlier try started is still running" in v["record"]["runs"][-1]["error"]
+    assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
 
 
 @pytest.mark.parametrize(
@@ -703,7 +813,7 @@ def _ctx(exports: Path) -> Any:
     return type("Ctx", (), {"exports_dir": exports})()
 
 
-@pytest.mark.parametrize("name", ["/etc", "../outside", "a/../../outside", ".", ""])
+@pytest.mark.parametrize("name", ["/etc", "../outside", "a/../../outside", ".", "", "mint-x\x00", "a\x00/../b"])
 def test_an_export_outside_the_exports_volume_is_refused(tmp_path, name):
     with pytest.raises(TrainingError, match="exports directory"):
         training._export_dir(_ctx(tmp_path), name)
@@ -746,6 +856,25 @@ def test_a_bad_lora_copy_never_reaches_the_published_path(world, monkeypatch):
     assert [p.name for p in loras.rglob("*") if p.is_file()] == []
 
 
+def test_a_copy_that_fails_partway_leaves_no_part_file(world, monkeypatch):
+    _, _, exports, loras = world
+    c, _sib, _ = make(world)
+    for s in STEPS[:3]:
+        step(c, s)
+    real = shutil.copyfile
+
+    def disk_full(src, dst, *a, **kw):
+        if str(dst).endswith(".part"):
+            Path(dst).write_bytes(Path(src).read_bytes()[:3])
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(shutil, "copyfile", disk_full)
+    v = step(c, "train", expect="failed")
+    assert "No space left" in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
+    assert [p.name for p in loras.rglob("*") if p.is_file()] == []
+
+
 def test_train_still_works_with_a_forge_that_reports_no_lora_field(world):
     _, _, exports, loras = world
     c, _sib, _ = make(world, forge=FakeForge(exports, report="legacy"))
@@ -772,11 +901,12 @@ def test_refusals_before_anything_runs(world):
     inputs = set(tmp_path.rglob("*"))  # the project files the fixture wrote
 
     def nothing_ran(*darkrooms: Stub) -> None:
-        """No record or file written (anywhere: the training and drafts directories of every app, the
-        exports, the LoRAs), no render asked for, no sibling called."""
-        written = sorted(p for p in set(tmp_path.rglob("*")) - inputs if p.is_file())
+        """No record, file or directory made (anywhere: the training and drafts directories of every app,
+        the exports, the LoRAs), no image generated (darkroom may be asked whether it can render: the
+        refusal below is its answer), no sibling called."""
+        written = sorted(set(tmp_path.rglob("*")) - inputs)
         assert written == [] and list(exports.iterdir()) == [] and list(loras.iterdir()) == []
-        assert all(d.calls == [] for d in darkrooms)
+        assert all(d.calls == [] for d in darkrooms)  # Stub.calls: each generate(), so each render
         assert all(s.calls == [] for s in siblings if hasattr(s, "calls"))
 
     c, sib, darkroom = make(world)
@@ -800,6 +930,7 @@ def test_refusals_before_anything_runs(world):
     c2, sib2, _ = make(world, darkroom=refused, training_dir=tmp_path / "t3")
     siblings += sib2.values()
     assert c2.post(f"{URL}/candidates", headers=AUTH).status_code == 409
+    assert refused.render_asks  # the 409 is darkroom's answer to whether it can render, before any render
     nothing_ran(darkroom, bare, refused)
 
 

@@ -97,10 +97,25 @@ def test_a_missing_or_broken_record_is_a_problem_that_names_no_one(store, tmp_pa
     assert "isn't UTF-8" in reference_problems(ident, ConsentStore(tmp_path), at=AT)[0]
 
 
-def test_a_bad_release_hash_never_becomes_a_path(tmp_path):
+def test_a_bad_release_hash_never_becomes_a_path(tmp_path, monkeypatch):
+    """Refused before any path is built from it: nothing is opened, read or made, in the consent
+    directory or outside it."""
+    (tmp_path / "x").write_text("{}")  # a file a `../x` from a subdirectory would reach
+    store = ConsentStore(tmp_path / "consent")
+    opened: list[str] = []
+    real_open = Path.open
+
+    def spy(self, *a, **kw):
+        opened.append(str(self))
+        return real_open(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "open", spy)  # read_text and read_bytes open through it
+    before = set(tmp_path.parent.rglob("*"))
     ident = _identity(CONSENTED | {"release_sha256": "../../etc/passwd"})
-    assert "isn't a valid argus-cortex Provenance" in reference_problems(ident, ConsentStore(tmp_path), at=AT)[0]
-    assert ConsentStore(tmp_path).get("../x") == "not a release sha256"
+    assert "isn't a valid argus-cortex Provenance" in reference_problems(ident, store, at=AT)[0]
+    assert store.get("../x") == "not a release sha256"
+    assert store.get("/etc/passwd") == "not a release sha256"
+    assert opened == [] and set(tmp_path.parent.rglob("*")) == before
 
 
 def test_consent_is_read_fresh_so_a_revocation_counts_at_once(store):

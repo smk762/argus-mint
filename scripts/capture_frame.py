@@ -95,11 +95,34 @@ PAGE_ASSETS = {
 }  # fmt: skip
 
 
-def _read_checked(path: Path) -> bytes | None:
-    """``path``'s bytes, read through one descriptor opened without following a symlink; None if it is
-    missing. Raises OSError if it is no longer the regular file that was checked (a symlink, a FIFO)."""
+def _open_nofollow(path: Path) -> int:
+    """A descriptor for the absolute ``path``, opened one component at a time from the directory before
+    it, none of them followed if it is a symlink: ``O_NOFOLLOW`` alone guards only the last one, so a
+    directory on the way swapped for a symlink after the check would otherwise still be followed. Where
+    ``os.open`` takes no ``dir_fd``, only the last component is guarded. Directories are opened with
+    ``O_PATH`` where there is one, which needs only the search permission walking a path needs."""
+    nofollow, nonblock = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_NONBLOCK", 0)
+    if os.open not in os.supports_dir_fd:
+        return os.open(path, os.O_RDONLY | nofollow | nonblock)
+    walk = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
+    *dirs, name = Path(path).parts
+    dfd = os.open(dirs[0], walk)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        for part in dirs[1:]:
+            nxt = os.open(part, walk | nofollow, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nxt
+        return os.open(name, os.O_RDONLY | nofollow | nonblock, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def _read_checked(path: Path) -> bytes | None:
+    """``path``'s bytes (absolute, resolved), read through one descriptor opened without following a
+    symlink at any component (:func:`_open_nofollow`); None if it is missing. Raises OSError if it is no
+    longer the regular file that was checked (it, or a directory on the way, is now a symlink; a FIFO)."""
+    try:
+        fd = _open_nofollow(path)
     except FileNotFoundError:
         return None
     with os.fdopen(fd, "rb") as f:
@@ -112,9 +135,9 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
     """The Playwright route handler: a ``file://`` request for a page asset (``PAGE_ASSETS``) inside
     ``allowed`` is answered with that file.
 
-    The path is resolved once; that one path is checked, read once (without following a symlink, so a
-    file swapped for one after the check is refused, not followed), recorded in ``loaded``, and its
-    bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
+    The path is resolved once; that one path is checked, read once (without following a symlink at any
+    component, so a file or directory swapped for one after the check is refused, not followed),
+    recorded in ``loaded``, and its bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
     reopens the file by name. Anything else is recorded in ``refused`` and aborted.
     """
 
@@ -282,12 +305,12 @@ def _same_file(frame_dir: Path, overlay: Any, png_path: Path) -> bool:
     ``sub/../x.png`` or, on a case-insensitive disk, ``X.PNG`` is the same overlay."""
     if not isinstance(overlay, str) or not overlay:
         return False
-    theirs, ours = (frame_dir / overlay).resolve(), png_path.resolve()
-    if theirs == ours:
-        return True
     try:
+        theirs, ours = (frame_dir / overlay).resolve(), png_path.resolve()
+        if theirs == ours:
+            return True
         return theirs.exists() and ours.exists() and os.path.samefile(theirs, ours)
-    except OSError:
+    except (OSError, RuntimeError, ValueError):  # a symlink loop (RuntimeError before 3.13), a NUL in the name
         return False
 
 
@@ -340,9 +363,11 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
                     f"{other.name} names {png_path.name} but doesn't parse, so whether it is reviewed is unknown"
                 ) from e
             continue
-        if isinstance(doc, dict) and _same_file(other.parent, doc.get("overlay"), png_path) and doc.get(
-            "status", "draft"
-        ) != "draft":
+        if (
+            isinstance(doc, dict)
+            and _same_file(other.parent, doc.get("overlay"), png_path)
+            and doc.get("status", "draft") != "draft"
+        ):
             raise CaptureError(
                 f"{png_path.name} is the overlay of {other.name}, which is {doc.get('status')}: "
                 "an approved or retired frame's overlay never changes; name a new PNG"
