@@ -103,7 +103,8 @@ def test_a_brokers_lease_sends_the_bio_to_the_node_it_names():
 
 
 @pytest.mark.parametrize("coordinator", [Coordinator(via="fallback"), Coordinator(via="local"), None])
-def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator):
+def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator, monkeypatch):
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "ollama-here:11434")  # a key goes over plain http only if listed
     seen = _routed(coordinator)
     assert seen == [("http://ollama-here:11434/v1/chat/completions", "Bearer k")]
 

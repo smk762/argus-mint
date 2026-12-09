@@ -337,17 +337,29 @@ def test_a_malformed_peer_url_stops_startup_and_is_not_echoed(var, monkeypatch):
     assert var in str(refused.value) and "made-up-prefix" not in str(refused.value)
 
 
-def test_lens_token_is_mints_own_then_lenss_name_then_the_suite_file(tmp_path, monkeypatch):
+def test_lens_token_is_mints_own_then_lenss_name_then_the_suite_wide_one(tmp_path, monkeypatch):
+    """cortex ADR-0012: ARGUS_MINT_LENS_TOKEN, then LENS_API_TOKEN, then ARGUS_LENS_API_TOKEN, each from the
+    environment and then the suite file. The token stays out of the settings and the client's repr."""
+    from argus_mint.training_clients import LensClient
+
+    def sent() -> str | None:
+        return LensClient("https://lens.test")._auth.get("Authorization")
+
     suite = tmp_path / "suite.env"
-    suite.write_text("LENS_API_TOKEN=from-file\n")
+    suite.write_text("ARGUS_LENS_API_TOKEN=suite-wide\n")
     suite.chmod(0o600)
     monkeypatch.setenv("ARGUS_ENV_FILE", str(suite))
-    assert Settings.from_env().lens_token == "from-file"
+    assert sent() == "Bearer suite-wide"
+    suite.write_text("ARGUS_LENS_API_TOKEN=suite-wide\nLENS_API_TOKEN=from-file\n")
+    assert sent() == "Bearer from-file"
     monkeypatch.setenv("LENS_API_TOKEN", "from-env")
-    assert Settings.from_env().lens_token == "from-env"
+    assert sent() == "Bearer from-env"
     monkeypatch.setenv("ARGUS_MINT_LENS_TOKEN", "mints-own")
+    assert sent() == "Bearer mints-own"
+    monkeypatch.setenv("ARGUS_MINT_LENS_TOKEN", "")  # compose's ${VAR:-}: blank falls through
+    assert sent() == "Bearer from-env"
     cfg = Settings.from_env()
-    assert cfg.lens_token == "mints-own" and "mints-own" not in repr(cfg)
+    assert "from-env" not in repr(cfg) and "from-env" not in repr(LensClient("https://lens.test"))
 
 
 def test_a_mapping_passed_to_from_env_is_read_as_given(monkeypatch):
