@@ -1013,33 +1013,88 @@ def test_clients_speak_each_siblings_routes():
     ]
 
 
-def test_lens_alone_is_sent_its_token_as_a_bearer_header():
-    """lens ADR 0020 (smk762/argus-mint#118): the token goes to lens and nowhere else."""
+def test_each_sibling_is_sent_its_own_token_and_no_other(monkeypatch):
+    """lens ADR 0020, cortex ADR-0012 (smk762/argus-mint#118): lens gets lens's token, curator and forge their
+    suite-wide ones when set, proof nothing."""
     seen: list[tuple[str, str | None]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.url.host, request.headers.get("authorization")))
+        if request.url.path == "/run/stream":
+            return httpx.Response(200, content=b'{"type":"complete","report":{}}\n')
         return httpx.Response(200, json={"results": {}, "errors": {}})
 
-    LensClient("http://lens:8100", client=_mock(handler), token="s3cret").caption_batch([("a.png", b"x")], {})
-    LensClient("http://lens:8100", client=_mock(handler)).caption_batch([("a.png", b"x")], {})
-    CuratorClient("http://curator:8101", client=_mock(handler)).export({})
-    assert seen == [("lens", "Bearer s3cret"), ("lens", None), ("curator", None)]
-    assert "s3cret" not in repr(LensClient("http://lens:8100", token="s3cret"))
+    def call_all() -> None:
+        LensClient("https://lens:8100", client=_mock(handler)).caption_batch([("a.png", b"x")], {})
+        CuratorClient("https://curator:8101", client=_mock(handler)).export({})
+        forge = ForgeClient("https://forge:8103", client=_mock(handler))
+        forge.run({}, idempotency_key="k1")
+        forge.status("r1")
+        ProofClient("https://proof:8104", client=_mock(handler)).run({})
+
+    call_all()
+    assert all(auth is None for _, auth in seen)
+    seen.clear()
+    monkeypatch.setenv("ARGUS_MINT_LENS_TOKEN", "s3cret")
+    monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "cur-tok")
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "forge-tok")
+    monkeypatch.setenv("ARGUS_PROOF_API_TOKEN", "proof-tok")
+    call_all()
+    assert seen == [
+        ("lens", "Bearer s3cret"),
+        ("curator", "Bearer cur-tok"),
+        ("forge", "Bearer forge-tok"),
+        ("forge", "Bearer forge-tok"),
+        ("proof", None),
+    ]
+    assert "s3cret" not in repr(LensClient("https://lens:8100"))
+
+
+@pytest.mark.parametrize("cls", [LensClient, CuratorClient, ForgeClient])
+def test_a_token_is_not_sent_over_plain_http_off_loopback(cls, monkeypatch):
+    """cortex's peer_auth_headers: plain http to a host neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS gets no
+    token; loopback and a listed host do."""
+    monkeypatch.setenv("ARGUS_MINT_LENS_TOKEN", "t")
+    monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "t")
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "t")
+    assert cls("http://sibling.lan:8100")._auth == {}
+    assert cls("http://127.0.0.1:8100")._auth == {"Authorization": "Bearer t"}
+    assert cls("https://sibling.lan:8100")._auth == {"Authorization": "Bearer t"}
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "sibling.lan:8100")
+    assert cls("http://sibling.lan:8100")._auth == {"Authorization": "Bearer t"}
 
 
 @pytest.mark.parametrize(
-    ("status", "token", "says"),
-    [(401, "", "is not set"), (401, "s3cret", "was refused"), (503, "s3cret", "no LENS_API_TOKEN of its own")],
+    ("status", "token", "url", "says"),
+    [
+        (401, "", "https://lens:8100", "is not set"),
+        (401, "s3cret", "https://lens:8100", "was refused"),
+        (401, "s3cret", "http://lens:8100", "was not sent: the lens URL is plain http"),
+        (503, "s3cret", "https://lens:8100", "no API token of its own"),
+    ],
 )
-def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token, says):
+def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token, url, says, monkeypatch):
+    if token:
+        monkeypatch.setenv("LENS_API_TOKEN", token)
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, json={"detail": f"bad token {request.headers.get('authorization')}"})
 
     with pytest.raises(TrainingClientError) as refused:
-        LensClient("http://lens:8100", client=_mock(handler), token=token).caption_batch([("a.png", b"x")], {})
+        LensClient(url, client=_mock(handler)).caption_batch([("a.png", b"x")], {})
     assert refused.value.status == status and says in str(refused.value)
     assert "s3cret" not in str(refused.value)
+
+
+def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
+    monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "s3cret")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": f"bad token {request.headers.get('authorization')}"})
+
+    with pytest.raises(TrainingClientError) as refused:
+        CuratorClient("https://curator:8101", client=_mock(handler)).export({})
+    assert refused.value.status == 401 and "s3cret" not in str(refused.value)
 
 
 def test_references_are_checked_again_whenever_training_uses_them(tmp_path):

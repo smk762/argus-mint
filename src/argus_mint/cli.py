@@ -816,9 +816,11 @@ def serve(
     WRITER_KEY, IPFS_API, ACCOUNT (+ KEYSTORE_PASSWORD_FILE, KEYSTORE_DIR) or SIGNER_KEY,
     NETWORK, CARD, CONSUMER, VOUCHER_TTL, MODERATOR_TOKEN, POSTER_TOKEN, SIWE_DOMAIN, SIWE_URI,
     CORS_ORIGINS, READ_ONLY, AUTO_MODERATE, BLOCKLIST, PROJECTS_DIR, SPOILERS, CONSENT_DIR, BACKGROUNDS_DIR,
-    LENS_TOKEN (else LENS_API_TOKEN).
+    LENS_TOKEN (else LENS_API_TOKEN, else the suite-wide ARGUS_LENS_API_TOKEN).
     The URLs of other Argus services (DARKROOM, CURATOR, LENS, FORGE, PROOF) fall back to the suite-wide
-    ARGUS_<PEER>_URL, from the environment or the suite file.
+    ARGUS_<PEER>_URL, from the environment or the suite file; curator and forge are sent ARGUS_CURATOR_API_TOKEN
+    and ARGUS_FORGE_API_TOKEN when set. No token goes over plain http to a host that is neither loopback nor in
+    ARGUS_PLAIN_HTTP_KEY_HOSTS.
     """
     try:
         import uvicorn

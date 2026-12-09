@@ -2,11 +2,16 @@
 and argus-proof. Each sends exactly what the sibling's server takes and returns its JSON as is;
 ``training`` checks what comes back.
 
-Curator, forge and proof take no token: they sit on a private network and refuse cross-site
-browser writes by ``Origin``, which a server-to-server call doesn't send. Lens, bound anywhere but
-loopback, takes ``Authorization: Bearer $LENS_API_TOKEN`` on every ``POST`` (lens ADR 0020): only
-``LensClient`` holds that token, so no other sibling is sent it, and it never appears in an error. Long calls (a scan, a batch of
-captions, a proof run) block until the sibling answers, so their timeouts are long.
+Each client sends its own sibling's service token and no other (cortex ADR-0012): argus-cortex's
+``peers.peer_auth_headers`` finds it, mint's own variable first, then the suite-wide
+``ARGUS_<PEER>_API_TOKEN``, each from the environment and then the suite file. Lens, bound anywhere
+but loopback, takes it on every ``POST`` (lens ADR 0020): ``ARGUS_MINT_LENS_TOKEN``, else
+``LENS_API_TOKEN``, else ``ARGUS_LENS_API_TOKEN``. Curator and forge are sent
+``ARGUS_CURATOR_API_TOKEN`` and ``ARGUS_FORGE_API_TOKEN`` when set, ahead of those services
+requiring them; proof is sent nothing. A token is never sent over plain ``http://`` to a host that is
+neither loopback nor in ``ARGUS_PLAIN_HTTP_KEY_HOSTS`` (cortex warns once and the sibling answers
+401), and it never appears in an error or ``repr``. Long calls (a scan, a batch of captions, a proof
+run) block until the sibling answers, so their timeouts are long.
 
 What the siblings can't do, which ``training`` works around:
 
@@ -32,8 +37,9 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from argus_cortex.peers import peer_auth_headers, peer_token
 
-__all__ = ["CuratorClient", "ForgeClient", "LensClient", "ProofClient", "TrainingClientError"]
+__all__ = ["LENS_TOKEN_ENV", "CuratorClient", "ForgeClient", "LensClient", "ProofClient", "TrainingClientError"]
 
 _SHORT = httpx.Timeout(30.0)
 _LONG = httpx.Timeout(30.0, read=6 * 3600.0)  # a scan, a caption batch, a proof run: minutes to hours
@@ -50,22 +56,35 @@ class TrainingClientError(Exception):
 
 class _Http:
     service = "service"
+    token_env: tuple[str, ...] | None = None
+    """mint's own variables for this sibling's service token, ahead of ``ARGUS_<PEER>_API_TOKEN``; ``None``: send none."""
 
     def __init__(self, base_url: str, client: httpx.Client | None = None):
         self.base_url = base_url.rstrip("/")
         self.client = client or httpx.Client()
+        sends = self.token_env is not None
+        self._token = (peer_token(self.service, *self.token_env) or "") if sends else ""
+        self._auth = peer_auth_headers(self.service, self.base_url, *self.token_env) if sends else {}
+
+    def __repr__(self) -> str:  # never the token
+        return f"{type(self).__name__}({self.base_url!r})"
+
+    def _redact(self, text: str) -> str:
+        return text.replace(self._token, "***") if self._token else text
 
     def _json(self, method: str, path: str, *, timeout: httpx.Timeout = _SHORT, **kw: Any) -> Any:
+        headers = {**self._auth, **(kw.pop("headers", None) or {})}
         try:
-            resp = self.client.request(method, f"{self.base_url}{path}", timeout=timeout, **kw)
+            resp = self.client.request(method, f"{self.base_url}{path}", timeout=timeout, headers=headers, **kw)
         except httpx.HTTPError as e:
-            raise TrainingClientError(f"{self.service}: {e}") from e
+            raise TrainingClientError(self._redact(f"{self.service}: {e}")) from e
         if resp.status_code >= 400:
             try:
                 detail = resp.json().get("detail")
             except (ValueError, AttributeError):
                 detail = resp.text[:500]
-            raise TrainingClientError(f"{self.service} {method} {path}: {resp.status_code} {detail}", resp.status_code)
+            message = f"{self.service} {method} {path}: {resp.status_code} {detail}"
+            raise TrainingClientError(self._redact(message), resp.status_code)
         try:
             return resp.json()
         except ValueError as e:
@@ -73,13 +92,13 @@ class _Http:
 
     def _maybe(self, path: str) -> dict[str, Any] | None:
         try:
-            resp = self.client.get(f"{self.base_url}{path}", timeout=_SHORT)
+            resp = self.client.get(f"{self.base_url}{path}", timeout=_SHORT, headers=self._auth)
         except httpx.HTTPError as e:
-            raise TrainingClientError(f"{self.service}: {e}") from e
+            raise TrainingClientError(self._redact(f"{self.service}: {e}")) from e
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            raise TrainingClientError(f"{self.service} GET {path}: {resp.status_code} {resp.text[:500]}")
+            raise TrainingClientError(self._redact(f"{self.service} GET {path}: {resp.status_code} {resp.text[:500]}"))
         try:
             body = resp.json()
         except ValueError as e:
@@ -105,9 +124,11 @@ def _files(field: str, files: list[tuple[str, bytes]]) -> list[tuple[str, tuple[
 class CuratorClient(_Http):
     """argus-curator (:8101). ``POST /upload`` (multipart ``files`` + ``folder``), ``POST /scan/folder``
     (``ScanRequest`` -> ``ScanSummary``, synchronous), ``POST /scan/{id}/select`` (``SelectRequest``
-    -> ``SelectResult``), ``POST /export`` (``ExportRequest`` -> ``ExportResult``)."""
+    -> ``SelectResult``), ``POST /export`` (``ExportRequest`` -> ``ExportResult``). Sent
+    ``ARGUS_CURATOR_API_TOKEN`` when set (cortex ADR-0012)."""
 
     service = "curator"
+    token_env = ()
 
     def upload(self, folder: str, files: list[tuple[str, bytes]]) -> dict[str, Any]:
         return self._json("POST", "/upload", data={"folder": folder}, files=_files("files", files), timeout=_LONG)
@@ -122,36 +143,43 @@ class CuratorClient(_Http):
         return self._json("POST", "/export", json=body, timeout=_LONG)
 
 
+LENS_TOKEN_ENV = ("ARGUS_MINT_LENS_TOKEN", "LENS_API_TOKEN")
+"""mint's own name for lens's API token, then the one lens itself read before cortex ADR-0012; then
+``ARGUS_LENS_API_TOKEN``, the suite-wide name."""
+
+
 class LensClient(_Http):
     """argus-lens (:8100). ``POST /caption/batch``: multipart ``files`` plus form fields
     (``trigger_word``, ``target_style``, ``target_category``, ``target_backend``…) ->
     ``{results: {name: CaptionResult}, errors: {name: str}}``.
 
-    ``token`` (``LENS_API_TOKEN``) is sent as a bearer header when set. Lens answers 401 to a
-    missing or wrong token and 503 when it has none configured; both name the variable, not the value."""
+    Sent lens's API token (:data:`LENS_TOKEN_ENV`, then ``ARGUS_LENS_API_TOKEN``) as a bearer header.
+    Lens answers 401 to a missing or wrong token and 503 when it has none configured; both name the
+    variable, not the value."""
 
     service = "lens"
-
-    def __init__(self, base_url: str, client: httpx.Client | None = None, *, token: str = ""):
-        super().__init__(base_url, client)
-        self._token = token
-        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
-
-    def __repr__(self) -> str:  # never the token
-        return f"LensClient({self.base_url!r})"
+    token_env = LENS_TOKEN_ENV
 
     def caption_batch(self, files: list[tuple[str, bytes]], form: dict[str, str]) -> dict[str, Any]:
         try:
-            return self._json(
-                "POST", "/caption/batch", data=form, files=_files("files", files), headers=self._headers, timeout=_LONG
-            )
+            return self._json("POST", "/caption/batch", data=form, files=_files("files", files), timeout=_LONG)
         except TrainingClientError as e:
-            message = str(e).replace(self._token, "***") if self._token else str(e)  # lens's detail, never the token
+            message = str(e)  # lens's detail, already redacted
             if e.status == 401:
-                state = "was refused" if self._token else "is not set (ARGUS_MINT_LENS_TOKEN or LENS_API_TOKEN)"
+                if not self._token:
+                    state = "is not set (ARGUS_MINT_LENS_TOKEN, LENS_API_TOKEN or ARGUS_LENS_API_TOKEN)"
+                elif not self._auth:
+                    state = (
+                        "was not sent: the lens URL is plain http to a host that is neither loopback nor in "
+                        "ARGUS_PLAIN_HTTP_KEY_HOSTS; use https, or list the host there"
+                    )
+                else:
+                    state = "was refused"
                 message = f"lens POST /caption/batch: 401: lens's API token {state}"
             elif e.status == 503:
-                message += " (a lens with no LENS_API_TOKEN of its own refuses every POST)"
+                message += (
+                    " (a lens with no API token of its own, LENS_API_TOKEN or ARGUS_LENS_API_TOKEN, refuses every POST)"
+                )
             raise TrainingClientError(message, e.status) from None
 
 
@@ -159,9 +187,11 @@ class ForgeClient(_Http):
     """argus-forge (:8103). ``GET /health`` (``training``: enabled|disabled), ``POST /config``
     (``ForgeRequest`` -> ``ForgeResult``), ``POST /run`` (``RunRequest`` -> 202 ``RunState``),
     ``GET /run/{id}`` (``RunState``, with ``lora`` once it succeeded; 404 once a forge without a state
-    directory restarts). With training disabled, a ``/config`` that isn't a dry run is a 403."""
+    directory restarts). With training disabled, a ``/config`` that isn't a dry run is a 403. Sent
+    ``ARGUS_FORGE_API_TOKEN`` when set (cortex ADR-0012)."""
 
     service = "forge"
+    token_env = ()
 
     def health(self) -> dict[str, Any]:
         return self._json("GET", "/health")
