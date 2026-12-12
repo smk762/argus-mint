@@ -100,19 +100,22 @@ def follow(
     """One pass: deliver confirmed transfers after ``cursor`` (up to ``max_blocks`` blocks)."""
     if confirmations < 0 or max_blocks < 1:
         raise ValueError("confirmations must be >= 0 and max_blocks >= 1")
+    safe = rpc.block_number() - confirmations
+    to_block = min(safe, cursor.next_block + max_blocks - 1)
+    # Pin the range's last block before reading logs, and check it again after: the logs and the
+    # hash the cursor keeps must come from the same chain, or a reorg in between goes unseen.
+    last_hash = rpc.block_hash(to_block) if to_block >= cursor.next_block else None
+    # The cursor's own block is checked once the range is pinned, not before: a block's hash covers its
+    # parents, so a range that is unchanged from the pin to the re-check below continues the chain the
+    # cursor read. Checked first, a reorg landing between the check and the pin would go unseen.
     if (
         cursor.last_hash is not None
         and cursor.next_block > 0
         and rpc.block_hash(cursor.next_block - 1) != cursor.last_hash
     ):
         raise ReorgTooDeep(f"block {cursor.next_block - 1} changed after it was indexed")
-    safe = rpc.block_number() - confirmations
-    if safe < cursor.next_block:
+    if last_hash is None:
         return cursor
-    to_block = min(safe, cursor.next_block + max_blocks - 1)
-    # Pin the range's last block before reading logs, and check it again after: the logs and the
-    # hash the cursor keeps must come from the same chain, or a reorg in between goes unseen.
-    last_hash = rpc.block_hash(to_block)
     logs = rpc.get_logs(address=contract, topic0=TRANSFER_TOPIC, from_block=cursor.next_block, to_block=to_block)
     transfers = sorted(
         (decode_transfer(lg) for lg in logs if not lg.get("removed")), key=lambda t: (t.block_number, t.log_index)

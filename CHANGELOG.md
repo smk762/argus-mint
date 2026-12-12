@@ -4,6 +4,15 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+### Added
+
+- **Property-based tests (Hypothesis, #127).** `tests/test_properties.py` generates sign-in messages, Merkle trees, vouchers and JSON documents and checks what must hold for all of them (a message reads back from its own text, every value verifies with its own proof only, a voucher's digest is the one `eth_account` computes from its typed data, `content_hash` moves only with `image` and `provenance`). `tests/test_indexer_model.py` runs `indexer.follow` against a chain in memory that grows and reorganises, between the RPC calls of one pass too. `tests/test_draft_review_model.py` runs reviews, owner edits, saves and loads of a card draft in any order against a model of the review rules. CI runs a fixed set of examples; a local run explores new ones, and `HYPOTHESIS_PROFILE=deep` hunts. `hypothesis` is a new `dev` dependency.
+
+### Fixed
+
+- `siwe.parse` reads a sign-in message whose statement is the empty string. `SiweMessage(statement="").text()` writes the statement as an empty line, as EIP-4361 lays it out, and `parse` refused that text; it now reads it back as the same message. A message with no statement is read as before.
+- `indexer.follow` checks the cursor's block after it has pinned the range it is about to read, not before. A reorg deeper than `confirmations` that replaced the cursor's block between that check and the read of the head was not raised: the pass carried on along the new branch. It now raises `ReorgTooDeep` and delivers nothing. A pass makes the same RPC calls, with `block_number` first.
+
 ## [0.4.0] - 2026-12-09
 
 **Upgrading beside the rest of the suite.** Its services now bind loopback by default and expose themselves only on
