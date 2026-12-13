@@ -2,7 +2,82 @@
  "version": 1,
  "tools": {
   "ruff": "0.15.16",
-  "semgrep": "1.180.0"
+  "semgrep": "1.188.0",
+  "pyyaml": "6.0.4"
  },
- "entries": []
+ "rules": [
+  "admin-fail-open",
+  "agent-instruction-owners",
+  "agpl-import",
+  "blocking-in-async",
+  "compose-loopback",
+  "cortex-copy",
+  "cortex-fs-copy",
+  "data-path-join",
+  "dockerfile-user-copy",
+  "entrypoints-on-top",
+  "handler-scans-all",
+  "handrolled-health",
+  "missing-timeout",
+  "model-call-bypass",
+  "peer-url-fallback",
+  "predictable-tmp",
+  "request-path-to-fs",
+  "request-url-outbound",
+  "service-peer-label",
+  "sibling-checkout-read",
+  "silent-except",
+  "token-compare",
+  "urllib-scheme-allowlist"
+ ],
+ "entries": [
+  {
+   "rule": "agent-instruction-owners",
+   "path": ".cursor/rules/agent-coding-packs.mdc",
+   "text": "---",
+   "count": 1
+  },
+  {
+   "rule": "agent-instruction-owners",
+   "path": "AGENTS.md",
+   "text": "<!-- ai-audit:agent-packs:start -->",
+   "count": 1
+  },
+  {
+   "rule": "compose-loopback",
+   "path": "compose.yaml",
+   "text": "- \"${IPFS_SWARM_PORT:-4001}:4001/tcp\"",
+   "count": 1
+  },
+  {
+   "rule": "compose-loopback",
+   "path": "compose.yaml",
+   "text": "- \"${IPFS_SWARM_PORT:-4001}:4001/udp\"",
+   "count": 1
+  },
+  {
+   "rule": "dockerfile-user-copy",
+   "path": "tests/test_must_never.py",
+   "text": "if not any(re.search(r\"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint\", a) for _, a in runs):",
+   "count": 1
+  },
+  {
+   "rule": "dockerfile-user-copy",
+   "path": "tests/test_must_never.py",
+   "text": "last_user = max(i for i, k in enumerate(keywords) if k == \"USER\")",
+   "count": 1
+  },
+  {
+   "rule": "dockerfile-user-copy",
+   "path": "tests/test_must_never.py",
+   "text": "return [args.split()[0] for keyword, args in _final_stage(dockerfile) if keyword == \"USER\" and args]",
+   "count": 1
+  },
+  {
+   "rule": "entrypoints-on-top",
+   "path": "src/argus_mint/cli.py",
+   "text": "\"\"\"Command-line interface (the ``cli`` extra): ``argus-mint`` or ``python -m argus_mint``.",
+   "count": 1
+  }
+ ]
 }
