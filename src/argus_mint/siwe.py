@@ -215,7 +215,9 @@ def parse(text: str) -> SiweMessage:
         if lines[2] != "":
             raise SiweError("expected a blank line after the address")
         i = 3
-        if lines[i] != "":
+        # ``[ statement LF ]``: the statement's line is optional, and an empty statement is still a line
+        # (three blank lines in a row), which is how :meth:`SiweMessage.text` writes ``statement=""``.
+        if lines[i] != "" or lines[i + 1] == "":
             fields["statement"] = lines[i]
             i += 1
         if lines[i] != "":
