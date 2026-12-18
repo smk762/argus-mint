@@ -176,15 +176,15 @@ class Settings:
     darkroom_url: str = ""
     policy: str = "default"
     writer_url: str = ""
-    writer_key: str = ""
+    writer_key: str = field(default="", repr=False)
     ipfs_api: str = ""
     account: str = ""  # Foundry keystore; its password from ARGUS_MINT_KEYSTORE_PASSWORD_FILE (no prompt)
     network: str = "base-sepolia"
     card: str = ""
     consumer: str = "argus-mint"
     voucher_ttl: int = 3600
-    moderator_token: str = ""
-    poster_token: str = ""  # records posts (POST /drafts/{id}/posted) and nothing else
+    moderator_token: str = field(default="", repr=False)
+    poster_token: str = field(default="", repr=False)  # records posts (POST /drafts/{id}/posted) and nothing else
     siwe_domain: str = ""  # the UI's host[:port], as the owner's wallet shows it
     siwe_uri: str = ""  # default https://<siwe_domain>
     cors_origins: tuple[str, ...] = LOCAL_ORIGINS
@@ -893,10 +893,12 @@ def create_app(
         entry = challenges.take(parsed.nonce)
         if entry is None:
             raise HTTPException(401, "unknown or already used challenge; ask for a new one")
-        issued_for, issued_purpose, image_sha, _exp = entry
+        issued_for, issued_purpose, image_sha, exp = entry
         d = detail(draft_id).draft
         if issued_for != draft_id or issued_purpose != purpose or image_sha != d.image_sha256:
             raise HTTPException(401, "the challenge was issued for another draft, action or image")
+        if datetime.now(UTC) >= exp:
+            raise HTTPException(401, "the challenge has expired; ask for a new one")
         try:
             sig = bytes.fromhex(signature.removeprefix("0x"))
             msg = siwe.verify(

@@ -50,7 +50,18 @@ def test_text_format():
 
 def test_no_statement_format():
     lines = make(statement=None).text().split("\n")
-    assert lines[1:5] == [KEY.address, "", "", "URI: https://realms.example.org/login"]
+    assert lines[1:4] == [KEY.address, "", "URI: https://realms.example.org/login"]
+
+
+def test_parse_accepts_eip4361_messages_with_no_empty_or_present_statement():
+    with_statement = make().text()
+    assert parse(with_statement).statement == "Link your wallet to atlas-realms."
+    none = make(statement=None).text()
+    assert parse(none).statement is None
+    empty = make(statement="").text()
+    assert parse(empty).statement == ""
+    # Standard EIP-4361: one blank line between the address and URI when there is no statement.
+    assert none.split("\n")[3].startswith("URI: ")
 
 
 def test_parse_round_trips_all_fields():

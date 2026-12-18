@@ -77,6 +77,7 @@ __all__ = [
     "review",
     "save_draft",
     "write_atomic",
+    "write_atomic_bytes",
 ]
 
 Role = Literal["moderator", "owner"]
@@ -246,7 +247,7 @@ class Post(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     where: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,31}$")  # the platform, e.g. "bluesky"
-    url: str | None = Field(default=None, max_length=2048)  # the post itself, when there is one
+    url: str | None = Field(default=None, max_length=2048, pattern=r"^https?://")  # the post itself, when there is one
     at: AwareDatetime  # when it was posted
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     recorded_at: datetime
@@ -304,6 +305,8 @@ class TeaserRecord(BaseModel):
     def _pose_needs_a_figure(self) -> TeaserRecord:
         if self.pose is not None and self.presence != "embodied":
             raise ValueError("a pose is for a figure painted into the image: a viewpoint teaser has none")
+        if self.links.id != self.project.id:
+            raise ValueError(f"teaser links take their project's id ({self.project.id}), not {self.links.id!r}")
         return self
 
 
@@ -326,7 +329,7 @@ class CardDraft(BaseModel):
     to: str
     name: str = Field(min_length=1)
     description: str = ""
-    external_url: str | None = None
+    external_url: str | None = Field(default=None, max_length=2048, pattern=r"^(https?://|ipfs://)")
     consumer: str | None = Field(default=None, min_length=1, max_length=64)  # a card's; a teaser has none
     teaser: TeaserRecord | None = None  # what a teaser was made from
     frame: FrameRef | None = None
@@ -440,11 +443,16 @@ class CardDraft(BaseModel):
 
 def write_atomic(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
+    write_atomic_bytes(path, text.encode("utf-8"))
+
+
+def write_atomic_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -511,9 +519,9 @@ def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, imag
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if art is not None:
-        (directory / ART_FILE).write_bytes(art)
+        write_atomic_bytes(directory / ART_FILE, art)
     if image is not None and draft.frame is not None:
-        (directory / CARD_FILE).write_bytes(image)
+        write_atomic_bytes(directory / CARD_FILE, image)
     write_atomic(directory / DRAFT_FILE, draft.model_dump_json(indent=2) + "\n")
 
 

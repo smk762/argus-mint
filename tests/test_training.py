@@ -965,10 +965,12 @@ def _mock(handler):
 
 def test_clients_speak_each_siblings_routes():
     seen: list[tuple[str, str, bytes]] = []
+    seen_raw: list[str] = []
     keys: list[httpx.Headers] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.path, request.read()))
+        seen_raw.append(str(request.url))
         keys.append(request.headers)
         if request.url.path == "/run/stream":
             body = b'{"run_id":"r","type":"start","total":2}\n{"run_id":"r","type":"complete","report":{}}\n'
@@ -986,6 +988,8 @@ def test_clients_speak_each_siblings_routes():
         cur.scan({"folder": "f"})
     cur.select("s1", {"face_source": {}})
     assert seen[-1][:2] == ("POST", "/scan/s1/select")
+    cur.select("../export", {"face_source": {}})
+    assert seen[-1][0] == "POST" and "%2F" in seen_raw[-1]
     cur.export({"scan_id": "s1", "selection": ["a.png"], "dest": "d"})
     assert seen[-1][:2] == ("POST", "/export") and json.loads(seen[-1][2])["selection"] == ["a.png"]
 
@@ -1089,12 +1093,19 @@ def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token
 def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
     monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "s3cret")
 
+    seen: list[str | None] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
         return httpx.Response(401, json={"detail": f"bad token {request.headers.get('authorization')}"})
 
     with pytest.raises(TrainingClientError) as refused:
         CuratorClient("https://curator:8101", client=_mock(handler)).export({})
+    assert seen == ["Bearer s3cret"]
     assert refused.value.status == 401 and "s3cret" not in str(refused.value)
+    assert "s3cret" not in repr(refused.value)
+    assert refused.value.__cause__ is None or "s3cret" not in repr(refused.value.__cause__)
+    assert refused.value.__context__ is None or "s3cret" not in repr(refused.value.__context__)
 
 
 def test_references_are_checked_again_whenever_training_uses_them(tmp_path):

@@ -879,6 +879,8 @@
         "external_url": {
           "anyOf": [
             {
+              "maxLength": 2048,
+              "pattern": "^(https?://|ipfs://)",
               "type": "string"
             },
             {
@@ -1237,6 +1239,8 @@
         "external_url": {
           "anyOf": [
             {
+              "maxLength": 2048,
+              "pattern": "^(https?://|ipfs://)",
               "type": "string"
             },
             {
@@ -2293,7 +2297,7 @@
           "type": "object"
         },
         "wire_version": {
-          "default": "1.19",
+          "default": "1.20",
           "title": "Wire Version",
           "type": "string"
         }
@@ -3013,6 +3017,7 @@
           "anyOf": [
             {
               "maxLength": 2048,
+              "pattern": "^https?://",
               "type": "string"
             },
             {
@@ -3056,6 +3061,7 @@
           "anyOf": [
             {
               "maxLength": 2048,
+              "pattern": "^https?://",
               "type": "string"
             },
             {
@@ -5454,5 +5460,5 @@
       "type": "object"
     }
   },
-  "title": "argus-mint wire 1.19"
+  "title": "argus-mint wire 1.20"
 }

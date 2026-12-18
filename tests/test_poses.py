@@ -436,6 +436,9 @@ def test_a_viewpoint_teaser_has_no_pose() -> None:
     TeaserRecord.model_validate(record | {"presence": "embodied", "pose": f})
     with pytest.raises(ValidationError, match="a viewpoint teaser has none"):
         TeaserRecord.model_validate(record | {"presence": "viewpoint", "pose": f})
+    other = {"id": "other", "version": 1, "hash": "0x" + "ef" * 32}
+    with pytest.raises(ValidationError, match="teaser links take their project's id"):
+        TeaserRecord.model_validate(record | {"presence": "viewpoint", "links": other})
 
 
 # -- over HTTP: a pose is authored and reviewed like any project file ------------------------------------------

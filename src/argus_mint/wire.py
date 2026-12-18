@@ -90,7 +90,8 @@ __all__ = [
 # build, peer)
 # 1.19 teaser poses: project file kind "pose" (ProjectKind), TeaserLink.pose, RenderRequest.pose, TeaserRecord.pose
 # (each left out of the document when unset)
-WIRE_VERSION = "1.19"
+# 1.20 URL fields carry an http(s) or ipfs scheme in the schema
+WIRE_VERSION = "1.20"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
 # Display text by frame slot: slot names as frames name them, each text as long as a bio may be.
@@ -205,7 +206,7 @@ class CreateDraft(_Wire):
     to: str
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
-    external_url: str | None = None
+    external_url: str | None = Field(default=None, max_length=2048, pattern=r"^(https?://|ipfs://)")
     frame: Ref | None = None
     bio: Ref | None = None
     texts: SlotTexts = Field(default_factory=dict)  # consumer display text by frame slot
@@ -592,7 +593,9 @@ class PostRequest(_Wire):
     """
 
     where: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,31}$")  # the platform, e.g. "bluesky"
-    url: str | None = Field(default=None, max_length=2048)  # http(s); none when the platform gives none
+    url: str | None = Field(
+        default=None, max_length=2048, pattern=r"^https?://"
+    )  # http(s); none when the platform gives none
     at: AwareDatetime  # when it was posted, with its time zone
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
