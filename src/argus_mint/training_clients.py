@@ -137,7 +137,7 @@ class CuratorClient(_Http):
         return self._json("POST", "/scan/folder", json=body, timeout=_LONG)
 
     def select(self, scan_id: str, body: dict[str, Any]) -> dict[str, Any]:
-        return self._json("POST", f"/scan/{scan_id}/select", json=body, timeout=_LONG)
+        return self._json("POST", f"/scan/{_seg(scan_id)}/select", json=body, timeout=_LONG)
 
     def export(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._json("POST", "/export", json=body, timeout=_LONG)

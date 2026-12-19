@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Versions come from git 
 ### Changed
 
 - Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was `>=0.20.0,<0.21`).
+- Wire 1.20: `CreateDraft.external_url`, `CardDraft.external_url`, `Post.url` and `PostRequest.url` name their allowed schemes in the schema.
 
 ### Added
 
@@ -14,7 +15,15 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
-- `siwe.parse` reads a sign-in message whose statement is the empty string. `SiweMessage(statement="").text()` writes the statement as an empty line, as EIP-4361 lays it out, and `parse` refused that text; it now reads it back as the same message. A message with no statement is read as before.
+- `siwe.parse` reads a standard EIP-4361 message with no statement (one blank line between the address and `URI:`). `SiweMessage.text()` now writes that form; a message with a statement, including an empty one, is unchanged.
+- An owner challenge is refused after its stored ten-minute lifetime, even when the signed message omits `Expiration Time`.
+- Draft art and card images are written by rename, so a failed save leaves the previous image and its `image_sha256` in place.
+- `schema/mint-wire.schema.json` constrains `external_url` and post `url` to http(s) (and ipfs for `external_url`). Wire 1.20.
+- `Settings` leaves `writer_key`, `moderator_token` and `poster_token` out of `repr`.
+- `.gitignore` covers `.env.*` (keeping `.env.example`), `*.pem`, `*.key`, `keystore/` and `*.keystore`.
+- Curator `select` percent-encodes `scan_id` in the request path.
+- A teaser record is refused unless `links.id` matches `project.id`.
+- `siwe.parse` reads a sign-in message whose statement is the empty string. `SiweMessage(statement="").text()` writes the statement as an empty line, as EIP-4361 lays it out, and `parse` refused that text; it now reads it back as the same message.
 - `indexer.follow` checks the cursor's block after it has pinned the range it is about to read, not before. A reorg deeper than `confirmations` that replaced the cursor's block between that check and the read of the head was not raised: the pass carried on along the new branch. It now raises `ReorgTooDeep` and delivers nothing. A pass makes the same RPC calls, with `block_number` first.
 
 ## [0.4.0] - 2026-12-09

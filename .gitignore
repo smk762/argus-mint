@@ -18,6 +18,12 @@ contracts/broadcast/*/31337/
 node_modules/
 # Local deploy settings (see .env.example)
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+keystore/
+*.keystore
 contracts/broadcast/**/*.lock
 contracts/broadcast/**/dry-run/
 

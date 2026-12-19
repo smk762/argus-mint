@@ -8,7 +8,16 @@ from datetime import UTC, datetime
 
 import pytest
 
-from argus_mint.cards import AutoCheck, DraftNotFound, DraftStore, write_atomic
+from argus_mint.cards import (
+    AutoCheck,
+    DraftNotFound,
+    DraftStore,
+    load_draft,
+    save_draft,
+    write_atomic,
+    write_atomic_bytes,
+)
+from tests.test_cli import make_draft
 
 
 def test_each_writer_gets_its_own_temp_file(tmp_path):
@@ -25,6 +34,38 @@ def test_a_failed_write_leaves_no_temp_file_and_keeps_the_old_one(tmp_path):
         write_atomic(path, "bad \udcff surrogate")
     assert path.read_text() == "old"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["draft.json"]
+
+
+def test_a_failed_bytes_write_leaves_no_temp_file_and_keeps_the_old_one(tmp_path, monkeypatch):
+    path = tmp_path / "card.png"
+    path.write_bytes(b"old-image")
+
+    def boom(a, b):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        write_atomic_bytes(path, b"new-image")
+    assert path.read_bytes() == b"old-image"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["card.png"]
+
+
+def test_save_draft_keeps_the_previous_image_when_the_replace_fails(tmp_path, template_doc, monkeypatch):
+    out, _ = make_draft(tmp_path, template_doc, "--placeholder")
+    draft, art, image = load_draft(out)
+    real_replace = os.replace
+
+    def fail_art(src, dst):
+        if str(dst).endswith("art.png"):
+            raise OSError("disk full")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_art)
+    with pytest.raises(OSError, match="disk full"):
+        save_draft(out, draft, art=art + b"x", image=image)
+    assert (out / "art.png").read_bytes() == art
+    loaded, again, _ = load_draft(out)
+    assert again == art and loaded.image_sha256 == draft.image_sha256
 
 
 def test_the_data_is_fsynced_before_the_rename(tmp_path, monkeypatch):

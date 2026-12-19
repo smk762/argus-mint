@@ -134,9 +134,10 @@ class SiweMessage(BaseModel):
         origin = f"{self.scheme}://{self.domain}" if self.scheme else self.domain
         lines = [origin + _PREAMBLE, self.address, ""]
         if self.statement is not None:
-            lines.append(self.statement)
+            # EIP-4361: ``[ statement LF ]`` then the blank line before URI. No statement means
+            # a single blank line between the address and URI.
+            lines += [self.statement, ""]
         lines += [
-            "",
             f"URI: {self.uri}",
             f"Version: {self.version}",
             f"Chain ID: {self.chain_id}",
@@ -215,14 +216,15 @@ def parse(text: str) -> SiweMessage:
         if lines[2] != "":
             raise SiweError("expected a blank line after the address")
         i = 3
-        # ``[ statement LF ]``: the statement's line is optional, and an empty statement is still a line
-        # (three blank lines in a row), which is how :meth:`SiweMessage.text` writes ``statement=""``.
-        if lines[i] != "" or lines[i + 1] == "":
+        # ``[ statement LF ]``: the statement is optional. Detect it by the URI field, not by
+        # whether line 3 is non-empty: a statement-less message has ``URI:`` on line 3.
+        # An empty statement is still a line (three blank lines in a row).
+        if not lines[i].startswith("URI: "):
             fields["statement"] = lines[i]
             i += 1
-        if lines[i] != "":
-            raise SiweError("expected a blank line before URI")
-        i += 1
+            if lines[i] != "":
+                raise SiweError("expected a blank line before URI")
+            i += 1
         while i < len(lines) and lines[i] != "Resources:":
             key, sep, value = lines[i].partition(": ")
             if not sep or key not in _FIELDS or _FIELDS[key] in fields:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -110,7 +111,7 @@ def test_health_and_catalogue(setup):
     c = setup()
     h = c.get("/health").json()
     assert c.get("/templates").json()[0]["combinations"] == 8 and c.get("/templates").json()[0]["file"] == "t.yaml"
-    assert h["wire_version"] == "1.19" and h["chain_id"] == 84532 and h["card"] == CARD
+    assert h["wire_version"] == "1.20" and h["chain_id"] == 84532 and h["card"] == CARD
     assert all(
         v
         for k, v in h["capabilities"].items()
@@ -224,6 +225,37 @@ def test_a_framed_cards_provenance_needs_its_unframed_art(setup, owner):
             draft.provenance(missing)
     cid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
     assert draft.provenance(cid).art == f"ipfs://{cid}"
+
+
+def test_settings_repr_hides_tokens_and_keys():
+    cfg = Settings(writer_key="writer-secret", moderator_token="mod-secret", poster_token="post-secret")
+    text = repr(cfg)
+    assert "writer-secret" not in text and "mod-secret" not in text and "post-secret" not in text
+
+
+def test_an_expired_challenge_is_refused_even_when_the_signed_message_omits_expiry(setup, owner, monkeypatch):
+    from datetime import timedelta
+
+    from argus_mint import server as server_mod
+
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    ch = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()
+    stripped = "\n".join(line for line in ch["message"].split("\n") if not line.startswith("Expiration Time:"))
+    later = server_mod.datetime.now(UTC) + timedelta(minutes=11)
+
+    class Later(server_mod.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later if tz is None else later.astimezone(tz)
+
+    monkeypatch.setattr(server_mod, "datetime", Later)
+    sig = owner.sign_message(encode_defunct(text=stripped)).signature.hex()
+    r = c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "owner", "approve": True, "message": stripped, "signature": sig},
+    )
+    assert r.status_code == 401 and "expired" in r.json()["detail"]
 
 
 def test_owner_must_sign_with_the_cards_wallet(setup, owner):
@@ -394,14 +426,29 @@ def test_wire_schema_is_committed():
     assert committed == render_schema(WIRE_MODELS, title=f"argus-mint wire {WIRE_VERSION}")
 
 
+def test_wire_schema_constrains_url_schemes():
+    import json
+    from pathlib import Path
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    ext = defs["CreateDraft"]["properties"]["external_url"]["anyOf"][0]
+    post = defs["PostRequest"]["properties"]["url"]["anyOf"][0]
+    assert ext["pattern"] == r"^(https?://|ipfs://)"
+    assert post["pattern"] == r"^https?://"
+
+
 def test_wire_schema_types_every_model():
     # A model_serializer (wrap) on a model turns it into a bare object in the schema, so clients
     # (argus-assay, argus-studio) lose its fields: wire 1.19's pose did that to RenderRequest and
     # TeaserRecord. Leave a field out with Field(exclude_if=...) instead.
     import json
-    from pathlib import Path
 
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    from argus_cortex.wire import render_schema
+
+    from argus_mint.wire import WIRE_MODELS, WIRE_VERSION
+
+    live = json.loads(render_schema(WIRE_MODELS, title=f"argus-mint wire {WIRE_VERSION}"))
+    defs = live["$defs"]
     untyped = [name for name, d in defs.items() if d.get("type") == "object" and "properties" not in d]
     assert untyped == []
 
