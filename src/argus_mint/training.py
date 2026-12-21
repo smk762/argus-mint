@@ -68,6 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from argus_cortex.hashing import sha256_file
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint._codec import hex0x
@@ -464,14 +465,10 @@ def _images(d: Path) -> list[Path]:
     return sorted(p for p in d.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES) if d.is_dir() else []
 
 
-def _sha(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
 def check_held_out(train_dir: Path, references_dir: Path) -> None:
     """Refuse when a held-out reference is a training image (by sha256), or either set is empty."""
-    train = {_sha(p): p.name for p in _images(train_dir)}
-    refs = {_sha(p): p.name for p in _images(references_dir)}
+    train = {sha256_file(p): p.name for p in _images(train_dir)}
+    refs = {sha256_file(p): p.name for p in _images(references_dir)}
     if not train or not refs:
         raise TrainingError(f"{'training images' if not train else 'held-out references'} are missing")
     both = sorted(refs[h] for h in set(train) & set(refs))
@@ -698,8 +695,8 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     sel = Selection(
         scan_id=scan_id, kept=len(kept), train=tuple(train), held_out=tuple(held), anchors=tuple(anchors),
         train_export=train_export, proof_export=proof_export,
-        train_sha256=tuple(_sha(p) for p in _images(train_dir)),
-        held_out_sha256=tuple(_sha(p) for p in _images(proof_dir / "references")),
+        train_sha256=tuple(sha256_file(p) for p in _images(train_dir)),
+        held_out_sha256=tuple(sha256_file(p) for p in _images(proof_dir / "references")),
     )  # fmt: skip
     ctx.update(selection=sel)
     return {"kept": len(kept), "train": len(train), "held_out": len(held), "train_export": train_export,
@@ -971,7 +968,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     out, forge_sha = _forge_lora(ctx, config, run_id, state, base_model=base_model, hashes=hashes)
     if not out.is_file():
         raise TrainingError(f"forge run {run_id} succeeded but left no {out.name} in its output")
-    sha = _sha(out)
+    sha = sha256_file(out)
     if forge_sha is not None and sha != forge_sha:
         raise TrainingError(f"{out.name} here hashes differently from the LoRA forge run {run_id} trained")
     dest = ctx.loras_dir / lora_name
@@ -979,7 +976,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     tmp = dest.with_name(dest.name + ".part")
     try:
         shutil.copyfile(out, tmp)
-        if _sha(tmp) != sha:  # checked before the rename, so a bad copy never replaces the published LoRA
+        if sha256_file(tmp) != sha:  # checked before the rename, so a bad copy never replaces the published LoRA
             raise TrainingError(f"the LoRA copied to {dest} differs from forge's")
         tmp.replace(dest)
     except BaseException:
@@ -998,7 +995,7 @@ def _evaluate(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]
     lora = ctx.record().lora
     if lora is None:
         raise TrainingError("no LoRA is trained yet")
-    if not (ctx.loras_dir / lora.name).is_file() or _sha(ctx.loras_dir / lora.name) != lora.sha256:
+    if not (ctx.loras_dir / lora.name).is_file() or sha256_file(ctx.loras_dir / lora.name) != lora.sha256:
         raise TrainingError(f"{lora.name} in the LoRA directory isn't the one forge trained")
     check_held_out(ctx.exports_dir / sel.train_export, ctx.exports_dir / sel.proof_export / "references")
     report = None
