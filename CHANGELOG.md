@@ -6,7 +6,7 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Changed
 
-- Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was `>=0.20.0,<0.21`).
+- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`) and Python 3.12 or later (was 3.11, which cortex 0.23 no longer supports); CI uses argus-ci v1.4.0.
 - Wire 1.20: `CreateDraft.external_url`, `CardDraft.external_url`, `Post.url` and `PostRequest.url` name their allowed schemes in the schema.
 
 ### Added

@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal, TypeVar
+from typing import Any, ClassVar, Literal
 
 import yaml
 from argus_cortex.hashing import sha256_hex
@@ -461,14 +461,10 @@ def fresh_verdicts(obj: _Reviewed, policy: str) -> tuple[dict[str, GuardVerdict]
     return fresh, missing
 
 
-_M = TypeVar("_M", bound=BaseModel)
-_R = TypeVar("_R", bound=_Reviewed)
-
-
 # -- loading --------------------------------------------------------------------------------------
 
 
-def _load_yaml(path: Path, model: type[_M]) -> _M:
+def _load_yaml[M: BaseModel](path: Path, model: type[M]) -> M:
     try:
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except yaml.YAMLError as e:
@@ -589,8 +585,10 @@ def _yaml_files(root: Path) -> list[Path]:
     return sorted([*root.glob("*.yaml"), *root.glob("*.yml")]) if root.is_dir() else []
 
 
-def _collect(files: list[Path], loader: Callable[[Path], _R], kind: str) -> dict[tuple[str, int], tuple[_R, Path]]:
-    out: dict[tuple[str, int], tuple[_R, Path]] = {}
+def _collect[R: _Reviewed](
+    files: list[Path], loader: Callable[[Path], R], kind: str
+) -> dict[tuple[str, int], tuple[R, Path]]:
+    out: dict[tuple[str, int], tuple[R, Path]] = {}
     for f in files:
         obj = loader(f)
         if obj.key in out:
