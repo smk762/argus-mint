@@ -798,7 +798,7 @@ def _anchor_tree(
 # --- service: the card workflow over HTTP, and its wire schema ------------------------------
 # Needs the `server` extra. Configuration is ARGUS_MINT_* (see argus_mint.server.Settings).
 
-WIRE_SCHEMA_PATH = Path("schema") / "mint-wire.schema.json"
+WIRE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "mint-wire.schema.json"
 
 
 @app.command()
@@ -840,7 +840,7 @@ def serve(
 @app.command()
 def schema(
     check: Annotated[bool, typer.Option("--check", help="Fail if the committed schema is out of date")] = False,
-    path: Annotated[Path, typer.Option(help="Schema file")] = WIRE_SCHEMA_PATH,
+    path: Annotated[Path | None, typer.Option(help="Schema file (default: schema/mint-wire.schema.json)")] = None,
 ) -> None:
     """Write (or --check) the HTTP wire schema that argus-studio and argus-assay pin."""
     try:
@@ -849,16 +849,17 @@ def schema(
         from argus_mint.wire import WIRE_MODELS, WIRE_VERSION
     except ImportError as e:
         raise _fail(f'the schema needs the server extra: pip install "argus-mint[server]" ({e})') from e
+    target = WIRE_SCHEMA_PATH if path is None else path
     text = render_schema(WIRE_MODELS, title=f"argus-mint wire {WIRE_VERSION}")
     if check:
-        current = path.read_text(encoding="utf-8") if path.exists() else ""
+        current = target.read_text(encoding="utf-8") if target.exists() else ""
         if current != text:
-            raise _fail(f"{path} is out of date: run `argus-mint schema`")
-        typer.echo(f"{path} is up to date", err=True)
+            raise _fail(f"{target} is out of date: run `argus-mint schema`")
+        typer.echo(f"{target} is up to date", err=True)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    typer.echo(str(path), err=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    typer.echo(str(target), err=True)
 
 
 # --- teasers: anchoring what was posted, exporting the record --------------------------------

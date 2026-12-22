@@ -250,7 +250,7 @@ class Post(BaseModel):
     url: str | None = Field(default=None, max_length=2048, pattern=r"^https?://")  # the post itself, when there is one
     at: AwareDatetime  # when it was posted
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    recorded_at: datetime
+    recorded_at: AwareDatetime
     by: Literal["poster", "moderator"]
 
     @field_validator("url")

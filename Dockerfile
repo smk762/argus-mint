@@ -5,7 +5,7 @@ FROM python:3.13-slim
 
 # Pin past the eMudhra/emSign incident (discuss.python.org/t/109576). A floating
 # :latest tag can stay cached on a pre-0.13.4 digest.
-COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /uvx /bin/
 
 WORKDIR /app
 

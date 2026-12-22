@@ -272,7 +272,7 @@ argus-mint schema [OPTIONS]
 | Argument / option | Required | Default | Env | Help |
 |---|---|---|---|---|
 | `--check` |  |  |  | Fail if the committed schema is out of date |
-| `--path` |  | `schema/mint-wire.schema.json` |  | Schema file |
+| `--path` |  |  |  | Schema file (default: schema/mint-wire.schema.json) |
 
 ## argus-mint export
 
