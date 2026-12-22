@@ -50,7 +50,7 @@ def test_text_format():
 
 def test_no_statement_format():
     lines = make(statement=None).text().split("\n")
-    assert lines[1:4] == [KEY.address, "", "URI: https://realms.example.org/login"]
+    assert lines[1:5] == [KEY.address, "", "", "URI: https://realms.example.org/login"]
 
 
 def test_parse_accepts_eip4361_messages_with_no_empty_or_present_statement():
@@ -60,8 +60,26 @@ def test_parse_accepts_eip4361_messages_with_no_empty_or_present_statement():
     assert parse(none).statement is None
     empty = make(statement="").text()
     assert parse(empty).statement == ""
-    # Standard EIP-4361: one blank line between the address and URI when there is no statement.
-    assert none.split("\n")[3].startswith("URI: ")
+    # EIP-4361 ABNF: `address LF LF [ statement LF ] LF "URI: "` — two blank lines when omitted.
+    assert none.split("\n")[2:4] == ["", ""]
+    assert none.split("\n")[4].startswith("URI: ")
+    # Reference statement-less vector round-trips; single blank line is rejected.
+    ref = (
+        "realms.example.org wants you to sign in with your Ethereum account:\n"
+        f"{KEY.address}\n"
+        "\n"
+        "\n"
+        "URI: https://realms.example.org/login\n"
+        "Version: 1\n"
+        "Chain ID: 8453\n"
+        f"Nonce: {NONCE}\n"
+        "Issued At: 2026-11-08T12:00:00Z\n"
+        "Expiration Time: 2026-11-08T12:10:00Z"
+    )
+    parsed = parse(ref)
+    assert parsed.statement is None and parsed.text() == ref
+    with pytest.raises(SiweError):
+        parse(ref.replace("\n\n\nURI: ", "\n\nURI: "))
 
 
 def test_parse_round_trips_all_fields():

@@ -49,18 +49,6 @@
    "count": 1
   },
   {
-   "rule": "compose-loopback",
-   "path": "compose.yaml",
-   "text": "- \"${IPFS_SWARM_PORT:-4001}:4001/tcp\"",
-   "count": 1
-  },
-  {
-   "rule": "compose-loopback",
-   "path": "compose.yaml",
-   "text": "- \"${IPFS_SWARM_PORT:-4001}:4001/udp\"",
-   "count": 1
-  },
-  {
    "rule": "cortex-util-copy",
    "path": "src/argus_mint/cards.py",
    "text": "def _fsync_dir(directory: Path) -> None:",

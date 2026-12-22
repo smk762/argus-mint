@@ -18,11 +18,11 @@ cast wallet address --account deployer
 
 The key is stored, encrypted with that password, in `~/.foundry/keystores/deployer`.
 
-**Back it up.** If this machine dies, the keystore file goes with it. Pick one:
-- Copy `~/.foundry/keystores/deployer` somewhere safe and remember the password. The file is useless without the password.
-- Or put the raw key in a password manager: `cast wallet decrypt-keystore deployer` prints it once.
+**Back it up.** If this machine dies, the keystore file goes with it:
+- Copy the encrypted keystore file `~/.foundry/keystores/deployer` to safe offline storage.
+- Store its keystore password in a password manager. The file is useless without the password.
 
-Don't store the key in a plaintext file, a `.env`, shell history or a chat. `.env` holds only the *account name* (`DEPLOYER_ACCOUNT=deployer`), never a key.
+Do not decrypt or print the raw private key to a terminal (it ends up in scrollback and terminal logs). Don't store the key in a plaintext file, a `.env`, shell history or a chat. `.env` holds only the *account name* (`DEPLOYER_ACCOUNT=deployer`), never a key.
 
 **Already have a key?** `cast wallet import deployer --interactive` asks for it (input is hidden) and stores it the same way.
 
