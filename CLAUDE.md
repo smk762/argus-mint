@@ -61,6 +61,7 @@ catalogue instead of a test here.
 | A spoiler's text appears in a response, draft, fixture or log | **Partial**: `test_server_projects::test_example_project_trips_the_spoiler_rule_by_number_only` (responses name rule numbers only) |
 | A consent record (it names a person) is served, or its subject appears in a problem | **Partial**: `test_references::test_a_missing_or_broken_record_is_a_problem_that_names_no_one`; no route reads `CONSENT_DIR` except the check |
 | A frame capture loads anything from the network | **Partial**: `capture_frame.playwright_render` aborts every request but `file://` and fails the capture (untested: Playwright isn't a test dependency); `test_project_frames::test_the_example_frame_records_the_sources_it_was_captured_from` |
+| A teaser's stage is worked out anywhere but mint (a client computes it) | **Partial**: mint serves it (`test_teasers::test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts`); the client side is argus-assay's to check |
 
 Also unchecked: library thumbnails are previews only, never a card's image.
 
