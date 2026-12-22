@@ -4,11 +4,42 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+**Before upgrading:**
+
+- **argus-proof 0.10.0 already requires a service token** on its write routes off loopback, and mint 0.4.0 doesn't send
+  one: its identity checks and training's proof run fail against that proof. Set `ARGUS_PROOF_API_TOKEN` in the suite
+  file, one line for proof and its callers, and give mint proof's `https://` URL (or list its host in
+  `ARGUS_PLAIN_HTTP_KEY_HOSTS`).
+- **Python 3.12 or later.** The Docker image is on 3.13.
+- **Files that 0.4.0 accepted can be refused.** A draft whose `external_url` doesn't start with `http://`, `https://` or
+  `ipfs://` (lowercase) no longer loads, and `GET /drafts` leaves out a draft it can't load without saying so: compare
+  the list before and after. Paths of LoRAs, frame overlays and fonts take letters, digits, spaces, `.`, `_`, `-` and `/`,
+  each part starting with a letter or digit, so `style(v2).safetensors`, `_overlay.png` and `./overlay.png` are refused:
+  rename the file and the reference to it.
+- **Compose starts `mint` only once `kubo` reports healthy** (a new healthcheck, `ipfs diag healthy`). If mint doesn't
+  start, look at `docker compose ps kubo` first.
+
 ### Changed
 
 - Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`) and Python 3.12 or later (was 3.11, which cortex 0.23 no longer supports); CI uses argus-ci v1.4.0. The Docker image runs Python 3.13 (was 3.12, #130).
 - **argus-proof is sent its service token** (#132, proof ADR 0019). `ProofClient` sends `ARGUS_MINT_PROOF_API_TOKEN`, else the suite-wide `ARGUS_PROOF_API_TOKEN`, each from the environment and then the suite file, on the identity check (`POST /score`) and training's proof run (`POST /run/stream`). Set it before upgrading to a proof that requires it. As for every sibling, it is not sent over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. A 401 from proof is an `error` whose reason names the variables and says whether the token was unset, withheld or refused; a 503 is still `unavailable`. Lens's 401 message names its variables in every case too.
 - Wire 1.20: `CreateDraft.external_url`, `CardDraft.external_url`, `Post.url` and `PostRequest.url` name their allowed schemes in the schema.
+- **Requests are checked more strictly, and the schema (wire 1.20) says so.** Each of these is a 422:
+  - `to` that isn't `0x` and 40 hex digits, is the zero address, or is mixed-case with a wrong EIP-55 checksum
+    (`CreateDraft`, `CreateTeaserDraft`);
+  - an owner's `ReviewRequest` without `message` and `signature`, and a `ChallengeRequest` for `edit` without `edit`;
+  - an `ArtSource` that isn't exactly one of `draft`, or `sample` with `n`;
+  - `loras` on a draft made from a library entry, which is already rendered (they were recorded though never used);
+  - a LoRA `weight` outside -4 to 4.
+- The schema also states what a teaser draft and a card draft must and can't have, that `texts` takes no key outside its
+  pattern, and that `Post.recorded_at` has a time zone. A render request is at most 8192 pixels a side.
+- `POST /drafts/{id}/challenge` answers 429 at 64 open challenges for one draft, or 4096 in all.
+- `compose.yaml`: `kubo` has a healthcheck and `mint` waits for it.
+- The Dockerfile pins the `uv` image by digest, and CI pins Foundry to v1.9.0.
+- `docs/deploy.md` backs up the deployer key as the encrypted keystore file plus its password, and no longer suggests
+  printing the raw key.
 
 ### Added
 
@@ -24,6 +55,15 @@ All notable changes to this project are documented here. Versions come from git 
 - `.gitignore` covers `.env.*` (keeping `.env.example`), `*.pem`, `*.key`, `keystore/` and `*.keystore`.
 - Curator `select` percent-encodes `scan_id` in the request path.
 - A teaser record is refused unless `links.id` matches `project.id`.
+- A corrupt or truncated published record is a `DraftError` naming the file, not an uncaught `JSONDecodeError`.
+- A teaser's `alt` can't be blank: whitespace alone got past the rule that a posted image has alt text.
+- Training treats a forge run as over only when forge says `succeeded`, `failed` or `cancelled`, so a run in any other
+  state, such as queued, isn't started a second time. A forge answer with `dry_run: true` is refused as a preview.
+- darkroom's pose record is refused when an entry in `people` isn't an object; such entries were skipped before the
+  one-person count. A proof answer whose `scorers` isn't a list is an `error` record.
+- `scripts/capture_frame.py` reports a deeply nested spec, or an existing frame YAML it can't read, as a `CaptureError`,
+  and refuses `true` as a width or height.
+- `argus-mint schema` finds the committed schema from any directory of a checkout.
 - `siwe.parse` reads a sign-in message whose statement is the empty string. `SiweMessage(statement="").text()` writes the statement as an empty line, as EIP-4361 lays it out, and `parse` refused that text; it now reads it back as the same message.
 - `indexer.follow` checks the cursor's block after it has pinned the range it is about to read, not before. A reorg deeper than `confirmations` that replaced the cursor's block between that check and the read of the head was not raised: the pass carried on along the new branch. It now raises `ReorgTooDeep` and delivers nothing. A pass makes the same RPC calls, with `block_number` first.
 
