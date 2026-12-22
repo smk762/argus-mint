@@ -4520,7 +4520,6 @@
               "type": "null"
             }
           ],
-          "default": null,
           "title": "Font"
         },
         "lines": {
@@ -4536,6 +4535,7 @@
         }
       },
       "required": [
+        "font",
         "size",
         "ascent",
         "descent",

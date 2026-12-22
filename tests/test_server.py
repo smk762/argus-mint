@@ -787,6 +787,8 @@ def test_create_draft_rejects_invalid_recipient_addresses(setup, owner):
     )
     for bad in ("not-an-address", "0x" + "00" * 20, bad_checksum):
         assert _create(c, owner, to=bad).status_code == 422
+    assert _create(c, owner, to="0x" + owner.address[2:].upper()).status_code == 201
+    assert _create(c, owner, to="0x" + owner.address[2:].lower()).status_code == 201
 
 
 def test_art_source_requires_exactly_one_source():
@@ -893,3 +895,4 @@ def test_wire_schema_constrains_file_like_names():
         assert "pattern" in defs[model]["properties"][field], (model, field)
     for model, field in (("TextSlot", "font"), ("SlotLayout", "font")):
         assert "pattern" in defs[model]["properties"][field]["anyOf"][0], (model, field)
+    assert "font" in defs["SlotLayout"]["required"]

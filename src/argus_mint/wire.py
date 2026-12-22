@@ -109,7 +109,8 @@ EvmAddress = Annotated[str, StringConstraints(pattern=r"^0x[0-9a-fA-F]{40}$")]
 def _validate_recipient(v: str) -> str:
     if int(v, 16) == 0:
         raise ValueError("recipient address cannot be the zero address")
-    if v != v.lower() and v != v.upper() and not is_checksum_address(v):
+    body = v[2:]
+    if body != body.lower() and body != body.upper() and not is_checksum_address(v):
         raise ValueError("recipient address has an invalid EIP-55 checksum")
     return v
 
@@ -503,7 +504,7 @@ class LineLayout(_Wire):
 
 class SlotLayout(_Wire):
     font: str | None = Field(
-        default=None, min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN
+        min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN
     )  # GET /frames/{id}/{version}/fonts/{font}; None: Pillow's built-in font
     size: int
     ascent: int
