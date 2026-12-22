@@ -68,6 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.hashing import sha256_file
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -75,7 +76,7 @@ from argus_mint._codec import hex0x
 from argus_mint.cards import write_atomic
 from argus_mint.projects import Identity, IdentityTraining, Project
 from argus_mint.render import Darklight, Rendered, RenderError, RenderFailed, render_requests
-from argus_mint.templates import SEED_MAX, RenderRequest
+from argus_mint.templates import SAFE_REL_PATH_PATTERN, SEED_MAX, RenderRequest
 
 __all__ = [
     "STEPS",
@@ -236,7 +237,7 @@ class Evaluation(_Model):
 
 class Pinned(_Model):
     identity_version: int  # the draft version saved for review
-    lora: str
+    lora: str = Field(min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN)
     sha256: str
     proof_run: str
     proof_export: str
@@ -770,9 +771,11 @@ def _hash_key(name: str) -> str:
 def _forged_file(export: Path, name: str, run_id: str) -> bytes:
     """The bytes of ``forge/kohya/<name>`` in ``export``, refused if it (or a directory on the way)
     is a symlink that leads outside the export."""
-    path = (export / "forge" / "kohya" / name).resolve()
-    if not path.is_relative_to(export):
-        raise TrainingError(f"forge run {run_id}'s {name} leads outside the export, to {path}")
+    try:
+        safe = safe_name(name, label=name)
+        path = safe_join(export, f"forge/kohya/{safe}", label=name)
+    except PathRefused as e:
+        raise TrainingError(f"forge run {run_id}'s {name} leads outside the export: {e}") from None
     try:
         return path.read_bytes()
     except OSError as e:
@@ -916,7 +919,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         prev = earlier[-1].sibling
         if prev.get("forge_run"):
             state = forge.status(prev["forge_run"])
-            active = state is not None and state.get("status") == "running"
+            active = state is not None and state.get("status") not in ("succeeded", "failed", "cancelled")
             if prev.get("forge_base_model") and (active or (state or {}).get("status") == "succeeded"):
                 run_id, base_model = prev["forge_run"], prev["forge_base_model"]
                 # unset on a try from before mint recorded them
@@ -936,8 +939,10 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         forged = forge.config(config)
         # forge >= smk762/argus-forge#52 refuses this with a 403 when its training is disabled; an older
         # one rendered a dry run and said so only in a warning.
-        if any("dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []):
-            raise TrainingError(f"forge only previewed the config: {forged.get('warnings')}")
+        if forged.get("dry_run") is True or any(
+            "dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []
+        ):
+            raise TrainingError(f"forge only previewed the config: {forged.get('warnings') or 'dry_run'}")
         # forge's answer names the base model it wrote: the identity's, or its own default when it sets none
         base_model = forged.get("base_model") or config.get("base_model")
         if not isinstance(base_model, str) or not base_model:

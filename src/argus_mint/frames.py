@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 import yaml
+from argus_cortex.fs import PathRefused, safe_join
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from argus_mint._codec import canonical, keccak256
@@ -65,13 +66,14 @@ _NAME = r"[a-z0-9][a-z0-9-]{0,63}"
 # A global frame's id, or a project's frame: ``<project>/<name>``.
 FRAME_ID_PATTERN = rf"^(?:{_NAME}/)?{_NAME}$"
 _SLOT_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+SAFE_REL_PATH_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._-]*(?:/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$"
 MAX_ART_PIXELS = 8192 * 8192  # a template's largest render (templates.Template width/height)
 
 
-def _inside_path(v: str | None) -> str | None:
+def _inside_path(v: Any) -> Any:
     """A file path relative to the frame file that stays in its directory: no absolute path, drive,
     backslash or ``..`` (the frame's files are read, hashed and served back)."""
-    if v is None:
+    if not isinstance(v, str):
         return v
     p = PurePosixPath(v)
     if not p.parts or "\\" in v or p.is_absolute() or ".." in p.parts or ":" in p.parts[0]:
@@ -107,7 +109,9 @@ class TextSlot(Rect):
     it is clipped and ends in an ellipsis.
     """
 
-    font: str | None = None  # TTF/OTF path, relative to the frame file; Pillow's built-in font if unset
+    font: str | None = Field(
+        default=None, min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN
+    )  # TTF/OTF path, relative to the frame file; Pillow's built-in font if unset
     size: int = Field(default=48, ge=6, le=512)
     min_size: int = Field(default=12, ge=6, le=512)
     colour: str = Field(default="#000000", pattern=_COLOUR_PATTERN)
@@ -116,7 +120,7 @@ class TextSlot(Rect):
     wrap: bool = False
     line_spacing: float = Field(default=1.15, ge=0.8, le=3.0)
 
-    _font_inside = field_validator("font")(_inside_path)
+    _font_inside = field_validator("font", mode="before")(_inside_path)
 
     @model_validator(mode="after")
     def _sizes(self) -> TextSlot:
@@ -135,7 +139,9 @@ class Frame(BaseModel):
     status: Literal["draft", "approved", "retired"]
     approved_by: str | None = None
     approved_at: date | None = None
-    overlay: str = Field(min_length=1)  # PNG path, relative to the frame file
+    overlay: str = Field(
+        min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN
+    )  # PNG path, relative to the frame file
     window: Rect
     # slot name -> box; "name" and "bio" are filled by argus-mint
     texts: dict[str, TextSlot] = Field(default_factory=dict)
@@ -143,7 +149,7 @@ class Frame(BaseModel):
     # applied in order to the art inside the window, before the overlay (argus_mint.frame_effects)
     effects: tuple[Effect, ...] = Field(default=(), max_length=MAX_EFFECTS)
 
-    _overlay_inside = field_validator("overlay")(_inside_path)
+    _overlay_inside = field_validator("overlay", mode="before")(_inside_path)
 
     @model_validator(mode="after")
     def _check(self) -> Frame:
@@ -250,9 +256,10 @@ def load_frame(path: Path) -> LoadedFrame:
     base = path.parent.resolve()
 
     def read(rel: str) -> bytes:
-        f = (base / rel).resolve()
-        if not f.is_relative_to(base):  # e.g. through a symlink
-            raise FrameError(f"{path}: {rel} lies outside the frame's directory")
+        try:
+            f = safe_join(base, rel, label=rel)
+        except PathRefused:
+            raise FrameError(f"{path}: {rel} lies outside the frame's directory") from None
         try:
             return f.read_bytes()
         except OSError as e:

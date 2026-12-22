@@ -233,3 +233,26 @@ def test_unreadable_or_oversized_art_is_a_frame_error(tmp_path, monkeypatch):
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)  # 64x64 is now a "decompression bomb"
     with pytest.raises(FrameError, match="not a readable image"):
         compose(f, ART)
+
+
+def test_load_frame_refuses_directory_and_loop_symlinks(tmp_path):
+    """safe_join rejects a symlink to the frame directory itself and symlink loops."""
+    from argus_mint.frames import load_frame
+
+    doc = {
+        "id": "loop-frame",
+        "version": 1,
+        "status": "draft",
+        "overlay": "overlay.png",
+        "window": {"x": 0, "y": 0, "width": 10, "height": 10},
+    }
+    (tmp_path / "f.yaml").write_text(yaml.safe_dump(doc))
+    (tmp_path / "overlay.png").symlink_to(tmp_path)  # resolves to the frame root itself
+    with pytest.raises(FrameError, match="lies outside the frame's directory"):
+        load_frame(tmp_path / "f.yaml")
+
+    (tmp_path / "overlay.png").unlink()
+    (tmp_path / "overlay.png").symlink_to(tmp_path / "b.png")
+    (tmp_path / "b.png").symlink_to(tmp_path / "overlay.png")
+    with pytest.raises(FrameError, match="lies outside the frame's directory"):
+        load_frame(tmp_path / "f.yaml")
