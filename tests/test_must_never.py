@@ -196,6 +196,9 @@ def _instructions(dockerfile: str) -> list[tuple[str, str]]:
         keyword, _, args = (buf + s).partition(" ")
         out.append((keyword.upper(), " ".join(args.split())))
         buf = ""
+    if buf.strip():
+        keyword, _, args = buf.strip().partition(" ")
+        out.append((keyword.upper(), " ".join(args.split())))
     return out
 
 
@@ -348,6 +351,8 @@ CMD ["argus-mint", "serve"]
             "FROM python:3.12-slim AS build\nUSER mint\n" + GOOD.replace("USER mint\n", ""),
             "sets no USER",
         ),
+        # trailing continuation at EOF is still executed by Docker
+        (GOOD + "RUN chown -R mint /app \\", "mint owns /app itself"),
     ],
 )
 def test_the_unprivileged_check_catches_each_way_back_to_root(dockerfile, problem):

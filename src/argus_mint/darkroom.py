@@ -280,13 +280,18 @@ def _check_pose(got: Any, req: RenderRequest) -> str | None:
         return "darkroom ignored the pose"
     if got.get("source") != "keypoints":
         return "darkroom took the pose from a photo, not from the keypoints sent"
-    people = got.get("people") if isinstance(got.get("people"), list) else []
-    drawn = [p.get("keypoints") for p in people if isinstance(p, dict)]
-    try:
-        sent = hashlib.sha256(canonical([[float(v) for v in point] for point in drawn[0]])).hexdigest()
-    except (IndexError, TypeError, ValueError):
+    people = got.get("people")
+    if not isinstance(people, list) or not people or any(not isinstance(p, dict) for p in people):
         return "darkroom's record doesn't say which pose it drew"
-    if len(drawn) != 1 or sent != req.pose.keypoints_sha256:
+    if len(people) != 1:
+        return "darkroom drew a different pose"
+    try:
+        sent = hashlib.sha256(
+            canonical([[float(v) for v in point] for point in people[0].get("keypoints")])
+        ).hexdigest()
+    except (TypeError, ValueError):
+        return "darkroom's record doesn't say which pose it drew"
+    if sent != req.pose.keypoints_sha256:
         return "darkroom drew a different pose"
     if (got.get("width"), got.get("height")) != (req.pose.width, req.pose.height):
         return "darkroom read the pose in a different frame"

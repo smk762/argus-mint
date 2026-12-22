@@ -276,7 +276,7 @@ def _frame_yaml(header: str, frame: dict[str, Any], png_name: str) -> str:
 def load_spec(spec_path: Path) -> dict[str, Any]:
     try:
         spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:  # ValueError: bad JSON, or bytes that aren't UTF-8
+    except (OSError, ValueError, RecursionError) as e:  # ValueError: bad JSON, or bytes that aren't UTF-8
         raise CaptureError(f"{spec_path}: {e}") from e
     if not isinstance(spec, dict):
         raise CaptureError(f"{spec_path}: the spec is a JSON object")
@@ -291,10 +291,7 @@ def load_spec(spec_path: Path) -> dict[str, Any]:
         raise CaptureError(f"{spec_path}: frame may not set {reserved} (the script writes them; approval is a review)")
     if not {"id", "version", "window"} <= frame.keys():
         raise CaptureError(f"{spec_path}: frame needs id, version and window")
-    if (
-        not (type(spec["width"]) is int and type(spec["height"]) is int)
-        or min(spec["width"], spec["height"]) < 1
-    ):
+    if not (type(spec["width"]) is int and type(spec["height"]) is int) or min(spec["width"], spec["height"]) < 1:
         raise CaptureError(f"{spec_path}: width and height are positive integers")
     return spec
 
@@ -336,7 +333,12 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     if png_path.parent != yaml_path.parent:
         raise CaptureError("the PNG and the YAML go in the same directory (a frame names its overlay beside it)")
     if yaml_path.is_file():
-        current = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        try:
+            current = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            raise CaptureError(
+                f"{yaml_path.name} can't be read or parsed ({e}), so whether it is reviewed is unknown"
+            ) from e
         if not isinstance(current, dict) or current.get("status", "draft") != "draft":
             raise CaptureError(
                 f"{yaml_path.name} is {current.get('status') if isinstance(current, dict) else 'not a frame'}: "

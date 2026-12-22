@@ -25,6 +25,12 @@ services:
       - "${IPFS_SWARM_PORT:-4001}:4001/udp"  # nosemgrep: compose-loopback  public IPFS swarm port so peers can fetch pinned content (RPC 5001 stays on 127.0.0.1)
     volumes:
       - ipfs-data:/data/ipfs
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs id >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # argus-mint serve: drafts, reviews and publishing over HTTP (argus-studio, argus-assay).
   # Settings come from .env (ARGUS_MINT_*: MODERATOR_TOKEN, SIWE_DOMAIN, CARD, NETWORK, WRITER_URL...).
@@ -79,7 +85,8 @@ services:
       # - ~/.foundry/keystores/signer:/run/keys/signer:ro
       # - ./secrets/signer-password:/run/keys/signer-password:ro
     depends_on:
-      - kubo
+      kubo:
+        condition: service_healthy
 
 volumes:
   ipfs-data:

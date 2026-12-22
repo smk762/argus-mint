@@ -401,6 +401,29 @@ def test_a_pose_nobody_sent_is_an_error() -> None:
     assert "pose" not in fake.bodies[0]
 
 
+@pytest.mark.parametrize(
+    "people_fn", [lambda kps: [{"keypoints": kps}, "junk"], lambda kps: ["junk", {"keypoints": kps}]]
+)
+def test_check_pose_rejects_non_dict_people_entries(people_fn) -> None:
+    from argus_mint.darkroom import _check_pose
+
+    req, _, _ = _parts()
+    assert req.pose is not None
+    got = {
+        "source": "keypoints",
+        "people": people_fn(keypoints()),
+        "width": req.pose.width,
+        "height": req.pose.height,
+        "strength": req.pose.strength,
+        "area": list(req.pose.area),
+        "hands": req.pose.hands,
+        "face": req.pose.face,
+        "fit": req.pose.fit,
+        "control": {"name": "c.png"},
+    }
+    assert _check_pose(got, req) == "darkroom's record doesn't say which pose it drew"
+
+
 def test_check_inpaint_pose_reads_darkrooms_pose_workflows_and_controlnets() -> None:
     models = {
         "checkpoints": [{"name": MODEL, "inpaint_lora_counts": [0, 1, 2], "inpaint_pose_lora_counts": [0, 1]}],

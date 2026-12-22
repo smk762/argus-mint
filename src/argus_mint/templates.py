@@ -118,7 +118,7 @@ class LoraChoice(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN)
-    weight: float | None = None
+    weight: float | None = Field(default=None, ge=-4.0, le=4.0)
 
 
 class Sampling(BaseModel):

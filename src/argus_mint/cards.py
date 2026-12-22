@@ -325,7 +325,40 @@ class CardDraft(BaseModel):
     asset id, consumer or bio). Both are reviewed the same way; ``to`` is the owner who signs.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {"properties": {"kind": {"const": "teaser"}}, "required": ["kind"]},
+                    "then": {
+                        "required": ["teaser", "frame"],
+                        "properties": {
+                            "teaser": {"not": {"type": "null"}},
+                            "frame": {"not": {"type": "null"}},
+                            "asset_id": {"type": "null"},
+                            "consumer": {"type": "null"},
+                            "bio": {"type": "null"},
+                            "library": {"type": "null"},
+                            "style": {"type": "null"},
+                        },
+                    },
+                },
+                {
+                    "if": {"not": {"properties": {"kind": {"const": "teaser"}}, "required": ["kind"]}},
+                    "then": {
+                        "required": ["asset_id", "consumer"],
+                        "properties": {
+                            "asset_id": {"not": {"type": "null"}},
+                            "consumer": {"not": {"type": "null"}},
+                            "teaser": {"type": "null"},
+                        },
+                    },
+                },
+            ]
+        },
+    )
 
     format: Literal[1] = 1
     kind: Literal["card", "teaser"] = "card"
