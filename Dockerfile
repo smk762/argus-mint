@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # argus-mint serve: the card workflow over HTTP (drafts, reviews, publishing) for
 # argus-studio and argus-assay. Configure with ARGUS_MINT_* (see README "Running the service").
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 # Pin past the eMudhra/emSign incident (discuss.python.org/t/109576). A floating
 # :latest tag can stay cached on a pre-0.13.4 digest.

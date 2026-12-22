@@ -206,6 +206,15 @@ def test_proof_down_or_refusing_holds_the_teaser(world, fail, outcome):
     assert none.outcome == "unavailable" and none.held and "ARGUS_MINT_PROOF_URL" in none.reason
 
 
+@pytest.mark.parametrize(("status", "outcome"), [(401, "error"), (503, "unavailable")])
+def test_a_proof_that_wants_its_token_holds_the_teaser_and_says_so(world, status, outcome):
+    root, _frames, _store = world
+    identity, scene = parts(root)
+    http = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(status, json={"detail": "no token"})))
+    c = check_identity(art=art_for(scene), identity=identity, scene=scene, proof=ProofClient("https://proof", http))
+    assert c.outcome == outcome and c.held and ("ARGUS_PROOF_API_TOKEN" in c.reason) == (status == 401)
+
+
 def test_an_answer_mint_cant_read_holds_the_teaser(world):
     root, _frames, _store = world
     identity, scene = parts(root)
