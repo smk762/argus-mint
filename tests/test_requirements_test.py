@@ -85,7 +85,7 @@ def test_requirements_test_covers_every_dependency():
     wanted = list(project["dependencies"])
     for extra in ("chain", "cli", "frames", "server", "dev"):
         wanted += [d for d in project["optional-dependencies"][extra] if not d.startswith("argus-mint")]
-    names = {canonicalize_name(re.split(r"[\[<>=!~ ]", d, maxsplit=1)[0]) for d in wanted}
+    names = {canonicalize_name(Requirement(d).name) for d in wanted}
     names -= {"ruff"}  # lint runs via uvx
     pinned = set(pins((ROOT / "requirements-test.txt").read_text()))
     assert names <= pinned, f"missing from requirements-test.txt: {sorted(names - pinned)}"

@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -55,6 +55,8 @@ jobs:
           submodules: true
           fetch-depth: 0
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf  # v1
+        with:
+          version: v1.9.0
       - name: forge fmt --check
         working-directory: contracts
         run: forge fmt --check

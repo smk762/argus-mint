@@ -346,8 +346,8 @@ class RenderRequest(BaseModel):
     model: str
     loras: tuple[LoraRef, ...]
     sampling: Sampling | None
-    width: int
-    height: int
+    width: int = Field(gt=0, le=8192)
+    height: int = Field(gt=0, le=8192)
     prompt: str
     negative: str
     variables: dict[str, str]

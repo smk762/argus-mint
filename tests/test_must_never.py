@@ -183,8 +183,9 @@ def test_kubo_rpc_is_published_on_localhost_only():
 
 def _instructions(dockerfile: str) -> list[tuple[str, str]]:
     """``(KEYWORD, arguments)`` for each Dockerfile instruction, as Docker reads them: keywords in any
-    case and indented or not, backslash continuations joined, comment and blank lines dropped."""
-    out: list[tuple[str, str]] = []
+    case, indented or not and with any whitespace after them, backslash continuations joined (one on the
+    last line included), comment and blank lines dropped."""
+    out: list[str] = []
     buf = ""
     for line in dockerfile.splitlines():
         s = line.strip()
@@ -193,13 +194,11 @@ def _instructions(dockerfile: str) -> list[tuple[str, str]]:
         if s.endswith("\\"):
             buf += s[:-1] + " "
             continue
-        keyword, _, args = (buf + s).partition(" ")
-        out.append((keyword.upper(), " ".join(args.split())))
+        out.append(buf + s)
         buf = ""
-    if buf.strip():
-        keyword, _, args = buf.strip().partition(" ")
-        out.append((keyword.upper(), " ".join(args.split())))
-    return out
+    if buf.strip():  # the file ended on a continuation: Docker runs what it has
+        out.append(buf)
+    return [(words[0].upper(), " ".join(words[1:])) for words in map(str.split, out)]
 
 
 def _final_stage(dockerfile: str) -> list[tuple[str, str]]:
@@ -238,7 +237,7 @@ def _image_path(workdir: str, p: str) -> str:
     return posixpath.normpath(posixpath.join(workdir, re.sub(r"/\*$", "", p)))
 
 
-def _unprivileged_problems(dockerfile: str) -> list[str]:
+def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfile-user-copy local uid/gid/home check
     """Why an image built from ``dockerfile`` would run as root, or its user couldn't write what the
     service writes (the reviewed files, library/ and training/ under /app, and /data), or could write
     more (/app itself, where the code and gpu-tenant.yaml are). Only the final build stage counts.
@@ -256,7 +255,8 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:
     if "CMD" not in keywords or last_user > keywords.index("CMD"):
         problems.append("USER must come before CMD")
     runs = [(i, a) for i, (k, a) in enumerate(ins) if k == "RUN"]
-    if not any(re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint", a) for _, a in runs):
+    # nosemgrep: dockerfile-user-copy local uid/gid/home check alongside chown invariants
+    if not any(re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint(\s|$)", a) for _, a in runs):
         problems.append("no useradd of mint as uid 1000 with /home/mint")
     owned: dict[str, int] = {}  # path -> the last instruction that gives it to mint
     copies = []  # instructions that copy files in as root
@@ -302,8 +302,21 @@ def test_the_image_runs_unprivileged():
     assert _unprivileged_problems((ROOT / "Dockerfile").read_text()) == []
 
 
+def test_dockerfile_copy_from_images_are_digest_pinned():
+    """External images pulled by COPY --from=<image> are pinned by immutable @sha256 digest."""
+    ins = _instructions((ROOT / "Dockerfile").read_text())
+    stages = {a.split()[-1] for k, a in ins if k == "FROM" and " AS " in a.upper()}
+    for k, a in ins:
+        if k not in ("COPY", "ADD"):
+            continue
+        flags, _ = _copy_parts(a)
+        src = flags.get("from")
+        if src and src not in stages:
+            assert re.search(r"@sha256:[0-9a-f]{64}$", src), f"unpinned external image in {k} --from={src}"
+
+
 GOOD = """FROM python:3.12-slim
-COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /uvx /bin/
 WORKDIR /app
 COPY . .
 RUN useradd --uid 1000 --gid 1000 --create-home --home-dir /home/mint mint \\
@@ -321,9 +334,12 @@ CMD ["argus-mint", "serve"]
     [
         (GOOD + "user root\n", "ends on USER root"),  # Docker reads keywords in any case
         (GOOD + "  USER 0\n", "ends on USER 0"),  # and indented
+        (GOOD + "USER\troot\n", "ends on USER root"),  # and with a tab after them
+        (GOOD + "USER root \\\n", "ends on USER root"),  # and a last line that ends in a continuation
         (GOOD.replace("USER mint\n", ""), "sets no USER"),
         (GOOD.replace("COPY . .\n", "") + "COPY . .\n", "chowned before the last COPY/ADD"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app /data"), "mint owns /app itself"),
+        (GOOD.replace("--home-dir /home/mint", "--home-dir /home/mint2"), "no useradd of mint as uid 1000"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/. /data"), "mint owns /app itself"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app// /data"), "mint owns /app itself"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/./ /data"), "mint owns /app itself"),

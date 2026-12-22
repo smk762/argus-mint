@@ -256,27 +256,35 @@ def _check(art: bytes, outcome: str, presence: str = "embodied") -> IdentityChec
 
 
 @pytest.mark.parametrize(
-    ("outcome", "score", "min_score"),
+    ("outcome", "score", "min_score", "match"),
     [
-        ("passed", 0.2, 0.5),  # a pass its numbers deny
-        ("passed", None, 0.5),
-        ("passed", 0.9, None),
-        ("below", 0.7, 0.5),
-        ("below", None, 0.5),
-        ("uncalibrated", 0.4, 0.5),
-        ("uncalibrated", None, None),
-        ("skipped", 0.9, 0.5),
-        ("unavailable", 0.9, 0.5),
-        ("error", 0.9, None),
-        ("passed", float("inf"), 0.5),  # inf passes any threshold
-        ("passed", float("nan"), None),
-        ("below", 0.1, float("nan")),  # NaN fails every comparison
+        ("passed", 0.2, 0.5, r"doesn't fit score"),  # a pass its numbers deny
+        ("passed", None, 0.5, r"doesn't fit score"),
+        ("passed", 0.9, None, r"doesn't fit score"),
+        ("below", 0.7, 0.5, r"doesn't fit score"),
+        ("below", None, 0.5, r"doesn't fit score"),
+        ("uncalibrated", 0.4, 0.5, r"doesn't fit score"),
+        ("uncalibrated", None, None, r"doesn't fit score"),
+        ("skipped", 0.9, 0.5, r"doesn't fit score"),
+        ("unavailable", 0.9, 0.5, r"doesn't fit score"),
+        ("error", 0.9, None, r"doesn't fit score"),
+        ("passed", float("inf"), 0.5, r"finite number"),  # inf passes any threshold
+        ("passed", float("nan"), None, r"finite number"),
+        ("below", 0.1, float("nan"), r"finite number"),  # NaN fails every comparison
     ],
 )
-def test_an_identity_record_whose_outcome_its_numbers_deny_doesnt_validate(outcome, score, min_score):
-    with pytest.raises(ValueError):
+def test_an_identity_record_whose_outcome_its_numbers_deny_doesnt_validate(outcome, score, min_score, match):
+    with pytest.raises(ValueError, match=match):
         IdentityCheck(at=datetime.now(UTC), art_sha256="0" * 64, presence="embodied", outcome=outcome,
                       reason="r", metric="likeness", score=score, min_score=min_score)  # fmt: skip
+
+
+@pytest.mark.parametrize("bad_scorers", [5, True, "bad", {"metric": "likeness"}])
+def test_malformed_non_list_scorers_returns_error_record(world, bad_scorers):
+    root, _frames, _store = world
+    identity, scene = parts(root)
+    c = check_identity(art=art_for(scene), identity=identity, scene=scene, proof=Proof(scorers=bad_scorers))
+    assert c.outcome == "error" and c.held and "scorers" in c.reason
 
 
 @pytest.fixture

@@ -143,7 +143,12 @@ def _judge(result: Any, metric: str, crop: ScoreBox, identity: Identity, record:
     if not isinstance(version, str) or version.split(".")[0] != PROOF_MAJOR:
         return record("error", f"proof answered wire {version!r}; mint reads {PROOF_MAJOR}.x")
     more: dict[str, Any] = {"proof_version": version}
-    for row in result.get("scorers") or []:
+    scorers = result.get("scorers")
+    if scorers is None:
+        scorers = []
+    elif not isinstance(scorers, list):
+        return record("error", "proof's answer has a malformed scorers list", **more)
+    for row in scorers:
         if isinstance(row, dict) and row.get("metric") == metric:
             more["scorer"] = row.get("name") if isinstance(row.get("name"), str) else None
             more["scorer_version"] = row.get("version") if isinstance(row.get("version"), str) else None

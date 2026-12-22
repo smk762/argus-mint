@@ -572,21 +572,21 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
         "class": slot,
     }
     _frame(tmp_path / "frames", texts=texts)
-    rendered: list[str] = []
-    checked: list[str] = []
-    written: list[str] = []
+    renders: list[str] = []
+    checks: list[str] = []
+    bios: list[str] = []
 
     class Recording(FakeDarkroom):
         def generate(self, req):
-            rendered.append(req.model_dump_json())
+            renders.append(req.model_dump_json())
             return super().generate(req)
 
         def check_text(self, text):
-            checked.append(text)
+            checks.append(text)
             return super().check_text(text)
 
     def write(self, **kw):
-        written.append(json.dumps(kw))
+        bios.append(json.dumps(kw))
         return "{name} polishes a lyrical lute."
 
     monkeypatch.setattr(FakeWriter, "write", write)
@@ -597,9 +597,9 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
     draft_id = r.json()["id"]
     edit = {"name": free[2], "bio": f"{free[3]} keeps the light.", "texts": {"class": free[4]}}
     assert _edit_as_owner(c, draft_id, owner, edit).status_code == 200
-    assert rendered and checked and written
-    sent = [*rendered, *checked, *written]
-    leaked = sorted({w for w in free for x in sent if w in x})
+    assert checks
+    assert any("ranger" in x for x in renders) and any("ranger" in x for x in bios)  # a render and a bio did go out
+    leaked = sorted({w for w in free for x in renders + checks + bios if w in x})
     assert not leaked, f"free text reached a model: {leaked}"
     drawn = c.get(f"/drafts/{draft_id}").json()["draft"]
     assert drawn["name"] == free[2] and drawn["texts"] == {"class": free[4]}  # it went on the card instead
@@ -913,6 +913,71 @@ def test_wire_schema_constrains_file_like_names():
     for model, field in (("TextSlot", "font"), ("SlotLayout", "font")):
         assert "pattern" in defs[model]["properties"][field]["anyOf"][0], (model, field)
     assert "font" in defs["SlotLayout"]["required"]
+
+
+def test_render_request_dimensions_are_bounded():
+    from pydantic import ValidationError
+
+    from argus_mint.templates import RenderRequest
+
+    base = {
+        "template_id": "t",
+        "template_version": 1,
+        "template_hash": "0x" + "00" * 32,
+        "model": "sdxl/base.safetensors",
+        "loras": (),
+        "sampling": None,
+        "width": 512,
+        "height": 512,
+        "prompt": "p",
+        "negative": "",
+        "variables": {},
+        "seed": 1,
+    }
+    assert RenderRequest.model_validate(base).width == 512
+    for field in ("width", "height"):
+        for bad in (0, -1, 8193):
+            with pytest.raises(ValidationError):
+                RenderRequest.model_validate({**base, field: bad})
+
+
+def test_post_recorded_at_requires_timezone():
+    from datetime import UTC, datetime
+
+    from pydantic import ValidationError
+
+    from argus_mint.cards import Post
+
+    now = datetime.now(UTC)
+    base = {"where": "bluesky", "at": now, "sha256": "0" * 64, "recorded_at": now, "by": "poster"}
+    assert Post.model_validate(base).recorded_at.tzinfo is not None
+    with pytest.raises(ValidationError):
+        Post.model_validate({**base, "recorded_at": now.replace(tzinfo=None)})
+
+
+def test_wire_schema_path_is_anchored_not_relative_to_cwd():
+    from argus_mint.cli import WIRE_SCHEMA_PATH
+
+    assert WIRE_SCHEMA_PATH.is_absolute()
+    assert WIRE_SCHEMA_PATH.is_file()
+
+
+def test_challenges_store_caps_open_challenges_per_draft():
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi import HTTPException
+
+    from argus_mint.server import _Challenges
+
+    store = _Challenges()
+    exp = datetime.now(UTC) + timedelta(minutes=10)
+    for i in range(64):
+        store.add(f"n-{i}", ("draft-1", "approve", "0" * 64, exp))
+    with pytest.raises(HTTPException) as exc:
+        store.add("n-overflow", ("draft-1", "approve", "0" * 64, exp))
+    assert exc.value.status_code == 429
+    # Another draft still gets a challenge
+    store.add("n-other", ("draft-2", "approve", "0" * 64, exp))
 
 
 def test_lora_choice_weight_matches_lora_ref_bounds():
