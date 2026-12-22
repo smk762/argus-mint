@@ -343,3 +343,28 @@ def test_record_guard_keeps_the_rest_of_a_yaml_file(project: Path) -> None:
     assert load_line(path).guard[0].field == "text"
     record_guard(path, [], validate=load_line)
     assert path.read_text().rstrip("\n") == before.rstrip("\n")
+
+
+@pytest.mark.parametrize("blank", ["   ", "\n\t"])
+def test_teaser_alt_text_rejects_whitespace_only(blank: str) -> None:
+    from pydantic import ValidationError
+
+    from argus_mint.cards import TeaserBackground, TeaserFile, TeaserRecord
+    from argus_mint.projects import TeaserLink
+
+    ref = {"id": "a", "version": 1}
+    with pytest.raises(ValidationError, match="blank"):
+        TeaserLink(line=ref, identity=ref, scene=ref, frame=ref, alt=blank)
+    tf = TeaserFile(id="a", version=1, hash="0x" + "11" * 32)
+    with pytest.raises(ValidationError, match="blank"):
+        TeaserRecord(
+            project=tf,
+            links=tf,
+            number="T1",
+            line=tf,
+            identity=tf,
+            scene=tf,
+            presence="viewpoint",
+            background=TeaserBackground(id="bg", sha256="22" * 32),
+            alt=blank,
+        )

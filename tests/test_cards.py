@@ -10,6 +10,7 @@ import pytest
 
 from argus_mint.cards import (
     AutoCheck,
+    DraftError,
     DraftNotFound,
     DraftStore,
     load_draft,
@@ -95,3 +96,14 @@ def test_an_auto_check_held_for_a_person_cant_say_it_passed():
     with pytest.raises(ValueError, match="names what was checked"):
         AutoCheck(**(base | {"checks": ()}), passed=True)
     assert not AutoCheck(**(base | {"checks": ()}), passed=False, held=("the word filter flagged: name",)).passed
+
+
+@pytest.mark.parametrize("raw", ["{truncated", "[]", '"str"'])
+def test_corrupt_publish_json_raises_draft_error(tmp_path, raw):
+    store = DraftStore(tmp_path)
+    draft_id = store.new_id()
+    d = store.path(draft_id)
+    d.mkdir()
+    (d / "publish.json").write_text(raw, encoding="utf-8")
+    with pytest.raises(DraftError, match="publish.json"):
+        store.published(draft_id)

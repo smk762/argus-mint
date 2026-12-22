@@ -337,3 +337,22 @@ def test_the_capture_reads_an_asset_under_a_directory_it_can_search_but_not_list
         assert capture_frame._read_checked(tmp_path / "home" / "frames" / "page.css") == b"x"
     finally:
         os.chmod(tmp_path / "home", 0o755)
+
+
+@pytest.mark.parametrize(("width", "height"), [(True, 100), (100, True), (False, 100), (100, False)])
+def test_load_spec_rejects_boolean_dimensions(tmp_path, width, height):
+    spec = tmp_path / "capture.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "html": "overlay.html",
+                "png": "overlay.png",
+                "yaml": "frame.yaml",
+                "width": width,
+                "height": height,
+                "frame": {"id": "f", "version": 1, "window": {"x": 0, "y": 0, "width": 10, "height": 10}},
+            }
+        )
+    )
+    with pytest.raises(capture_frame.CaptureError, match="positive integers"):
+        capture_frame.load_spec(spec)

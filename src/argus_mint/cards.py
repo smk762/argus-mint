@@ -301,6 +301,13 @@ class TeaserRecord(BaseModel):
     # The reviewed pose an embodied figure was painted in; None: no pose (left out of the document).
     pose: TeaserFile | None = Field(default=None, exclude_if=lambda v: v is None)
 
+    @field_validator("alt")
+    @classmethod
+    def _alt_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("alt text must not be blank")
+        return v
+
     @model_validator(mode="after")
     def _pose_needs_a_figure(self) -> TeaserRecord:
         if self.pose is not None and self.presence != "embodied":
@@ -583,7 +590,15 @@ class DraftStore:
 
     def published(self, draft_id: str) -> dict[str, Any] | None:
         f = self.path(draft_id) / PUBLISHED_FILE
-        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+        if not f.is_file():
+            return None
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise DraftError(f"{f}: {e}") from e
+        if not isinstance(data, dict):
+            raise DraftError(f"{f}: expected a JSON object")
+        return data
 
     def save_published(self, draft_id: str, result: dict[str, Any]) -> None:
         if not self.exists(draft_id):  # a publish record only ever belongs to a draft

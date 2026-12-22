@@ -750,6 +750,14 @@ def test_slot_texts_are_bounded():
             EditTextRequest.model_validate({"texts": texts, "message": "m", "signature": "s"})
 
 
+def test_corrupt_publish_json_returns_handled_error(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    (tmp_path / "drafts" / draft_id / "publish.json").write_text("{corrupt", encoding="utf-8")
+    r = c.get(f"/drafts/{draft_id}")
+    assert r.status_code == 500 and "publish.json" in r.json()["detail"]
+
+
 def test_wire_schema_texts_forbid_additional_properties():
     import json
     from pathlib import Path

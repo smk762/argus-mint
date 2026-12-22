@@ -504,18 +504,19 @@ def create_app(
     def detail(draft_id: str) -> DraftDetail:
         try:
             d, _art, _image = store.load(draft_id)
+            pub = store.published(draft_id)
+            posts = list(store.posts(draft_id))
         except DraftNotFound as e:
             raise HTTPException(404, str(e)) from e
         except DraftError as e:
             raise HTTPException(400 if "not a draft id" in str(e) else 500, str(e)) from e
-        pub = store.published(draft_id)
         return DraftDetail(
             id=draft_id,
-            status=status_of(draft_id, d),  # type: ignore[arg-type]
+            status="published" if pub else d.status,  # type: ignore[arg-type]
             awaiting=d.awaiting(),
             draft=d,
             published=PublishResult.model_validate(pub) if pub else None,
-            posts=list(store.posts(draft_id)),
+            posts=posts,
         )
 
     lib_cache: dict[str, Any] = {"mtime": None, "lib": None}
@@ -740,6 +741,8 @@ def create_app(
                 raise HTTPException(422, "a library entry brings its own variables; leave them out or match them")
             if body.model not in (None, entry.model):
                 raise HTTPException(422, f"library entry {entry.id} was rendered with {entry.model}")
+            if body.loras:
+                raise HTTPException(422, f"library entry {entry.id} is pre-rendered; leave loras empty")
         elif darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL); pick a library entry")
         if (body.asset is None) == (body.asset_id is None):
@@ -769,7 +772,7 @@ def create_app(
                 template=t, values=entry.variables if entry else body.variables,
                 seed=entry.seed if entry else body.seed, asset_id=aid, to=to, name=body.name,
                 renderer=None if entry else darkroom, image=entry_image, library=entry,
-                model=entry.model if entry else body.model, loras=tuple(body.loras), description=body.description,
+                model=entry.model if entry else body.model, loras=() if entry else tuple(body.loras), description=body.description,
                 external_url=body.external_url, consumer=cfg.consumer, frame=lf, bio=bt,
                 writer=writer if bt else None, guard=darkroom if bt else None, texts=body.texts, style=body.style,
             )  # fmt: skip

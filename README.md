@@ -245,14 +245,14 @@ make verifier-install
 node demo/base-sepolia/verify.mjs          # each record checks out; a changed one is rejected
 ```
 
-To check the card, read `tokenURI(1)` and `contentHashOf(1)` from the Card and fetch the metadata from IPFS. Then confirm `keccak256(canonical({image, provenance}))` equals the on-chain `contentHash`:
+To check the card, read `tokenURI(1)` and `contentHashOf(1)` from the Card and fetch the metadata from IPFS. `content_hash(doc)` projects the full metadata document to `{image, provenance}` and checks `keccak256(canonical({"image": doc["image"], "provenance": doc["provenance"]}))` against the on-chain `contentHash`:
 
 ```python
 from argus_mint import chain
 from argus_mint.metadata import content_hash
 card = chain.contract(chain.connect("base-sepolia"), "Card", "0xCAa3573b5550870A5e15C47c650b8700D70a8fA7")
 # doc = the JSON at card.functions.tokenURI(1).call()
-assert content_hash(doc) == bytes(card.functions.contentHashOf(1).call())
+assert content_hash(doc) == bytes(card.functions.contentHashOf(1).call())  # hashes only {image, provenance}
 ```
 
 ## Demo on Base mainnet (pre-review)
