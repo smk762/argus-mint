@@ -10,7 +10,7 @@ The request and response shapes are pinned in [schema/mint-wire.schema.json](htt
 |---|---|
 | anyone | reads, the frame layout and preview, owner challenges |
 | **moderator** | `Authorization: Bearer <ARGUS_MINT_MODERATOR_TOKEN>`. 403 if the server has no token set, 401 if it's wrong |
-| **poster** | `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (argus-herald's). Accepted by `POST /drafts/{id}/posted` only, where the moderator token works too; every other route refuses it (401). It must differ from the moderator token |
+| **poster** | `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (argus-herald's). Accepted by `GET /posts/ready` and `POST /drafts/{id}/posted`, where the moderator token works too; every other route refuses it (401). It must differ from the moderator token |
 | **owner** | a signed EIP-4361 challenge from the wallet the card is minted to (`message` + `signature` in the body). See [review.md](review.md) |
 
 Writes from a browser origin the server wasn't told about (`ARGUS_MINT_CORS_ORIGINS`) are refused, and with `ARGUS_MINT_READ_ONLY` every write is. Server-to-server calls send no `Origin` and are allowed.
@@ -73,7 +73,7 @@ See [catalogue.md](catalogue.md).
 
 ## Teaser projects
 
-See [projects.md](projects.md): `GET /projects`, `GET /projects/{id}`, `POST /projects/{id}/files/{kind}/{item}/{version}` (save a draft, teaser links included), and `POST /projects/{id}/files/{kind}/{item}/{version}/review`. Writes need the moderator token.
+See [projects.md](projects.md): `GET /projects`, `GET /projects/{id}`, `POST /projects/{id}/files/{kind}/{item}/{version}` (save a draft, teaser links included), and `POST /projects/{id}/files/{kind}/{item}/{version}/review`. Writes need the moderator token. `GET /projects/{id}` without that token leaves out drafts and consented-person provenance fields.
 
 Backgrounds and teaser drafts ([projects.md](projects.md#backgrounds)):
 
@@ -100,7 +100,7 @@ Posting ([projects.md](projects.md#posting)):
 
 | Endpoint | Auth | |
 |---|---|---|
-| `GET /posts/ready` | | `{items, total}`: approved teaser drafts, newest first; each `{id, project, title, number, status, current, created_at, approved_at, image_url, image_sha256, alt, quote, attribution, label, posted, posts}`. `?project=`, `?limit=`, `?offset=` |
+| `GET /posts/ready` | poster or moderator | `{items, total}`: approved teaser drafts, newest first; each `{id, project, title, number, status, current, created_at, approved_at, image_url, image_sha256, alt, quote, attribution, label, posted, posts}`. `?project=`, `?limit=`, `?offset=` |
 | `POST /drafts/{id}/posted` | poster or moderator | `{where, url, at, sha256}`: 201 `{id, image_sha256, posts}` (200 for a post already recorded). 409 when `sha256` isn't the draft's image, or the draft isn't an approved teaser |
 
 ## Library

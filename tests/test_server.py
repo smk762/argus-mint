@@ -111,7 +111,7 @@ def test_health_and_catalogue(setup):
     c = setup()
     h = c.get("/health").json()
     assert c.get("/templates").json()[0]["combinations"] == 8 and c.get("/templates").json()[0]["file"] == "t.yaml"
-    assert h["wire_version"] == "1.20" and h["chain_id"] == 84532 and h["card"] == CARD
+    assert h["wire_version"] == "1.21" and h["chain_id"] == 84532 and h["card"] == CARD
     assert all(
         v
         for k, v in h["capabilities"].items()
@@ -806,6 +806,39 @@ def test_create_draft_rejects_invalid_recipient_addresses(setup, owner):
         assert _create(c, owner, to=bad).status_code == 422
     assert _create(c, owner, to="0x" + owner.address[2:].upper()).status_code == 201
     assert _create(c, owner, to="0x" + owner.address[2:].lower()).status_code == 201
+    # The field type already requires 0x + 40 hex; the recipient check itself must refuse anything else.
+    from argus_mint.wire import _validate_recipient
+
+    for bad in ("0x" + "11" * 32, "11" * 20, " 0x" + "11" * 20, "0x" + "11_" + "11" * 19):
+        with pytest.raises(ValueError, match="40 hex digits"):
+            _validate_recipient(bad)
+
+
+def test_create_draft_rejects_a_malformed_asset_id(setup, owner):
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.wire import CreateDraft
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    asset_id = defs["CreateDraft"]["properties"]["asset_id"]
+    assert {"pattern": r"^0x[0-9a-fA-F]{64}$", "type": "string"} in asset_id["anyOf"]
+    c = setup()
+    for bad in ("not-hex", "0x1234", "11" * 32, "0x" + "gg" * 32):
+        assert _create(c, owner, asset=None, asset_id=bad).status_code == 422
+        with pytest.raises(ValidationError):
+            CreateDraft.model_validate(
+                {"template": {"id": "t", "version": 1}, "to": owner.address, "name": "n", "asset_id": bad}
+            )
+    good = "0x" + "11" * 32
+    assert (
+        CreateDraft.model_validate(
+            {"template": {"id": "t", "version": 1}, "to": owner.address, "name": "n", "asset_id": good}
+        ).asset_id
+        == good
+    )
 
 
 def test_art_source_requires_exactly_one_source():
@@ -863,9 +896,20 @@ def test_review_request_requires_owner_signature():
     ):
         with pytest.raises(ValidationError):
             ReviewRequest.model_validate(bad)
+    with pytest.raises(ValidationError):
+        ReviewRequest.model_validate({"role": "moderator", "approve": True})
     defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
     assert defs["ReviewRequest"]["if"]["properties"]["role"]["const"] == "owner"
     assert set(defs["ReviewRequest"]["then"]["required"]) == {"message", "signature"}
+    assert defs["ReviewRequest"]["else"]["required"] == ["by"]
+    assert defs["ReviewRequest"]["else"]["properties"]["by"]["minLength"] == 1
+    save = defs["SaveProjectFile"]["properties"]["doc"]
+    refused = {tuple(clause["required"]) for clause in save["not"]["anyOf"]}
+    assert refused == {("status",), ("approved_by",), ("approved_at",), ("guard",)}
+    from argus_mint.wire import SaveProjectFile
+
+    # The route still refuses these keys with its own 422; the schema now says so too.
+    assert SaveProjectFile.model_validate({"doc": {"title": "x"}}).doc["title"] == "x"
 
 
 def test_wire_schema_constrains_file_like_names():

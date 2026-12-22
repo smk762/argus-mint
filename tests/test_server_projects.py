@@ -74,7 +74,7 @@ def test_capability_and_listing(make):
     c, _, _ = make()
     assert c.get("/health").json()["capabilities"]["author_catalogue"] is True
     assert c.get("/projects").json() == {"projects": [{"id": PID, "title": "Lantern Coast", "status": "draft"}]}
-    detail = c.get(f"/projects/{PID}").json()
+    detail = c.get(f"/projects/{PID}", headers=AUTH).json()
     kinds = sorted((f["kind"], f["id"]) for f in detail["files"])
     assert ("identity", "keeper") in kinds and ("project", PID) in kinds
     assert ("teasers", PID) in kinds
@@ -85,7 +85,7 @@ def test_capability_and_listing(make):
 
 def test_example_project_trips_the_spoiler_rule_by_number_only(make):
     c, _, _ = make()
-    checks = c.get(f"/projects/{PID}").json()["checks"]
+    checks = c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]
     assert checks["spoiler_rules"] == [1]  # the lamp-room scene mentions the brass lens
     assert "brass" not in json.dumps(checks)
 
@@ -165,7 +165,7 @@ def test_singguard_refusal_holds_approval(make):
 
 def test_no_darkroom_means_no_approval(make):
     c, _, _ = make(guard=False)
-    assert c.get(f"/projects/{PID}").json()["checks"]["guard_ran"] is False
+    assert c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]["guard_ran"] is False
     r = _approve(c, "line", "every-boat", 1)
     assert r.status_code == 409 and "SingGuard" in r.json()["detail"]
 
@@ -244,9 +244,9 @@ def test_stored_verdicts_outlive_the_server_and_an_edit_drops_them(make):
     _save(c, "line", "tide", 1, LINE)
     assert guard.calls == [(LINE["text"], "default")]
     c2, guard2, _ = make()  # a restart: a new app, nothing in memory
-    assert {"field": "line tide v1: text", "passed": True, "detail": ""} in c2.get(f"/projects/{PID}").json()["checks"][
-        "guard"
-    ]
+    assert {"field": "line tide v1: text", "passed": True, "detail": ""} in c2.get(
+        f"/projects/{PID}", headers=AUTH
+    ).json()["checks"]["guard"]
     assert _approve(c2, "line", "tide", 1).status_code == 200
     assert guard2.calls == []  # the stored verdict stood: SingGuard wasn't asked again
     _save(c2, "line", "tide", 2, {**LINE, "text": "A changed line."})
@@ -317,3 +317,35 @@ def test_an_id_stays_stricter_than_cortexs_default_safe_name(value: str) -> None
     assert not is_id(value)
     assert not is_id("demo\n") and not is_id("") and is_id("demo-1")
     assert not is_safe_name("0123456789ABCDEF", _JOB_ID) and is_safe_name("0123456789abcdef", _JOB_ID)
+
+
+def test_a_public_project_read_hides_drafts_and_consented_person_fields(make, tmp_path):
+    from tests.test_references import CONSENTED, IMAGE, RELEASE, SUBJECT, _record
+
+    consent_dir = tmp_path / "consent"
+    consent_dir.mkdir()
+    c, _, _ = make(consent_dir=consent_dir)
+    public = c.get(f"/projects/{PID}").json()
+    assert public["files"] == []  # the example project's files are drafts
+    moderator = c.get(f"/projects/{PID}", headers=AUTH).json()
+    assert any(f["status"] == "draft" for f in moderator["files"])
+
+    doc = {
+        "voice": "keeper",
+        "presence": "embodied",
+        "prompt": "an old keeper in an oilskin coat",
+        "references": [{"file": "refs/jo.png", "sha256": IMAGE, "provenance": CONSENTED}],
+    }
+    assert _save(c, "identity", "jo", 1, doc).status_code == 200
+    hidden = c.get(f"/projects/{PID}").json()
+    assert not any(f["id"] == "jo" for f in hidden["files"])
+    assert SUBJECT not in json.dumps(hidden)
+
+    (consent_dir / f"{RELEASE}.json").write_text(json.dumps(_record()))
+    assert _approve(c, "identity", "jo", 1).status_code == 200
+    shown = next(f for f in c.get(f"/projects/{PID}").json()["files"] if f["id"] == "jo")
+    prov = shown["doc"]["references"][0]["provenance"]
+    assert "subject" not in prov and "release_sha256" not in prov
+    assert SUBJECT not in json.dumps(shown)
+    full = next(f for f in c.get(f"/projects/{PID}", headers=AUTH).json()["files"] if f["id"] == "jo")
+    assert full["doc"]["references"][0]["provenance"]["subject"] == SUBJECT

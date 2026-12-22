@@ -221,7 +221,7 @@ The client fails open: if the broker can't be reached (or has no lease routes ye
 
 ## 8. Posting through argus-herald (optional)
 
-argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` and reports each post back with `POST /drafts/{id}/posted` ([projects.md](projects.md#posting)). Give it its own token, not the moderator's:
+argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` and reports each post back with `POST /drafts/{id}/posted` ([projects.md](projects.md#posting)). Both routes need herald's poster token. Give it its own token, not the moderator's:
 
 | Variable | Value |
 |---|---|

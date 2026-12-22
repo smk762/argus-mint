@@ -259,11 +259,49 @@ def add_project_routes(
                 out.append(ProjectSummary(id=d.name, title=p.title, status=p.status))
         return ProjectList(projects=out)
 
+    def moderator_read(authorization: str | None) -> bool:
+        """True when the caller sent the moderator token. A missing header is a public read."""
+        if not authorization:
+            return False
+        require_token(authorization)
+        return True
+
+    def public_doc(doc: dict[str, Any]) -> dict[str, Any]:
+        """Drop person-identifying provenance fields from a public project file."""
+        refs = doc.get("references")
+        if not isinstance(refs, list):
+            return doc
+        out = dict(doc)
+        cleaned = []
+        for ref in refs:
+            if not isinstance(ref, dict):
+                cleaned.append(ref)
+                continue
+            item = dict(ref)
+            prov = item.get("provenance")
+            if isinstance(prov, dict) and ("subject" in prov or "release_sha256" in prov):
+                item["provenance"] = {k: v for k, v in prov.items() if k not in ("subject", "release_sha256")}
+            cleaned.append(item)
+        out["references"] = cleaned
+        return out
+
     @app.get("/projects/{pid}")
-    def get_project(pid: str) -> ProjectDetail:
+    def get_project(pid: str, authorization: Annotated[str | None, Header()] = None) -> ProjectDetail:
         b = bundle(pid)
-        files = [project_file(b, kind, obj, path) for kind in KINDS for obj, path in table(b, kind).values()]
-        return ProjectDetail(id=pid, files=files, checks=checks(b, all_files(b), with_frames=True))
+        moderator = moderator_read(authorization)
+        files = []
+        visible: list[tuple[str, Any]] = []
+        for kind in KINDS:
+            for obj, path in table(b, kind).values():
+                if not moderator and obj.status == "draft":
+                    continue
+                item = project_file(b, kind, obj, path)
+                if not moderator:
+                    item = item.model_copy(update={"doc": public_doc(item.doc)})
+                files.append(item)
+                visible.append((kind, obj))
+        shown = all_files(b) if moderator else visible
+        return ProjectDetail(id=pid, files=files, checks=checks(b, shown, with_frames=True))
 
     @app.post("/projects/{pid}/files/{kind}/{item_id}/{version}")
     def save_file(

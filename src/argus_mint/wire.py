@@ -92,7 +92,9 @@ __all__ = [
 # 1.19 teaser poses: project file kind "pose" (ProjectKind), TeaserLink.pose, RenderRequest.pose, TeaserRecord.pose
 # (each left out of the document when unset)
 # 1.20 URL fields carry an http(s) or ipfs scheme in the schema
-WIRE_VERSION = "1.20"
+# 1.21 CreateDraft.asset_id is 0x + 64 hex; ReviewRequest requires moderator ``by``;
+# SaveProjectFile.doc refuses server-owned review keys
+WIRE_VERSION = "1.21"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
 # Display text by frame slot: slot names as frames name them, each text as long as a bio may be.
@@ -104,9 +106,13 @@ SlotTexts = Annotated[
     Field(max_length=MAX_SLOTS, json_schema_extra={"additionalProperties": False}),
 ]
 EvmAddress = Annotated[str, StringConstraints(pattern=r"^0x[0-9a-fA-F]{40}$")]
+AssetId = Annotated[str, StringConstraints(pattern=r"^0x[0-9a-fA-F]{64}$")]
+_HEX = frozenset("0123456789abcdefABCDEF")
 
 
 def _validate_recipient(v: str) -> str:
+    if len(v) != 42 or not v.startswith("0x") or any(c not in _HEX for c in v[2:]):
+        raise ValueError("recipient address must be 0x followed by 40 hex digits")
     if int(v, 16) == 0:
         raise ValueError("recipient address cannot be the zero address")
     body = v[2:]
@@ -215,7 +221,7 @@ class CreateDraft(_Wire):
     loras: list[LoraChoice] = Field(default_factory=list)  # from the template's lora_options
     library: str | None = None  # a library entry id instead of rendering
     asset: str | None = Field(default=None, min_length=1, max_length=256)  # asset id = keccak256(utf8)
-    asset_id: str | None = None  # 0x + 64 hex
+    asset_id: AssetId | None = None  # 0x + 64 hex
     to: EvmAddress
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
@@ -342,6 +348,10 @@ class ReviewRequest(_Wire):
                     "signature": {"type": "string", "minLength": 1},
                 },
             },
+            "else": {
+                "required": ["by"],
+                "properties": {"by": {"type": "string", "minLength": 1, "maxLength": 128}},
+            },
         },
     )
 
@@ -356,6 +366,8 @@ class ReviewRequest(_Wire):
     def _owner_signed(self) -> ReviewRequest:
         if self.role == "owner" and (not self.message or not self.signature):
             raise ValueError("owner review requires message and signature")
+        if self.role == "moderator" and not self.by:
+            raise ValueError("the moderator's review needs `by` (their name or id)")
         return self
 
 
@@ -598,6 +610,9 @@ class ProjectDetail(_Wire):
     checks: ProjectChecks
 
 
+_SAVE_SERVER_KEYS = ("status", "approved_by", "approved_at", "guard")
+
+
 class SaveProjectFile(_Wire):
     """POST /projects/{id}/files/{kind}/{item}/{version}: write a draft file.
 
@@ -605,6 +620,15 @@ class SaveProjectFile(_Wire):
     file is always a draft, and ``guard`` is written by the server alone. An approved or
     retired file never changes; save a new version.
     """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "properties": {
+                "doc": {"not": {"anyOf": [{"required": [key]} for key in _SAVE_SERVER_KEYS]}},
+            }
+        },
+    )
 
     doc: dict[str, Any]
 
