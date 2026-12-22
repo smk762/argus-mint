@@ -1212,9 +1212,11 @@ def test_references_are_checked_again_whenever_training_uses_them(tmp_path):
 def test_forged_file_rejects_traversal_and_nul(tmp_path, bad_name):
     export = tmp_path / "export"
     (export / "forge" / "kohya").mkdir(parents=True)
-    (export / "secret.toml").write_text("x = 1\n", encoding="utf-8")
+    secret = tmp_path / "secret.toml"
+    secret.write_text("x = 1\n", encoding="utf-8")
     with pytest.raises(TrainingError, match="leads outside the export"):
         training._forged_file(export, bad_name, "r1")
+    assert secret.read_text(encoding="utf-8") == "x = 1\n"
 
 
 @pytest.mark.parametrize("pending_status", ["queued", "pending"])

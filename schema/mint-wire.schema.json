@@ -1355,6 +1355,7 @@
         "asset_id": {
           "anyOf": [
             {
+              "pattern": "^0x[0-9a-fA-F]{64}$",
               "type": "string"
             },
             {
@@ -2449,7 +2450,7 @@
           "type": "object"
         },
         "wire_version": {
-          "default": "1.20",
+          "default": "1.21",
           "title": "Wire Version",
           "type": "string"
         }
@@ -3890,6 +3891,18 @@
     "ReviewRequest": {
       "additionalProperties": false,
       "description": "POST /drafts/{id}/review.\n\nThe moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the\nsigned challenge (``message`` + ``signature``) \u2014 their address is recovered from the\nsigned message.",
+      "else": {
+        "properties": {
+          "by": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "by"
+        ]
+      },
       "if": {
         "properties": {
           "role": {
@@ -4345,9 +4358,30 @@
       "description": "POST /projects/{id}/files/{kind}/{item}/{version}: write a draft file.\n\n``doc`` is the file's content without ``status``, ``approved_by`` or ``approved_at``: a saved\nfile is always a draft, and ``guard`` is written by the server alone. An approved or\nretired file never changes; save a new version.",
       "properties": {
         "doc": {
-          "additionalProperties": true,
-          "title": "Doc",
-          "type": "object"
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "status"
+                ]
+              },
+              {
+                "required": [
+                  "approved_by"
+                ]
+              },
+              {
+                "required": [
+                  "approved_at"
+                ]
+              },
+              {
+                "required": [
+                  "guard"
+                ]
+              }
+            ]
+          }
         }
       },
       "required": [
@@ -5662,5 +5696,5 @@
       "type": "object"
     }
   },
-  "title": "argus-mint wire 1.20"
+  "title": "argus-mint wire 1.21"
 }

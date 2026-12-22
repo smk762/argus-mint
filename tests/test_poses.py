@@ -33,7 +33,7 @@ from argus_mint.render import InitImage, RenderFailed
 from argus_mint.spoilers import parse
 from argus_mint.teasers import INPAINT_DENOISE, TeaserError, inpaint_request, mask_png, pose_use
 from argus_mint.templates import RenderRequest
-from tests.test_server_projects import _approve, _save
+from tests.test_server_projects import AUTH, _approve, _save
 from tests.test_server_projects import make as make  # noqa: PLC0414 - the fixture
 from tests.test_teasers import (
     LINKS,
@@ -478,7 +478,7 @@ def test_a_pose_is_saved_as_a_draft_judged_and_approved(make) -> None:
     assert r.json()["file"]["kind"] == "pose" and r.json()["file"]["status"] == "draft"
     assert (root / "poses" / "arm-raised-v1.json").is_file()
     assert ("standing, one arm raised", "default") in guard.calls  # SingGuard read the description
-    listed = c.get(f"/projects/{PID}").json()["files"]
+    listed = c.get(f"/projects/{PID}", headers=AUTH).json()["files"]
     assert sorted(f["id"] for f in listed if f["kind"] == "pose") == ["arm-raised", "hand-raised"]
     r = _approve(c, "pose", "arm-raised", 1)
     assert r.status_code == 200 and r.json()["status"] == "approved"

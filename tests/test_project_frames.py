@@ -391,7 +391,7 @@ def test_a_projects_frame_is_held_by_a_spoiler_in_any_string_or_comment(app, tmp
     frame = root / "frames" / "harbour-feed-v1.yaml"
     frame.write_text(EXAMPLE.read_text() + "# the Drowned  Bell rings at T3\n")  # a draft, a hit in a comment only
     c = build(spoilers=spoilers)
-    r = c.get(f"/projects/{PID}")
+    r = c.get(f"/projects/{PID}", headers=AUTH)
     assert r.status_code == 200 and r.json()["checks"]["spoiler_rules"] == [1, 2]  # comment, and the overlay string
     assert "drowned" not in r.text.lower()  # by rule number only
     r = c.post(f"/frames/{FRAME_ID}/1/review", json={"decision": "approve", "by": "m"}, headers=AUTH)
@@ -400,6 +400,6 @@ def test_a_projects_frame_is_held_by_a_spoiler_in_any_string_or_comment(app, tmp
     spoilers.write_text("the drowned bell\n")
     frame.write_text(EXAMPLE.read_text())  # the comment gone: nothing matches
     c = build(spoilers=spoilers)
-    assert c.get(f"/projects/{PID}").json()["checks"]["spoiler_rules"] == []
+    assert c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]["spoiler_rules"] == []
     r = c.post(f"/frames/{FRAME_ID}/1/review", json={"decision": "approve", "by": "m"}, headers=AUTH)
     assert r.status_code == 200 and r.json()["status"] == "approved"

@@ -204,12 +204,13 @@ def test_the_poster_token_must_differ_and_alone_makes_post_capable(mint, tmp_pat
 def test_ready_lists_approved_teasers_newest_first_and_marks_the_posted_ones(mint):
     build, root, store, _ = mint
     c = build()
-    assert c.get("/posts/ready").json() == {"items": [], "total": 0}
+    assert c.get("/posts/ready").status_code == 401
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
     first = teaser(c, root, store, "T1")
     teaser(c, root, store, "T2", approve=False, scene="shoreline")  # pending: not listed
     second = teaser(c, root, store, "T2", scene="shoreline", n=2)
 
-    ready = c.get("/posts/ready").json()
+    ready = c.get("/posts/ready", headers=POSTER_AUTH).json()
     assert ready["total"] == 2 and [x["id"] for x in ready["items"]] == [second["id"], first["id"]]
     item = ready["items"][1]
     t1 = first["draft"]
@@ -225,20 +226,23 @@ def test_ready_lists_approved_teasers_newest_first_and_marks_the_posted_ones(min
     assert hashlib.sha256(image).hexdigest() == item["image_sha256"]
 
     c.post(f"/drafts/{first['id']}/posted", json=post_body(t1["image_sha256"]), headers=POSTER_AUTH)
-    ready = c.get("/posts/ready").json()["items"]
+    ready = c.get("/posts/ready", headers=POSTER_AUTH).json()["items"]
     assert [(x["id"], x["posted"], len(x["posts"])) for x in ready] == [
         (second["id"], False, 0),
         (first["id"], True, 1),
     ]
-    assert c.get("/posts/ready", params={"limit": 1, "offset": 1}).json()["items"][0]["id"] == first["id"]
-    assert c.get("/posts/ready", params={"project": "nope"}).json()["total"] == 0
-    assert c.get("/posts/ready", params={"project": "../x"}).status_code == 422
+    assert (
+        c.get("/posts/ready", headers=POSTER_AUTH, params={"limit": 1, "offset": 1}).json()["items"][0]["id"]
+        == first["id"]
+    )
+    assert c.get("/posts/ready", headers=AUTH, params={"project": "nope"}).json()["total"] == 0
+    assert c.get("/posts/ready", headers=POSTER_AUTH, params={"project": "../x"}).status_code == 422
 
     links = root / "teasers" / f"{PID}-v1.json"  # T1 now names another line: the old draft isn't current
     doc = json.loads(links.read_text())
     doc["teasers"]["T1"]["line"] = {"id": "nope", "version": 1}
     links.write_text(json.dumps(doc))
-    assert [x["current"] for x in c.get("/posts/ready").json()["items"]] == [True, False]
+    assert [x["current"] for x in c.get("/posts/ready", headers=POSTER_AUTH).json()["items"]] == [True, False]
 
 
 def test_the_tracker_fills_posted_and_minted_from_the_record(mint):
@@ -255,7 +259,7 @@ def test_the_tracker_fills_posted_and_minted_from_the_record(mint):
     r = c.post(f"/drafts/{d['id']}/publish", json={}, headers=AUTH)
     assert r.status_code == 200, r.text
     assert stages()["minted"] is True
-    assert c.get("/posts/ready").json()["items"][0]["status"] == "published"
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json()["items"][0]["status"] == "published"
 
 
 # -- publishing (optional, for either kind) ---------------------------------------------------------

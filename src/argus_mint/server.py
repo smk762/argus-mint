@@ -27,7 +27,7 @@ Who may do what: the moderator token (``ARGUS_MINT_MODERATOR_TOKEN``) creates dr
 as the moderator and publishes. The owner reviews by signing an EIP-4361 message with the
 wallet the card is minted to; the message names the draft, the decision and the image's
 sha256, and its nonce works once. Neither role can act as the other. The poster token
-(``ARGUS_MINT_POSTER_TOKEN``, argus-herald's) records posts and does nothing else.
+(``ARGUS_MINT_POSTER_TOKEN``, argus-herald's) lists teasers to post and records posts, and does nothing else.
 
 Reads are open to the configured CORS origins, each named (``*`` is refused at startup).
 Writes from any other browser origin are refused (cortex's ``WriteGuard``: CORS alone is not

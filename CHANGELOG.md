@@ -4,6 +4,16 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+### Changed
+
+- Wire 1.21: `CreateDraft.asset_id` is `0x` plus 64 hex digits; a moderator `ReviewRequest` requires a non-empty `by`; `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard`.
+- `GET /projects/{id}` without the moderator token leaves out draft files and omits a consented reference's `subject` and `release_sha256`. The moderator token still returns every file as stored.
+- `GET /posts/ready` needs the poster or moderator token. Approved but unposted teasers are no longer listed to anyone who can reach the server.
+
+### Fixed
+
+- `_validate_recipient` refuses a value that is not `0x` followed by 40 hex digits, including a 32-byte hash and an unprefixed address.
+
 ## [0.5.0] - 2026-12-22
 
 **Before upgrading:**

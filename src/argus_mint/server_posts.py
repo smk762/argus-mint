@@ -1,7 +1,7 @@
 """HTTP routes for posting approved teasers (argus-herald is the poster).
 
 =================================  ===============================================================
-``GET  /posts/ready``              approved teaser drafts a poster may post, newest first (open)
+``GET  /posts/ready``              approved teaser drafts a poster may post, newest first (poster or moderator)
 ``POST /drafts/{id}/posted``       record a post of a teaser's image (poster or moderator token)
 =================================  ===============================================================
 
@@ -44,8 +44,10 @@ def add_post_routes(
         project: Annotated[str | None, Query(pattern=_PROJECT)] = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
+        authorization: Annotated[str | None, Header()] = None,
     ) -> ReadyTeasers:
         """Approved teaser drafts, newest first (by ``created_at``). Posted ones stay listed, marked ``posted``."""
+        require_poster(authorization)
         links: dict[str, Any] = {}
 
         def current_links(pid: str) -> Any:
