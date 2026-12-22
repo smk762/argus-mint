@@ -134,10 +134,11 @@ class SiweMessage(BaseModel):
         origin = f"{self.scheme}://{self.domain}" if self.scheme else self.domain
         lines = [origin + _PREAMBLE, self.address, ""]
         if self.statement is not None:
-            # EIP-4361: ``[ statement LF ]`` then the blank line before URI. No statement means
-            # a single blank line between the address and URI.
-            lines += [self.statement, ""]
+            lines.append(self.statement)
+        # EIP-4361 ABNF: ``address LF LF [ statement LF ] LF "URI: "`` — so no statement
+        # produces two blank lines between address and URI, and an empty statement produces three.
         lines += [
+            "",
             f"URI: {self.uri}",
             f"Version: {self.version}",
             f"Chain ID: {self.chain_id}",
@@ -216,15 +217,15 @@ def parse(text: str) -> SiweMessage:
         if lines[2] != "":
             raise SiweError("expected a blank line after the address")
         i = 3
-        # ``[ statement LF ]``: the statement is optional. Detect it by the URI field, not by
-        # whether line 3 is non-empty: a statement-less message has ``URI:`` on line 3.
-        # An empty statement is still a line (three blank lines in a row).
-        if not lines[i].startswith("URI: "):
+        # EIP-4361 ``[ statement LF ] LF "URI: "``: no statement leaves two blank lines
+        # (lines[2] == "" and lines[3] == "", URI at line 4); an empty statement leaves three
+        # (lines[2:5] == ["", "", ""], URI at line 5).
+        if lines[i] != "" or (i + 1 < len(lines) and lines[i + 1] == ""):
             fields["statement"] = lines[i]
             i += 1
-            if lines[i] != "":
-                raise SiweError("expected a blank line before URI")
-            i += 1
+        if lines[i] != "":
+            raise SiweError("expected a blank line before URI")
+        i += 1
         while i < len(lines) and lines[i] != "Resources:":
             key, sep, value = lines[i].partition(": ")
             if not sep or key not in _FIELDS or _FIELDS[key] in fields:

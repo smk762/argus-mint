@@ -21,8 +21,8 @@ services:
     ports:
       - "127.0.0.1:${IPFS_API_PORT:-5001}:5001"
       - "${IPFS_GATEWAY_PUBLISH:-127.0.0.1:8080}:8080"
-      - "${IPFS_SWARM_PORT:-4001}:4001/tcp"
-      - "${IPFS_SWARM_PORT:-4001}:4001/udp"
+      - "${IPFS_SWARM_PORT:-4001}:4001/tcp"  # nosemgrep: compose-loopback  public IPFS swarm port so peers can fetch pinned content (RPC 5001 stays on 127.0.0.1)
+      - "${IPFS_SWARM_PORT:-4001}:4001/udp"  # nosemgrep: compose-loopback  public IPFS swarm port so peers can fetch pinned content (RPC 5001 stays on 127.0.0.1)
     volumes:
       - ipfs-data:/data/ipfs
 

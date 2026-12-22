@@ -756,3 +756,151 @@ def test_corrupt_publish_json_returns_handled_error(setup, owner, tmp_path):
     (tmp_path / "drafts" / draft_id / "publish.json").write_text("{corrupt", encoding="utf-8")
     r = c.get(f"/drafts/{draft_id}")
     assert r.status_code == 500 and "publish.json" in r.json()["detail"]
+
+
+def test_wire_schema_texts_forbid_additional_properties():
+    import json
+    from pathlib import Path
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    found = []
+
+    def walk(obj, path=""):
+        if isinstance(obj, dict):
+            if "patternProperties" in obj:
+                found.append((path, obj.get("additionalProperties")))
+            for k, v in obj.items():
+                walk(v, f"{path}.{k}")
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj):
+                walk(v, f"{path}[{i}]")
+
+    walk(defs)
+    assert len(found) == 6
+    assert all(ap is False for _, ap in found), found
+
+
+def test_create_draft_rejects_invalid_recipient_addresses(setup, owner):
+    import json
+    from pathlib import Path
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    assert defs["CreateDraft"]["properties"]["to"]["pattern"] == r"^0x[0-9a-fA-F]{40}$"
+    assert defs["CreateTeaserDraft"]["properties"]["to"]["pattern"] == r"^0x[0-9a-fA-F]{40}$"
+
+    c = setup()
+    # Flip case of an alphabetic hex char to break the EIP-55 checksum.
+    bad_checksum = owner.address[:2] + "".join(
+        ch.lower() if ch.isupper() else ch.upper() if ch.islower() else ch for ch in owner.address[2:]
+    )
+    for bad in ("not-an-address", "0x" + "00" * 20, bad_checksum):
+        assert _create(c, owner, to=bad).status_code == 422
+    assert _create(c, owner, to="0x" + owner.address[2:].upper()).status_code == 201
+    assert _create(c, owner, to="0x" + owner.address[2:].lower()).status_code == 201
+
+
+def test_art_source_requires_exactly_one_source():
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.wire import ArtSource
+
+    assert ArtSource.model_validate({"draft": "d1"}).draft == "d1"
+    assert ArtSource.model_validate({"sample": "s1", "n": 0}).n == 0
+    for bad in ({}, {"draft": "d1", "sample": "s1", "n": 0}, {"sample": "s1"}, {"draft": "d1", "n": 0}):
+        with pytest.raises(ValidationError):
+            ArtSource.model_validate(bad)
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    assert len(defs["ArtSource"]["oneOf"]) == 2
+
+
+def test_challenge_request_requires_edit_for_edit_action():
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.wire import ChallengeRequest
+
+    assert ChallengeRequest.model_validate({"action": "review"}).action == "review"
+    assert ChallengeRequest.model_validate({"action": "edit", "edit": {"name": "A"}}).edit is not None
+    for bad in ({"action": "edit"}, {"action": "edit", "edit": None}):
+        with pytest.raises(ValidationError):
+            ChallengeRequest.model_validate(bad)
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    assert defs["ChallengeRequest"]["if"]["properties"]["action"]["const"] == "edit"
+    assert "edit" in defs["ChallengeRequest"]["then"]["required"]
+
+
+def test_review_request_requires_owner_signature():
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.wire import ReviewRequest
+
+    assert ReviewRequest.model_validate({"role": "moderator", "approve": True, "by": "m"}).role == "moderator"
+    assert (
+        ReviewRequest.model_validate({"role": "owner", "approve": True, "message": "m", "signature": "0x1"}).role
+        == "owner"
+    )
+    for bad in (
+        {"role": "owner", "approve": True},
+        {"role": "owner", "approve": True, "message": "m"},
+        {"role": "owner", "approve": True, "signature": "0x1"},
+    ):
+        with pytest.raises(ValidationError):
+            ReviewRequest.model_validate(bad)
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    assert defs["ReviewRequest"]["if"]["properties"]["role"]["const"] == "owner"
+    assert set(defs["ReviewRequest"]["then"]["required"]) == {"message", "signature"}
+
+
+def test_wire_schema_constrains_file_like_names():
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.frames import Frame, Rect, TextSlot
+    from argus_mint.templates import LoraChoice, LoraOption, LoraRef
+    from argus_mint.training import Pinned
+    from argus_mint.wire import SlotLayout
+
+    win = Rect(x=0, y=0, width=10, height=10)
+    assert LoraRef.model_validate({"name": "mint/foo.safetensors"}).name == "mint/foo.safetensors"
+    assert TextSlot.model_validate({"x": 0, "y": 0, "width": 10, "height": 10, "font": "fonts/Cinzel.ttf"}).font
+
+    for bad in ("../etc/passwd", "/abs/path.ttf", "a\\b.png", "sub/../x.png"):
+        with pytest.raises(ValidationError):
+            LoraRef.model_validate({"name": bad})
+        with pytest.raises(ValidationError):
+            LoraOption.model_validate({"name": bad})
+        with pytest.raises(ValidationError):
+            LoraChoice.model_validate({"name": bad})
+        with pytest.raises(ValidationError):
+            Pinned.model_validate(
+                {"identity_version": 1, "lora": bad, "sha256": "0" * 64, "proof_run": "r", "proof_export": "e"}
+            )
+        with pytest.raises(ValidationError):
+            TextSlot.model_validate({"x": 0, "y": 0, "width": 10, "height": 10, "font": bad})
+        with pytest.raises(ValidationError):
+            SlotLayout.model_validate({"font": bad, "size": 12, "ascent": 10, "descent": 2, "effects": {}, "lines": []})
+        with pytest.raises(ValidationError):
+            Frame.model_validate({"id": "f", "version": 1, "status": "draft", "overlay": bad, "window": win})
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    for model, field in (
+        ("LoraRef", "name"),
+        ("LoraOption", "name"),
+        ("LoraChoice", "name"),
+        ("Pinned", "lora"),
+        ("Frame", "overlay"),
+    ):
+        assert "pattern" in defs[model]["properties"][field], (model, field)
+    for model, field in (("TextSlot", "font"), ("SlotLayout", "font")):
+        assert "pattern" in defs[model]["properties"][field]["anyOf"][0], (model, field)
+    assert "font" in defs["SlotLayout"]["required"]

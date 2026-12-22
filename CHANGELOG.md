@@ -6,7 +6,8 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Changed
 
-- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`) and Python 3.12 or later (was 3.11, which cortex 0.23 no longer supports); CI uses argus-ci v1.4.0.
+- Requires argus-cortex 0.23 (`>=0.23.0,<0.24`; was `>=0.20.0,<0.21`) and Python 3.12 or later (was 3.11, which cortex 0.23 no longer supports); CI uses argus-ci v1.4.0. The Docker image runs Python 3.13 (was 3.12, #130).
+- **argus-proof is sent its service token** (#132, proof ADR 0019). `ProofClient` sends `ARGUS_MINT_PROOF_API_TOKEN`, else the suite-wide `ARGUS_PROOF_API_TOKEN`, each from the environment and then the suite file, on the identity check (`POST /score`) and training's proof run (`POST /run/stream`). Set it before upgrading to a proof that requires it. As for every sibling, it is not sent over plain `http://` to a host that is neither loopback nor in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. A 401 from proof is an `error` whose reason names the variables and says whether the token was unset, withheld or refused; a 503 is still `unavailable`. Lens's 401 message names its variables in every case too.
 - Wire 1.20: `CreateDraft.external_url`, `CardDraft.external_url`, `Post.url` and `PostRequest.url` name their allowed schemes in the schema.
 
 ### Added
@@ -15,7 +16,7 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
-- `siwe.parse` reads a standard EIP-4361 message with no statement (one blank line between the address and `URI:`). `SiweMessage.text()` now writes that form; a message with a statement, including an empty one, is unchanged.
+- `siwe.parse` and `SiweMessage.text()` follow EIP-4361's ABNF for statement-less messages (`address LF LF [ statement LF ] LF "URI: "`: two blank lines between the address and `URI:` when omitted, three when `statement=""`).
 - An owner challenge is refused after its stored ten-minute lifetime, even when the signed message omits `Expiration Time`.
 - Draft art and card images are written by rename, so a failed save leaves the previous image and its `image_sha256` in place.
 - `schema/mint-wire.schema.json` constrains `external_url` and post `url` to http(s) (and ipfs for `external_url`). Wire 1.20.

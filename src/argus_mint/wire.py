@@ -12,12 +12,13 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from argus_cortex.service import DependencyCheck
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from eth_utils import is_checksum_address
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from argus_mint.backgrounds import Background, BackgroundSet
 from argus_mint.bios import BioTemplate
 from argus_mint.cards import CardDraft, Post
-from argus_mint.frames import Frame
+from argus_mint.frames import SAFE_REL_PATH_PATTERN, Frame
 from argus_mint.metadata import CardStyle
 from argus_mint.templates import LoraChoice, Template
 from argus_mint.training import TrainingRecord
@@ -100,8 +101,20 @@ SlotTexts = Annotated[
         Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")],
         Annotated[str, StringConstraints(max_length=2000)],
     ],
-    Field(max_length=MAX_SLOTS),
+    Field(max_length=MAX_SLOTS, json_schema_extra={"additionalProperties": False}),
 ]
+EvmAddress = Annotated[str, StringConstraints(pattern=r"^0x[0-9a-fA-F]{40}$")]
+
+
+def _validate_recipient(v: str) -> str:
+    if int(v, 16) == 0:
+        raise ValueError("recipient address cannot be the zero address")
+    body = v[2:]
+    if body != body.lower() and body != body.upper() and not is_checksum_address(v):
+        raise ValueError("recipient address has an invalid EIP-55 checksum")
+    return v
+
+
 DraftStatus = Literal["pending", "approved", "rejected", "published"]
 
 
@@ -203,7 +216,7 @@ class CreateDraft(_Wire):
     library: str | None = None  # a library entry id instead of rendering
     asset: str | None = Field(default=None, min_length=1, max_length=256)  # asset id = keccak256(utf8)
     asset_id: str | None = None  # 0x + 64 hex
-    to: str
+    to: EvmAddress
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
     external_url: str | None = Field(default=None, max_length=2048, pattern=r"^(https?://|ipfs://)")
@@ -211,6 +224,8 @@ class CreateDraft(_Wire):
     bio: Ref | None = None
     texts: SlotTexts = Field(default_factory=dict)  # consumer display text by frame slot
     style: CardStyle | None = None  # the owner's choices, if the consumer collected them up front
+
+    _check_to = field_validator("to")(_validate_recipient)
 
 
 class TeaserOf(_Wire):
@@ -273,9 +288,23 @@ class ChallengeRequest(_Wire):
     ``action: review`` with ``approve``; ``action: edit`` with the exact ``edit`` it will authorise.
     """
 
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "if": {"properties": {"action": {"const": "edit"}}, "required": ["action"]},
+            "then": {"required": ["edit"], "properties": {"edit": {"not": {"type": "null"}}}},
+        },
+    )
+
     action: Literal["review", "edit"] = "review"
     approve: bool = True
     edit: TextEdit | None = None
+
+    @model_validator(mode="after")
+    def _edit_required(self) -> ChallengeRequest:
+        if self.action == "edit" and self.edit is None:
+            raise ValueError("action 'edit' requires 'edit'")
+        return self
 
 
 class EditTextRequest(TextEdit):
@@ -298,8 +327,23 @@ class ReviewRequest(_Wire):
     """POST /drafts/{id}/review.
 
     The moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the
-    signed challenge (``message`` + ``signature``), and ``by`` is their address.
+    signed challenge (``message`` + ``signature``) — their address is recovered from the
+    signed message.
     """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "if": {"properties": {"role": {"const": "owner"}}, "required": ["role"]},
+            "then": {
+                "required": ["message", "signature"],
+                "properties": {
+                    "message": {"type": "string", "minLength": 1},
+                    "signature": {"type": "string", "minLength": 1},
+                },
+            },
+        },
+    )
 
     role: Literal["moderator", "owner"]
     approve: bool
@@ -307,6 +351,12 @@ class ReviewRequest(_Wire):
     by: str | None = Field(default=None, max_length=128)
     message: str | None = None
     signature: str | None = None
+
+    @model_validator(mode="after")
+    def _owner_signed(self) -> ReviewRequest:
+        if self.role == "owner" and (not self.message or not self.signature):
+            raise ValueError("owner review requires message and signature")
+        return self
 
 
 class PublishRequest(_Wire):
@@ -362,9 +412,43 @@ class SampleJobList(_Wire):
 class ArtSource(_Wire):
     """Existing art to preview a frame on: a draft's render, or a sample's."""
 
-    draft: str | None = None
-    sample: str | None = None
-    n: int | None = None
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "required": ["draft"],
+                    "properties": {
+                        "draft": {"type": "string", "minLength": 1},
+                        "sample": {"type": "null"},
+                        "n": {"type": "null"},
+                    },
+                },
+                {
+                    "required": ["sample", "n"],
+                    "properties": {
+                        "sample": {"type": "string", "minLength": 1},
+                        "n": {"type": "integer", "minimum": 0},
+                        "draft": {"type": "null"},
+                    },
+                },
+            ]
+        },
+    )
+
+    draft: str | None = Field(default=None, min_length=1)
+    sample: str | None = Field(default=None, min_length=1)
+    n: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _one_source(self) -> ArtSource:
+        if (self.draft is not None) == (self.sample is not None):
+            raise ValueError("give exactly one of draft or sample")
+        if self.sample is not None and self.n is None:
+            raise ValueError("sample requires n")
+        if self.draft is not None and self.n is not None:
+            raise ValueError("draft does not take n")
+        return self
 
 
 class FramePreviewRequest(_Wire):
@@ -419,7 +503,9 @@ class LineLayout(_Wire):
 
 
 class SlotLayout(_Wire):
-    font: str | None  # GET /frames/{id}/{version}/fonts/{font}; None: Pillow's built-in font
+    font: str | None = Field(
+        min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN
+    )  # GET /frames/{id}/{version}/fonts/{font}; None: Pillow's built-in font
     size: int
     ascent: int
     descent: int
@@ -583,7 +669,9 @@ class ProjectTracker(_Wire):
 class CreateTeaserDraft(_Wire):
     """POST /projects/{id}/teasers/{n}/draft. Everything else comes from the project's reviewed files."""
 
-    to: str  # the owner, who signs the review
+    to: EvmAddress  # the owner, who signs the review
+
+    _check_to = field_validator("to")(_validate_recipient)
 
 
 class PostRequest(_Wire):
