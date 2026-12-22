@@ -356,3 +356,31 @@ def test_load_spec_rejects_boolean_dimensions(tmp_path, width, height):
     )
     with pytest.raises(capture_frame.CaptureError, match="positive integers"):
         capture_frame.load_spec(spec)
+
+
+def test_load_spec_catches_deeply_nested_json(tmp_path):
+    spec = tmp_path / "deep.json"
+    spec.write_text("[" * 12000 + "]" * 12000, encoding="utf-8")
+    with pytest.raises(capture_frame.CaptureError, match="recursion"):
+        capture_frame.load_spec(spec)
+
+
+@pytest.mark.parametrize("raw", [b":\n  - [unclosed", b"\xff\xfe"])
+def test_capture_refuses_corrupt_or_undecodable_existing_yaml(tmp_path, raw):
+    (tmp_path / "overlay.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_path / "frame.yaml").write_bytes(raw)
+    spec = tmp_path / "capture.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "html": "overlay.html",
+                "png": "overlay.png",
+                "yaml": "frame.yaml",
+                "width": 10,
+                "height": 10,
+                "frame": {"id": "f", "version": 1, "window": {"x": 0, "y": 0, "width": 10, "height": 10}},
+            }
+        )
+    )
+    with pytest.raises(capture_frame.CaptureError, match="can't be read or parsed"):
+        capture_frame.capture(spec)

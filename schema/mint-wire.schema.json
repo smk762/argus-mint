@@ -836,6 +836,88 @@
     },
     "CardDraft": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "teaser"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "asset_id": {
+                "type": "null"
+              },
+              "bio": {
+                "type": "null"
+              },
+              "consumer": {
+                "type": "null"
+              },
+              "frame": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "library": {
+                "type": "null"
+              },
+              "style": {
+                "type": "null"
+              },
+              "teaser": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
+            "required": [
+              "teaser",
+              "frame"
+            ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "kind": {
+                  "const": "teaser"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "asset_id": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "consumer": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "teaser": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "asset_id",
+              "consumer"
+            ]
+          }
+        }
+      ],
       "description": "Everything needed to publish a card, except the pins and the signature.\n\n``kind`` is ``card`` (a game card: ``asset_id``, ``consumer``, maybe a bio) or ``teaser``\n(an image and quote from a teaser project: ``teaser`` records what made it, and it has no\nasset id, consumer or bio). Both are reviewed the same way; ``to`` is the owner who signs.",
       "properties": {
         "art_sha256": {
@@ -2802,6 +2884,8 @@
         "weight": {
           "anyOf": [
             {
+              "maximum": 4.0,
+              "minimum": -4.0,
               "type": "number"
             },
             {

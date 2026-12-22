@@ -86,7 +86,12 @@ class FakeCurator:
         self.calls.append(("select", (scan_id, body)))
         rows = [{"rel_path": n, "abs_path": "", "keep_reason": "face-source:identity" if n in self.refuse else ""}
                 for n in sorted(self.files)]  # fmt: skip
-        return {"scan_id": scan_id, "total": len(rows), "kept": len(rows), "rows": rows}
+        return {
+            "scan_id": scan_id,
+            "total": len(rows),
+            "kept": sum(1 for r in rows if not r["keep_reason"]),
+            "rows": rows,
+        }
 
     def export(self, body):
         self.calls.append(("export", body))
@@ -146,6 +151,7 @@ class FakeForge:
         self.intrude: dict[str, str] = {}
         self.base_model: str | None = None
         self.calls: list[tuple[str, Any]] = []
+        self._outputs: dict[str, str] = {}
         self.polls = 0
 
     def health(self):
@@ -165,6 +171,7 @@ class FakeForge:
         for name, content in files.items():
             (forged / name).write_text(content, encoding="utf-8")
         self.output = body["output_name"]
+        self._outputs[body["export_dir"]] = body["output_name"]
         return [{"name": f"forge/kohya/{n}", "path": str(forged / n), "content": c} for n, c in files.items()]
 
     def _base(self, body):
@@ -190,7 +197,14 @@ class FakeForge:
         if idempotency_key in self.keys:  # forge's Idempotency-Key: the same request gets the run it started
             return copy.deepcopy(self.runs[self.keys[idempotency_key]])
         run_id = f"forge-{len(self.runs) + 1}"
-        self.runs[run_id] = {"run_id": run_id, "status": "running", "export_dir": body["export_dir"]}
+        out_name = self._outputs.get(body["export_dir"], self.output)
+        self.runs[run_id] = {
+            "run_id": run_id,
+            "status": "running",
+            "export_dir": body["export_dir"],
+            "_export_dir": body["export_dir"],
+            "_output": out_name,
+        }
         self.export = body["export_dir"]
         if idempotency_key:
             self.keys[idempotency_key] = run_id
@@ -212,8 +226,10 @@ class FakeForge:
                 state |= {"lora": None, "message": "the trainer exited 0, but forge found no LoRA where it said"}
             elif self.end == "succeeded" and self.write:
                 sub = "output" if self.report == "legacy" else "elsewhere"
-                rel = f"forge/kohya/{sub}/{self.output}.safetensors"
-                out = self.exports / state.get("export_dir", self.export) / rel
+                output = state.get("_output", self.output)
+                export_dir = state.get("_export_dir", state.get("export_dir", self.export))
+                rel = f"forge/kohya/{sub}/{output}.safetensors"
+                out = self.exports / export_dir / rel
                 out.parent.mkdir(parents=True, exist_ok=True)
                 data = b"lora weights " + run_id.encode()
                 out.write_bytes(data)
@@ -221,7 +237,7 @@ class FakeForge:
                 if self.report == "none":
                     state |= {"lora": None, "message": "the trainer exited 0, but forge found no LoRA: no LoRA at x"}
                 elif self.report != "legacy":
-                    state["lora"] = {"path": f"/data/out/{self.export}/{rel}", "export_path": rel,
+                    state["lora"] = {"path": f"/data/out/{export_dir}/{rel}", "export_path": rel,
                                      "sha256": sha, "size_bytes": len(data)}  # fmt: skip
                     if self.report == "no_sha":
                         del state["lora"]["sha256"]
@@ -240,14 +256,17 @@ class FakeProof:
             other_lora,
         )
         self.bodies: list[dict] = []
+        self.calls: list[tuple[str, Any]] = []
         self.reports: dict[str, dict] = {}
 
     def run(self, body):
+        self.calls.append(("run", body))
         self.bodies.append(body)
         self.reports[body["run_id"]] = body
         return {"run_id": body["run_id"], "type": "complete", "report": {"run_id": body["run_id"]}}
 
     def report(self, run_id):
+        self.calls.append(("report", run_id))
         if run_id not in self.reports:
             return None
         return {
@@ -257,6 +276,7 @@ class FakeProof:
         }
 
     def manifest(self, run_id):
+        self.calls.append(("manifest", run_id))
         body = self.reports[run_id]
         sha = hashlib.sha256((self.loras / body["lora"]).read_bytes()).hexdigest()
         if self.other_lora:
@@ -908,7 +928,7 @@ def test_refusals_before_anything_runs(world):
         written = sorted(set(tmp_path.rglob("*")) - inputs)
         assert written == [] and list(exports.iterdir()) == [] and list(loras.iterdir()) == []
         assert all(d.calls == [] for d in darkrooms)  # Stub.calls: each generate(), so each render
-        assert all(s.calls == [] for s in siblings if hasattr(s, "calls"))
+        assert all(s.calls == [] for s in siblings)
 
     c, sib, darkroom = make(world)
     siblings += sib.values()
@@ -1039,6 +1059,16 @@ def test_each_sibling_is_sent_its_own_token_and_no_other(monkeypatch):
         proof.run({})
         proof.score([("a.png", b"x")], {})
 
+    for var in (
+        "ARGUS_MINT_LENS_TOKEN",
+        "LENS_API_TOKEN",
+        "ARGUS_LENS_API_TOKEN",
+        "ARGUS_CURATOR_API_TOKEN",
+        "ARGUS_FORGE_API_TOKEN",
+        "ARGUS_MINT_PROOF_API_TOKEN",
+        "ARGUS_PROOF_API_TOKEN",
+    ):
+        monkeypatch.delenv(var, raising=False)
     call_all()
     assert all(auth is None for _, auth in seen)
     seen.clear()
@@ -1085,6 +1115,8 @@ def test_a_token_is_not_sent_over_plain_http_off_loopback(cls, monkeypatch):
     ],
 )
 def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token, url, says, monkeypatch):
+    for var in ("ARGUS_MINT_LENS_TOKEN", "LENS_API_TOKEN", "ARGUS_LENS_API_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     if token:
         monkeypatch.setenv("LENS_API_TOKEN", token)
 
@@ -1110,6 +1142,8 @@ def test_a_lens_auth_refusal_says_which_and_never_echoes_the_token(status, token
 def test_a_proof_auth_refusal_names_the_variable_and_never_echoes_the_token(
     call, status, token, url, says, monkeypatch
 ):
+    for var in ("ARGUS_MINT_PROOF_API_TOKEN", "ARGUS_PROOF_API_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     if token:
         monkeypatch.setenv("ARGUS_PROOF_API_TOKEN", token)
 

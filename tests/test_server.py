@@ -185,8 +185,9 @@ def test_health_is_not_in_the_openapi_document(setup):
     assert "/health" not in setup().get("/openapi.json").json()["paths"]
 
 
-def test_full_flow(setup, owner):
+def test_full_flow(setup, owner, monkeypatch):
     c = setup()
+    monkeypatch.setattr(argus_mint, "__version__", "0.0.1-created")
     r = _create(c, owner)
     assert r.status_code == 201, r.text
     d = r.json()
@@ -194,7 +195,12 @@ def test_full_flow(setup, owner):
     assert d["status"] == "pending" and d["awaiting"] == ["moderator", "owner"]
     assert d["draft"]["bio"]["text"] == "Hana polishes a lyrical lute."
     # which argus-mint (and darkroom) made it, read from the draft, not the server running now (#34)
-    assert d["draft"]["made_with"] == {"argus-mint": argus_mint.__version__, "darkroom": "0.1.3"}
+    monkeypatch.setattr(argus_mint, "__version__", "9.9.9-running")
+    assert d["draft"]["made_with"] == {"argus-mint": "0.0.1-created", "darkroom": "0.1.3"}
+    assert c.get(f"/drafts/{draft_id}").json()["draft"]["made_with"] == {
+        "argus-mint": "0.0.1-created",
+        "darkroom": "0.1.3",
+    }
     assert c.get(f"/drafts/{draft_id}/image").content[:8] == b"\x89PNG\r\n\x1a\n"
     assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 409  # not reviewed
 
@@ -591,6 +597,7 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
     draft_id = r.json()["id"]
     edit = {"name": free[2], "bio": f"{free[3]} keeps the light.", "texts": {"class": free[4]}}
     assert _edit_as_owner(c, draft_id, owner, edit).status_code == 200
+    assert checks
     assert any("ranger" in x for x in renders) and any("ranger" in x for x in bios)  # a render and a bio did go out
     leaked = sorted({w for w in free for x in renders + checks + bios if w in x})
     assert not leaked, f"free text reached a model: {leaked}"
@@ -971,3 +978,34 @@ def test_challenges_store_caps_open_challenges_per_draft():
     assert exc.value.status_code == 429
     # Another draft still gets a challenge
     store.add("n-other", ("draft-2", "approve", "0" * 64, exp))
+
+
+def test_lora_choice_weight_matches_lora_ref_bounds():
+    import json
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from argus_mint.templates import LoraChoice
+
+    assert LoraChoice.model_validate({"name": "a.safetensors", "weight": 4.0}).weight == 4.0
+    for bad in (-4.1, 4.1, 100.0):
+        with pytest.raises(ValidationError):
+            LoraChoice.model_validate({"name": "a.safetensors", "weight": bad})
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    weight_schema = defs["LoraChoice"]["properties"]["weight"]["anyOf"][0]
+    assert weight_schema["minimum"] == -4 and weight_schema["maximum"] == 4
+
+
+def test_card_draft_schema_encodes_kind_invariants():
+    import json
+    from pathlib import Path
+
+    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    rules = defs["CardDraft"]["allOf"]
+    assert len(rules) == 2
+    assert rules[0]["if"]["properties"]["kind"]["const"] == "teaser"
+    assert {"teaser", "frame"} <= set(rules[0]["then"]["required"])
+    assert rules[0]["then"]["properties"]["asset_id"] == {"type": "null"}
+    assert {"asset_id", "consumer"} <= set(rules[1]["then"]["required"])
+    assert rules[1]["then"]["properties"]["teaser"] == {"type": "null"}

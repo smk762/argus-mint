@@ -440,7 +440,13 @@ def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkey
         @staticmethod
         def contract(w3, name, address):
             root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
-            return type("Ledger", (), {"functions": type("F", (), {"root": staticmethod(root_of)})})()
+            anchor_fn = lambda epoch, root, count: (epoch, root, count)  # noqa: E731
+            fns = type("F", (), {"root": staticmethod(root_of), "anchor": staticmethod(anchor_fn)})()
+            return type("Ledger", (), {"address": address, "functions": fns})()
+
+        @staticmethod
+        def send(w3, fn, sender, value=0):
+            return {"transactionHash": b"\xaa" * 32, "blockNumber": 7, "gasUsed": 21000}
 
     monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
     monkeypatch.delenv(KEY_ENV, raising=False)
@@ -449,6 +455,14 @@ def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkey
     assert r.exit_code == 2 and "needs a sending account" in r.output
     tree = AnchorStore(tmp / "anchors").default_tree(PID, 1)
     assert not tree.exists() and not (tree.parent.exists() and any(tree.parent.iterdir()))
+
+    # Retry with a sending key succeeds and writes the tree matching the anchored root.
+    monkeypatch.setenv(KEY_ENV, "0x" + "11" * 32)
+    r2 = CliRunner().invoke(cli.app, ["teasers", "anchor", PID, "--ledger", SIGNER.address, "--epoch", "1", *args])
+    assert r2.exit_code == 0, r2.output
+    assert tree.is_file()
+    out = json.loads(r2.output)
+    assert json.loads(tree.read_text())["tree"][0] == out["root"]
 
 
 def test_export_writes_the_reviewed_png_and_its_record(mint):
