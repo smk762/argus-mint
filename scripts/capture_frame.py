@@ -292,7 +292,7 @@ def load_spec(spec_path: Path) -> dict[str, Any]:
     if not {"id", "version", "window"} <= frame.keys():
         raise CaptureError(f"{spec_path}: frame needs id, version and window")
     if (
-        not (isinstance(spec["width"], int) and isinstance(spec["height"], int))
+        not (type(spec["width"]) is int and type(spec["height"]) is int)
         or min(spec["width"], spec["height"]) < 1
     ):
         raise CaptureError(f"{spec_path}: width and height are positive integers")

@@ -45,6 +45,7 @@ from pydantic import (
     Field,
     FiniteFloat,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -425,6 +426,13 @@ class TeaserLink(BaseModel):
     alt: str = Field(min_length=1, max_length=1000)  # posts refuse an image without it
     background: str | None = Field(default=None, min_length=1, max_length=64)  # the chosen render, once there is one
     pose: Ref | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @field_validator("alt")
+    @classmethod
+    def _alt_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("alt text must not be blank")
+        return v
 
 
 class TeaserLinks(_Reviewed):

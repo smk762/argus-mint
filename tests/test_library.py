@@ -166,6 +166,12 @@ def test_server_drafts_from_the_library_without_darkroom(tmp_path, tdoc):
     assert list(d["made_with"]) == ["argus-mint"]  # rendered earlier, by a darkroom this draft didn't ask
     bad = c.post("/drafts", json=body | {"library": "999-nope"}, headers={"Authorization": "Bearer t"})
     assert bad.status_code == 404
+    with_lora = c.post(
+        "/drafts",
+        json=body | {"loras": [{"name": "sdxl/style/ink.safetensors"}]},
+        headers={"Authorization": "Bearer t"},
+    )
+    assert with_lora.status_code == 422 and "loras" in with_lora.json()["detail"]
     render = c.post(
         "/drafts", json=body | {"library": None, "variables": entry["variables"]}, headers={"Authorization": "Bearer t"}
     )
