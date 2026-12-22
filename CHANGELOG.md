@@ -16,7 +16,7 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
-- `siwe.parse` reads a standard EIP-4361 message with no statement (one blank line between the address and `URI:`). `SiweMessage.text()` now writes that form; a message with a statement, including an empty one, is unchanged.
+- `siwe.parse` and `SiweMessage.text()` follow EIP-4361's ABNF for statement-less messages (`address LF LF [ statement LF ] LF "URI: "`: two blank lines between the address and `URI:` when omitted, three when `statement=""`).
 - An owner challenge is refused after its stored ten-minute lifetime, even when the signed message omits `Expiration Time`.
 - Draft art and card images are written by rename, so a failed save leaves the previous image and its `image_sha256` in place.
 - `schema/mint-wire.schema.json` constrains `external_url` and post `url` to http(s) (and ipfs for `external_url`). Wire 1.20.
