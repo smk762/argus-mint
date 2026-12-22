@@ -235,7 +235,7 @@ def _image_path(workdir: str, p: str) -> str:
     return posixpath.normpath(posixpath.join(workdir, re.sub(r"/\*$", "", p)))
 
 
-def _unprivileged_problems(dockerfile: str) -> list[str]:
+def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfile-user-copy local uid/gid/home check
     """Why an image built from ``dockerfile`` would run as root, or its user couldn't write what the
     service writes (the reviewed files, library/ and training/ under /app, and /data), or could write
     more (/app itself, where the code and gpu-tenant.yaml are). Only the final build stage counts.
@@ -253,6 +253,7 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:
     if "CMD" not in keywords or last_user > keywords.index("CMD"):
         problems.append("USER must come before CMD")
     runs = [(i, a) for i, (k, a) in enumerate(ins) if k == "RUN"]
+    # nosemgrep: dockerfile-user-copy local uid/gid/home check alongside chown invariants
     if not any(re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint(\s|$)", a) for _, a in runs):
         problems.append("no useradd of mint as uid 1000 with /home/mint")
     owned: dict[str, int] = {}  # path -> the last instruction that gives it to mint

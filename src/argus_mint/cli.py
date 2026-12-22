@@ -798,7 +798,10 @@ def _anchor_tree(
 # --- service: the card workflow over HTTP, and its wire schema ------------------------------
 # Needs the `server` extra. Configuration is ARGUS_MINT_* (see argus_mint.server.Settings).
 
-WIRE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "mint-wire.schema.json"
+_REPO_WIRE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "mint-wire.schema.json"
+WIRE_SCHEMA_PATH = (
+    _REPO_WIRE_SCHEMA_PATH if _REPO_WIRE_SCHEMA_PATH.is_file() else Path("schema") / "mint-wire.schema.json"
+)
 
 
 @app.command()
