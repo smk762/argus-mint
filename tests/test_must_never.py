@@ -183,8 +183,9 @@ def test_kubo_rpc_is_published_on_localhost_only():
 
 def _instructions(dockerfile: str) -> list[tuple[str, str]]:
     """``(KEYWORD, arguments)`` for each Dockerfile instruction, as Docker reads them: keywords in any
-    case and indented or not, backslash continuations joined, comment and blank lines dropped."""
-    out: list[tuple[str, str]] = []
+    case, indented or not and with any whitespace after them, backslash continuations joined (one on the
+    last line included), comment and blank lines dropped."""
+    out: list[str] = []
     buf = ""
     for line in dockerfile.splitlines():
         s = line.strip()
@@ -193,10 +194,11 @@ def _instructions(dockerfile: str) -> list[tuple[str, str]]:
         if s.endswith("\\"):
             buf += s[:-1] + " "
             continue
-        keyword, _, args = (buf + s).partition(" ")
-        out.append((keyword.upper(), " ".join(args.split())))
+        out.append(buf + s)
         buf = ""
-    return out
+    if buf.strip():  # the file ended on a continuation: Docker runs what it has
+        out.append(buf)
+    return [(words[0].upper(), " ".join(words[1:])) for words in map(str.split, out)]
 
 
 def _final_stage(dockerfile: str) -> list[tuple[str, str]]:
@@ -318,6 +320,8 @@ CMD ["argus-mint", "serve"]
     [
         (GOOD + "user root\n", "ends on USER root"),  # Docker reads keywords in any case
         (GOOD + "  USER 0\n", "ends on USER 0"),  # and indented
+        (GOOD + "USER\troot\n", "ends on USER root"),  # and with a tab after them
+        (GOOD + "USER root \\\n", "ends on USER root"),  # and a last line that ends in a continuation
         (GOOD.replace("USER mint\n", ""), "sets no USER"),
         (GOOD.replace("COPY . .\n", "") + "COPY . .\n", "chowned before the last COPY/ADD"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app /data"), "mint owns /app itself"),

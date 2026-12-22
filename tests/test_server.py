@@ -566,19 +566,21 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
         "class": slot,
     }
     _frame(tmp_path / "frames", texts=texts)
-    sent: list[str] = []
+    renders: list[str] = []
+    checks: list[str] = []
+    bios: list[str] = []
 
     class Recording(FakeDarkroom):
         def generate(self, req):
-            sent.append(req.model_dump_json())
+            renders.append(req.model_dump_json())
             return super().generate(req)
 
         def check_text(self, text):
-            sent.append(text)
+            checks.append(text)
             return super().check_text(text)
 
     def write(self, **kw):
-        sent.append(json.dumps(kw))
+        bios.append(json.dumps(kw))
         return "{name} polishes a lyrical lute."
 
     monkeypatch.setattr(FakeWriter, "write", write)
@@ -589,8 +591,8 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
     draft_id = r.json()["id"]
     edit = {"name": free[2], "bio": f"{free[3]} keeps the light.", "texts": {"class": free[4]}}
     assert _edit_as_owner(c, draft_id, owner, edit).status_code == 200
-    assert sent and any("lyrical" not in x and "ranger" in x for x in sent)  # a render and a bio did go out
-    leaked = sorted({w for w in free for x in sent if w in x})
+    assert any("ranger" in x for x in renders) and any("ranger" in x for x in bios)  # a render and a bio did go out
+    leaked = sorted({w for w in free for x in renders + checks + bios if w in x})
     assert not leaked, f"free text reached a model: {leaked}"
     drawn = c.get(f"/drafts/{draft_id}").json()["draft"]
     assert drawn["name"] == free[2] and drawn["texts"] == {"class": free[4]}  # it went on the card instead
