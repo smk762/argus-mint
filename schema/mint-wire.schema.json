@@ -3646,6 +3646,8 @@
       "description": "Everything a renderer needs, fully determined by template version + values + seed.\n\nA teaser's renders are not of a template: a background's ``template_*`` name its scene, and\nan inpainted figure's name its identity (each file's id, version and hash). ``init_image``\nis set only for an inpainted figure, and ``pose`` only for one painted in a reviewed pose\n(it is left out of the document when unset, so requests from before poses read as they did).",
       "properties": {
         "height": {
+          "exclusiveMinimum": 0,
+          "maximum": 8192,
           "title": "Height",
           "type": "integer"
         },
@@ -3726,6 +3728,8 @@
           "type": "object"
         },
         "width": {
+          "exclusiveMinimum": 0,
+          "maximum": 8192,
           "title": "Width",
           "type": "integer"
         }

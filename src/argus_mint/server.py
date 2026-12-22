@@ -285,9 +285,14 @@ class _Challenges:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, nonce: str, entry: tuple[str, str, str, datetime]) -> None:
+        draft_id = entry[0]
         with self.lock:
             now = datetime.now(UTC)
             self.issued = {n: e for n, e in self.issued.items() if e[3] > now}
+            if sum(1 for e in self.issued.values() if e[0] == draft_id) >= 64:
+                raise HTTPException(429, "too many open challenges for this draft; wait for one to expire")
+            if len(self.issued) >= 4096:
+                raise HTTPException(429, "too many open challenges; try again shortly")
             self.issued[nonce] = entry
 
     def take(self, nonce: str) -> tuple[str, str, str, datetime] | None:
@@ -929,8 +934,6 @@ def create_app(
             # a draft publishes once: an already expired voucher would close it for good
             raise HTTPException(422, "deadline is in the past: the voucher would already be expired")
         signer_now = get_signer()
-        if signer_now is None:
-            raise HTTPException(503, "no signer: set ARGUS_MINT_ACCOUNT (+ password file) or ARGUS_MINT_SIGNER_KEY")
         try:
             with lock:
                 if store.published(draft_id):

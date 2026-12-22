@@ -78,6 +78,7 @@ Also unchecked: library thumbnails are previews only, never a card's image.
 
 ## Commands
 
+Set up with `uv sync --locked --all-extras` (plain pip test environment: `pip install -r requirements-test.txt`).
 `make help` lists the targets. `make check` (lint, test, forge-test, verifier-test) must be green at the end of every
 milestone. After a change, regenerate and commit what it touches in the same commit: `make cli-docs` (CLI), `make abi`
 (contracts), `make schema` (wire), `make lock` (dependencies; the same pins go in `requirements-test.txt`),

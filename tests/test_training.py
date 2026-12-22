@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -187,7 +188,7 @@ class FakeForge:
             last = next(b for k, b in reversed(self.calls) if k == "config")
             self._forge(last | self.intrude)
         if idempotency_key in self.keys:  # forge's Idempotency-Key: the same request gets the run it started
-            return self.runs[self.keys[idempotency_key]]
+            return copy.deepcopy(self.runs[self.keys[idempotency_key]])
         run_id = f"forge-{len(self.runs) + 1}"
         self.runs[run_id] = {"run_id": run_id, "status": "running", "export_dir": body["export_dir"]}
         self.export = body["export_dir"]
@@ -198,7 +199,7 @@ class FakeForge:
             raise TrainingClientError("forge: connection reset")
         if self.omit_export:
             del self.runs[run_id]["export_dir"]
-        return self.runs[run_id]
+        return copy.deepcopy(self.runs[run_id])
 
     def status(self, run_id):
         self.polls += 1
@@ -226,7 +227,7 @@ class FakeForge:
                         del state["lora"]["sha256"]
                     elif self.report == "short_sha":
                         state["lora"]["sha256"] = sha[:12]
-        return state
+        return copy.deepcopy(state)
 
 
 class FakeProof:
