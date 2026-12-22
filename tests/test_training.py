@@ -1137,3 +1137,85 @@ def test_references_are_checked_again_whenever_training_uses_them(tmp_path):
             with pytest.raises(TrainingError, match=re.escape(why)):
                 run_step(step_name, ctx, lambda **_: None)
     assert curator.calls == []  # nothing reached curator
+
+
+@pytest.mark.parametrize("bad_name", ["../../secret.toml", "config.toml\x00"])
+def test_forged_file_rejects_traversal_and_nul(tmp_path, bad_name):
+    export = tmp_path / "export"
+    (export / "forge" / "kohya").mkdir(parents=True)
+    (export / "secret.toml").write_text("x = 1\n", encoding="utf-8")
+    with pytest.raises(TrainingError, match="leads outside the export"):
+        training._forged_file(export, bad_name, "r1")
+
+
+@pytest.mark.parametrize("pending_status", ["queued", "pending"])
+def test_train_adopts_queued_and_pending_runs(world, pending_status):
+    """An earlier run in queued/pending state with recorded base model is adopted, not duplicated."""
+    _, _, exports, _loras = world
+
+    class QueuedForge(FakeForge):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.release = False
+
+        def status(self, run_id):
+            if self.release and self.runs.get(run_id, {}).get("status") == pending_status:
+                self.runs[run_id]["status"] = "running"
+                self.release = False
+                return {"run_id": run_id, "status": pending_status, "export_dir": self.export}
+            return super().status(run_id)
+
+    forge = QueuedForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.end = "failed"
+    step(c, "train", expect="failed")
+
+    forge.runs["forge-1"]["status"] = pending_status
+    forge.end = "succeeded"
+    forge.polls = 1
+    forge.release = True
+    v = step(c, "train")
+    assert v["record"]["lora"] is not None
+    assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
+
+
+@pytest.mark.parametrize("pending_status", ["queued", "pending"])
+def test_train_blocks_uncheckable_queued_and_pending_runs(world, pending_status):
+    """An earlier run in queued/pending state without recorded base model blocks a second run."""
+    _, _, exports, _loras = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.end = "failed"
+    step(c, "train", expect="failed")
+
+    store = training.TrainingStore(world[0] / "training")
+    r = store.all()[0]
+    last = r.runs[-1]
+    legacy = {k: v for k, v in last.sibling.items() if k == "forge_run"}
+    store.save(r.model_copy(update={"runs": (*r.runs[:-1], last.model_copy(update={"sibling": legacy}))}))
+    forge.runs["forge-1"]["status"] = pending_status
+    forge.polls = -100
+    v = step(c, "train", expect="failed")
+    assert "forge-1 an earlier try started is still running" in v["record"]["runs"][-1]["error"]
+    assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
+
+
+def test_train_rejects_structured_dry_run_flag(world):
+    _, _, exports, _loras = world
+
+    class DryRunForge(FakeForge):
+        def config(self, body):
+            out = super().config(body)
+            return out | {"dry_run": True, "warnings": []}
+
+    forge = DryRunForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    v = step(c, "train", expect="failed")
+    assert "previewed the config" in v["record"]["runs"][-1]["error"]
+    assert [k for k, _ in forge.calls].count("run") == 0

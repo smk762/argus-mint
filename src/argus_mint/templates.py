@@ -31,6 +31,7 @@ from argus_mint._codec import Bytes32, canonical, keccak256
 SEED_MAX = 2**32 - 1  # the range every diffusion backend accepts
 _ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _VAR_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+SAFE_REL_PATH_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._-]*(?:/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$"
 
 
 class TemplateError(ValueError):
@@ -69,7 +70,7 @@ class LoraRef(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    name: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN)
     weight: float = Field(default=1.0, ge=-4.0, le=4.0)
     trigger_words: tuple[str, ...] = ()
 
@@ -96,7 +97,7 @@ class LoraOption(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    name: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN)
     weights: tuple[float, ...] = (1.0,)
     trigger_words: tuple[str, ...] = ()
     models: tuple[str, ...] = ()
@@ -116,7 +117,7 @@ class LoraChoice(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    name: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=256, pattern=SAFE_REL_PATH_PATTERN)
     weight: float | None = None
 
 
