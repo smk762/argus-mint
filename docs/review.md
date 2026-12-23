@@ -50,7 +50,7 @@ Only the owner changes a card; the moderator approves or rejects. The owner may 
 - redraws the card on the same art, with the same frame (checked by hash);
 - makes a new image, so **both approvals are needed again**, while the old reviews stay as history;
 - is recorded in the draft's `edits`: who changed which fields, and the new image's sha256;
-- works on a pending or rejected draft, never on a published one, and only on a framed card.
+- works on an unpublished framed card (pending, rejected or approved), never on a published one, a teaser, or an unframed card.
 
 Text a person typed (a name, an edited bio, display text) never reaches a model.
 

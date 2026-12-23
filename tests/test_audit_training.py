@@ -256,3 +256,20 @@ def test_run_ids_stay_one_path_segment_and_odd_bodies_are_client_errors():
     with pytest.raises(TrainingClientError, match="not a JSON object"):
         forge.status("list")
     assert json.loads(json.dumps(forge.status("ok"))) == {"ok": True}
+
+
+def test_json_error_without_detail_keeps_the_body_and_maybe_keeps_the_status():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/health"):
+            return httpx.Response(502, json={"error": "forge overloaded"})
+        return httpx.Response(503, text="forge busy")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    forge = ForgeClient("http://forge:8103", client)
+    with pytest.raises(TrainingClientError, match="forge overloaded") as json_err:
+        forge.health()
+    assert json_err.value.status == 502
+    assert "None" not in str(json_err.value)
+    with pytest.raises(TrainingClientError, match="forge busy") as maybe_err:
+        forge.status("run-1")
+    assert maybe_err.value.status == 503

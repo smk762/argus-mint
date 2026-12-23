@@ -32,7 +32,7 @@ from argus_mint.projects import (
 from argus_mint.render import InitImage, RenderFailed
 from argus_mint.spoilers import parse
 from argus_mint.teasers import INPAINT_DENOISE, TeaserError, inpaint_request, mask_png, pose_use
-from argus_mint.templates import RenderRequest
+from argus_mint.templates import PoseUse, RenderRequest
 from tests.test_server_projects import AUTH, _approve, _save
 from tests.test_server_projects import make as make  # noqa: PLC0414 - the fixture
 from tests.test_teasers import (
@@ -143,6 +143,23 @@ def test_a_pose_is_133_finite_points_in_a_frame() -> None:
     ):
         with pytest.raises(ValidationError):
             Pose.model_validate(pose_doc(**bad))
+
+
+def test_pose_use_area_needs_a_non_negative_origin_and_a_positive_size() -> None:
+    base = {
+        "id": "arm-raised",
+        "version": 1,
+        "hash": "0x" + "11" * 32,
+        "keypoints_sha256": "ab" * 32,
+        "width": 512,
+        "height": 768,
+        "strength": 0.8,
+        "area": [128, 256, 272, 768],
+    }
+    assert PoseUse.model_validate(base).area == (128, 256, 272, 768)
+    for area in ([128, 256, 0, 768], [128, 256, 272, -1], [-1, 0, 10, 10], [0, -1, 10, 10]):
+        with pytest.raises(ValidationError):
+            PoseUse.model_validate({**base, "area": area})
 
 
 def test_a_poses_hash_covers_its_keypoints_and_ignores_review_fields() -> None:

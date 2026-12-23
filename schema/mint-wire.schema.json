@@ -1336,7 +1336,17 @@
     },
     "CreateDraft": {
       "additionalProperties": false,
-      "description": "POST /drafts. The template, frame and bio are named by id and version, never by path.\n\nEither render (``variables``, ``seed``, optionally ``model``), or take a pre-rendered\n``library`` entry, whose variables, seed and checkpoint then apply.",
+      "description": "POST /drafts. The template, frame and bio are named by id and version, never by path.\n\nEither render (``variables``, ``seed``, optionally ``model``), or take a pre-rendered\n``library`` entry. When ``library`` is set, that entry's variables, seed and checkpoint\napply: ``variables`` and ``model`` may be left out or must match the entry, ``seed`` is\nignored, and ``loras`` must be empty.",
+      "if": {
+        "properties": {
+          "library": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "library"
+        ]
+      },
       "properties": {
         "asset": {
           "anyOf": [
@@ -1495,6 +1505,13 @@
         "to",
         "name"
       ],
+      "then": {
+        "properties": {
+          "loras": {
+            "maxItems": 0
+          }
+        }
+      },
       "title": "CreateDraft",
       "type": "object"
     },
@@ -2450,7 +2467,7 @@
           "type": "object"
         },
         "wire_version": {
-          "default": "1.21",
+          "default": "1.22",
           "title": "Wire Version",
           "type": "string"
         }
@@ -3054,15 +3071,19 @@
           "minItems": 4,
           "prefixItems": [
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
+              "minimum": 0,
               "type": "integer"
             },
             {
+              "minimum": 1,
               "type": "integer"
             },
             {
+              "minimum": 1,
               "type": "integer"
             }
           ],
@@ -4589,6 +4610,8 @@
               "type": "number"
             }
           ],
+          "maximum": 1.0,
+          "minimum": 0.0,
           "title": "Opacity"
         },
         "padding": {
@@ -5498,6 +5521,8 @@
               "type": "number"
             }
           ],
+          "maximum": 1.0,
+          "minimum": 0.0,
           "title": "Strength"
         }
       },
@@ -5696,5 +5721,5 @@
       "type": "object"
     }
   },
-  "title": "argus-mint wire 1.21"
+  "title": "argus-mint wire 1.22"
 }

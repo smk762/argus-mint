@@ -3,7 +3,8 @@
 Authoring is the one place prompt text reaches argus-mint from a client, so it is held tight:
 
 - only the moderator writes, and only ``draft`` files (an approved or retired file never
-  changes; the author saves a new version);
+  changes except the server-written ``guard`` block, left out of the hash; the author saves
+  a new version);
 - every save is checked: the file's schema, the project's cross-file problems, the private
   spoiler list (reported by rule number only) and SingGuard, through darkroom's text pre-flight
   under the project's own policy;
@@ -224,12 +225,18 @@ def add_project_routes(
         (a capture's comments name its sources). Text drawn into an overlay PNG can't be read here."""
         return [f.read_text(encoding="utf-8", errors="replace") for f in frame_files_of(b.root)]
 
-    def checks(b: ProjectBundle, files: list[tuple[str, Any]], *, with_frames: bool = False) -> ProjectChecks:
-        try:
-            found = problems(b, frame_keys())
-        except HTTPException as e:  # a broken frames directory: report it, don't hide the project's own
-            found = [f"frames can't be listed: {e.detail}"]
-        found += identity_problems(b)
+    def checks(
+        b: ProjectBundle, files: list[tuple[str, Any]], *, with_frames: bool = False, public: bool = False
+    ) -> ProjectChecks:
+        # A public read hides draft files, so bundle-wide problems and consent status stay with the moderator.
+        if public:
+            found: list[str] = []
+        else:
+            try:
+                found = problems(b, frame_keys())
+            except HTTPException as e:  # a broken frames directory: report it, don't hide the project's own
+                found = [f"frames can't be listed: {e.detail}"]
+            found += identity_problems(b)
         policy = b.project.policy
         return ProjectChecks(
             problems=found,
@@ -243,8 +250,16 @@ def add_project_routes(
     def all_files(b: ProjectBundle) -> list[tuple[str, Any]]:
         return [(kind, obj) for kind in KINDS for obj, _ in table(b, kind).values()]
 
+    def moderator_read(authorization: str | None) -> bool:
+        """True when the caller sent the moderator token. A missing header is a public read."""
+        if not authorization:
+            return False
+        require_token(authorization)
+        return True
+
     @app.get("/projects")
-    def list_projects() -> ProjectList:
+    def list_projects(authorization: Annotated[str | None, Header()] = None) -> ProjectList:
+        moderator = moderator_read(authorization)
         out: list[ProjectSummary] = []
         if projects_dir.is_dir():
             # nosemgrep: handler-scans-all - the answer is every project; each request parses every project.yaml, so cache by mtime if projects grow
@@ -256,15 +271,10 @@ def add_project_routes(
                 except ProjectError:
                     log.warning("project_invalid", project=d.name)
                     continue
+                if not moderator and p.status == "draft":
+                    continue
                 out.append(ProjectSummary(id=d.name, title=p.title, status=p.status))
         return ProjectList(projects=out)
-
-    def moderator_read(authorization: str | None) -> bool:
-        """True when the caller sent the moderator token. A missing header is a public read."""
-        if not authorization:
-            return False
-        require_token(authorization)
-        return True
 
     def public_doc(doc: dict[str, Any]) -> dict[str, Any]:
         """Drop person-identifying provenance fields from a public project file."""
@@ -301,7 +311,7 @@ def add_project_routes(
                 files.append(item)
                 visible.append((kind, obj))
         shown = all_files(b) if moderator else visible
-        return ProjectDetail(id=pid, files=files, checks=checks(b, shown, with_frames=True))
+        return ProjectDetail(id=pid, files=files, checks=checks(b, shown, with_frames=True, public=not moderator))
 
     @app.post("/projects/{pid}/files/{kind}/{item_id}/{version}")
     def save_file(
