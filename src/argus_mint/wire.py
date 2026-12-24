@@ -94,7 +94,10 @@ __all__ = [
 # 1.20 URL fields carry an http(s) or ipfs scheme in the schema
 # 1.21 CreateDraft.asset_id is 0x + 64 hex; ReviewRequest requires moderator ``by``;
 # SaveProjectFile.doc refuses server-owned review keys
-WIRE_VERSION = "1.21"
+# 1.22 SaveProjectFile.doc refuses those keys at runtime; PoseUse.area has a non-negative
+# origin and positive size; Tint.strength and SlotBackground.opacity are 0..1 in the schema;
+# CreateDraft.library leaves loras empty
+WIRE_VERSION = "1.22"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
 # Display text by frame slot: slot names as frames name them, each text as long as a bio may be.
@@ -211,8 +214,18 @@ class CreateDraft(_Wire):
     """POST /drafts. The template, frame and bio are named by id and version, never by path.
 
     Either render (``variables``, ``seed``, optionally ``model``), or take a pre-rendered
-    ``library`` entry, whose variables, seed and checkpoint then apply.
+    ``library`` entry. When ``library`` is set, that entry's variables, seed and checkpoint
+    apply: ``variables`` and ``model`` may be left out or must match the entry, ``seed`` is
+    ignored, and ``loras`` must be empty.
     """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "if": {"required": ["library"], "properties": {"library": {"type": "string"}}},
+            "then": {"properties": {"loras": {"maxItems": 0}}},
+        },
+    )
 
     template: Ref
     variables: dict[str, str] = Field(default_factory=dict)
@@ -232,6 +245,12 @@ class CreateDraft(_Wire):
     style: CardStyle | None = None  # the owner's choices, if the consumer collected them up front
 
     _check_to = field_validator("to")(_validate_recipient)
+
+    @model_validator(mode="after")
+    def _library_has_no_loras(self) -> CreateDraft:
+        if self.library is not None and self.loras:
+            raise ValueError("a library entry is pre-rendered; leave loras empty")
+        return self
 
 
 class TeaserOf(_Wire):
@@ -631,6 +650,14 @@ class SaveProjectFile(_Wire):
     )
 
     doc: dict[str, Any]
+
+    @field_validator("doc")
+    @classmethod
+    def _no_server_keys(cls, doc: dict[str, Any]) -> dict[str, Any]:
+        given = [k for k in _SAVE_SERVER_KEYS if k in doc]
+        if given:
+            raise ValueError(f"a saved file is a draft, checked here: leave out {', '.join(given)}")
+        return doc
 
 
 class SavedProjectFile(_Wire):

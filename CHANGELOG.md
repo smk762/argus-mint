@@ -6,14 +6,17 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Changed
 
+- Wire 1.22: `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard` at runtime; `PoseUse.area` has a non-negative origin and a positive size; `Tint.strength` and `SlotBackground.opacity` are 0 to 1 in the schema; `CreateDraft.library` leaves `loras` empty.
 - Wire 1.21: `CreateDraft.asset_id` is `0x` plus 64 hex digits; a moderator `ReviewRequest` requires a non-empty `by`; `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard`.
-- `GET /projects/{id}` without the moderator token leaves out draft files and omits a consented reference's `subject` and `release_sha256`. The moderator token still returns every file as stored.
-- `GET /posts/ready` needs the poster or moderator token. Approved but unposted teasers are no longer listed to anyone who can reach the server.
+- `GET /projects` without the moderator token leaves out draft projects. `GET /projects/{id}` without the moderator token leaves out draft files, omits a consented reference's `subject` and `release_sha256`, and returns empty `checks.problems`. The moderator token still returns every project and every file as stored.
+- `GET /posts/ready` needs the poster or moderator token. Approved but unposted teasers are no longer listed to anyone who can reach the server. The poster token is accepted on that route and on `POST /drafts/{id}/posted`.
 
 ### Fixed
 
 - `_validate_recipient` refuses a value that is not `0x` followed by 40 hex digits, including a 32-byte hash and an unprefixed address.
 - A training try that follows an earlier try's forge run records that run's base model and config hashes too. If that try stopped early, the next one refused the run while it was active, or trained again once it had succeeded.
+- Training clients keep a JSON error body when it has no `detail`, and `_maybe` records the HTTP status on the error.
+- `docs/api.md` and `docs/review.md` say an unpublished framed card may be edited, including one already approved.
 
 ## [0.5.0] - 2026-12-22
 

@@ -111,7 +111,7 @@ def test_health_and_catalogue(setup):
     c = setup()
     h = c.get("/health").json()
     assert c.get("/templates").json()[0]["combinations"] == 8 and c.get("/templates").json()[0]["file"] == "t.yaml"
-    assert h["wire_version"] == "1.21" and h["chain_id"] == 84532 and h["card"] == CARD
+    assert h["wire_version"] == "1.22" and h["chain_id"] == 84532 and h["card"] == CARD
     assert all(
         v
         for k, v in h["capabilities"].items()
@@ -906,10 +906,31 @@ def test_review_request_requires_owner_signature():
     save = defs["SaveProjectFile"]["properties"]["doc"]
     refused = {tuple(clause["required"]) for clause in save["not"]["anyOf"]}
     assert refused == {("status",), ("approved_by",), ("approved_at",), ("guard",)}
-    from argus_mint.wire import SaveProjectFile
+    from argus_mint.wire import CreateDraft, SaveProjectFile
 
     # The route still refuses these keys with its own 422; the schema now says so too.
     assert SaveProjectFile.model_validate({"doc": {"title": "x"}}).doc["title"] == "x"
+    for key in ("status", "approved_by", "approved_at", "guard"):
+        with pytest.raises(ValidationError):
+            SaveProjectFile.model_validate({"doc": {key: "approved" if key == "status" else "x"}})
+    pose = defs["PoseUse"]["properties"]["area"]["prefixItems"]
+    assert [p.get("minimum") for p in pose] == [0, 0, 1, 1]
+    for name, field in (("Tint", "strength"), ("SlotBackground", "opacity")):
+        spec = defs[name]["properties"][field]
+        bounds = spec if "minimum" in spec else next(s for s in spec.get("anyOf", []) if "minimum" in s)
+        assert bounds["minimum"] == 0 and bounds["maximum"] == 1
+    assert defs["CreateDraft"]["then"]["properties"]["loras"]["maxItems"] == 0
+    with pytest.raises(ValidationError):
+        CreateDraft.model_validate(
+            {
+                "template": {"id": "t", "version": 1},
+                "library": "e1",
+                "loras": [{"name": "x"}],
+                "to": "0x" + "11" * 20,
+                "name": "n",
+                "asset": "a",
+            }
+        )
 
 
 def test_wire_schema_constrains_file_like_names():

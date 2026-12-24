@@ -80,14 +80,14 @@ Approving a project file is refused (409) while a spoiler rule matches it, or wh
 
 Teaser links are approved only when nothing in them is wrong (the problems above) and every line, identity and scene they name is approved.
 
-An approved or retired file never changes: the author saves a new version.
+An approved or retired file never changes, except the server-written `guard` block (left out of the hash): a missing verdict is judged at approval and written into the file being approved. The author saves a new version for any other change.
 
 ## HTTP
 
 | Endpoint | Auth | |
 |---|---|---|
-| `GET /projects` | | `{projects: [{id, title, status}]}` |
-| `GET /projects/{id}` | | `{id, files, checks}`. Each file is `{kind, id, version, status, hash, file, doc}`; the teaser links are kind `teasers`. `checks.guard` holds the stored verdicts that still hold. Without the moderator token, draft files are left out and a consented reference's `subject` and `release_sha256` are omitted. The moderator token returns every file as stored |
+| `GET /projects` | | `{projects: [{id, title, status}]}`. Without the moderator token, draft projects are left out |
+| `GET /projects/{id}` | | `{id, files, checks}`. Each file is `{kind, id, version, status, hash, file, doc}`; the teaser links are kind `teasers`. `checks.guard` holds the stored verdicts that still hold. Without the moderator token, draft files are left out, a consented reference's `subject` and `release_sha256` are omitted, and `checks.problems` is empty (bundle-wide problems and consent status stay with the moderator). The moderator token returns every file as stored |
 | `POST /projects/{id}/files/{kind}/{item}/{version}` | moderator | `{doc}` writes a draft `project`, `identity`, `scene`, `line`, `pose` or `teasers` (the links; `item` is the project's id). Leave out `status`, `approved_by`, `approved_at` and `guard`. SingGuard judges the texts first and its verdicts are saved with the file. Returns `{file, checks}`. A new project starts with `files/project/{id}/1` |
 | `POST /projects/{id}/files/{kind}/{item}/{version}/review` | moderator | `{decision: "approve" \| "retire", by}` |
 | `POST /projects/{id}/scenes/{scene}/{version}/backgrounds` | moderator | start a background job (202): the scene's set, with its `job` |
@@ -313,7 +313,7 @@ The poster or moderator token. Approved teaser drafts (`approved` or `published`
 
 ### `POST /drafts/{id}/posted`
 
-Auth: `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (or the moderator token). The poster token is accepted here and nowhere else.
+Auth: `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (or the moderator token). The poster token is accepted here and on `GET /posts/ready`.
 
 ```json
 {"where": "bluesky", "url": "https://bsky.app/profile/…/post/…", "at": "2026-11-18T09:30:00Z", "sha256": "9b1f…"}

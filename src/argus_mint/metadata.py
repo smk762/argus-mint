@@ -135,7 +135,7 @@ class Tint(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     colour: str = Field(pattern=_HEX)
-    strength: float = Field(default=0.6, ge=0.0, le=1.0)
+    strength: float = Field(default=0.6, ge=0.0, le=1.0, json_schema_extra={"minimum": 0.0, "maximum": 1.0})
 
     @field_serializer("strength", when_used="json")
     def _strength_json(self, x: float) -> int | float:
@@ -148,7 +148,7 @@ class SlotBackground(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     colour: str = Field(pattern=_HEX)
-    opacity: float = Field(default=0.6, ge=0.0, le=1.0)
+    opacity: float = Field(default=0.6, ge=0.0, le=1.0, json_schema_extra={"minimum": 0.0, "maximum": 1.0})
     radius: int = Field(default=8, ge=0, le=200)
     padding: int = Field(default=4, ge=0, le=100)
 
