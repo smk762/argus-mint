@@ -45,7 +45,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --all-extras --python ${{ matrix.python-version }}
-      - run: uv run --no-sync pytest --tb=short -q
+      - run: uv run --no-sync pytest --tb=short -q -n 4  # one per runner core
 
   contracts:
     runs-on: ubuntu-latest
