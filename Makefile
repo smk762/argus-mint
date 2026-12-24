@@ -26,8 +26,10 @@ format:  ## Ruff autoformat + autofix, forge fmt
 	$(RUFF) check --fix src/ tests/
 	@if [ -x "$(FORGE)" ]; then cd contracts && $(FORGE) fmt; fi
 
+# pytest processes; TEST_WORKERS=0 runs one, for a debugger
+TEST_WORKERS ?= 4
 test:  ## Run the Python test suite (no network)
-	$(UV) run --no-sync pytest --tb=short -q
+	$(UV) run --no-sync pytest --tb=short -q -n $(TEST_WORKERS)
 
 build:  ## Build sdist + wheel
 	$(UV) build
