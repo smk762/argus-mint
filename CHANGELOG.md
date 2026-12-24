@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Versions come from git 
 ### Fixed
 
 - `_validate_recipient` refuses a value that is not `0x` followed by 40 hex digits, including a 32-byte hash and an unprefixed address.
+- A training try that follows an earlier try's forge run records that run's base model and config hashes too. If that try stopped early, the next one refused the run while it was active, or trained again once it had succeeded.
 
 ## [0.5.0] - 2026-12-22
 

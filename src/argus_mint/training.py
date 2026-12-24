@@ -924,6 +924,8 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
                 run_id, base_model = prev["forge_run"], prev["forge_base_model"]
                 # unset on a try from before mint recorded them
                 hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES if prev.get(_hash_key(n))} or None
+                # on this try's record too: the next try reads only the latest one
+                note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in (hashes or {}).items()})
             elif active:
                 raise TrainingError(
                     f"forge run {prev['forge_run']} an earlier try started is still running, and that try didn't"
