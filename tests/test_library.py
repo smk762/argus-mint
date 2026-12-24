@@ -171,7 +171,7 @@ def test_server_drafts_from_the_library_without_darkroom(tmp_path, tdoc):
         json=body | {"loras": [{"name": "sdxl/style/ink.safetensors"}]},
         headers={"Authorization": "Bearer t"},
     )
-    assert with_lora.status_code == 422 and "loras" in with_lora.json()["detail"]
+    assert with_lora.status_code == 422 and "loras" in json.dumps(with_lora.json()["detail"])
     render = c.post(
         "/drafts", json=body | {"library": None, "variables": entry["variables"]}, headers={"Authorization": "Bearer t"}
     )

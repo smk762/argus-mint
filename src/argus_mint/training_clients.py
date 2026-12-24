@@ -106,8 +106,11 @@ class _Http:
             raise TrainingClientError(self._redact(f"{self.service}: {e}")) from e
         if resp.status_code >= 400:
             try:
-                detail = resp.json().get("detail")
+                body = resp.json()
+                detail = body.get("detail") if isinstance(body, dict) else None
             except (ValueError, AttributeError):
+                detail = None
+            if detail is None or detail == "":
                 detail = resp.text[:500]
             message = f"{self.service} {method} {path}: {resp.status_code} {detail}"
             raise TrainingClientError(self._redact(message), resp.status_code)
@@ -124,7 +127,9 @@ class _Http:
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            raise TrainingClientError(self._redact(f"{self.service} GET {path}: {resp.status_code} {resp.text[:500]}"))
+            raise TrainingClientError(
+                self._redact(f"{self.service} GET {path}: {resp.status_code} {resp.text[:500]}"), resp.status_code
+            )
         try:
             body = resp.json()
         except ValueError as e:

@@ -325,8 +325,24 @@ class PoseUse(BaseModel):
     hands: bool = True
     face: bool = True
     fit: Literal["contain", "cover", "skeleton"] = "skeleton"
-    area: tuple[int, int, int, int]
+    area: tuple[int, int, int, int] = Field(
+        json_schema_extra={
+            "prefixItems": [
+                {"type": "integer", "minimum": 0},
+                {"type": "integer", "minimum": 0},
+                {"type": "integer", "minimum": 1},
+                {"type": "integer", "minimum": 1},
+            ]
+        }
+    )
     controlnet: str | None = None  # None: darkroom's default
+
+    @model_validator(mode="after")
+    def _area_is_a_box(self) -> PoseUse:
+        x, y, w, h = self.area
+        if x < 0 or y < 0 or w < 1 or h < 1:
+            raise ValueError("area is x, y, width, height with a non-negative origin and a positive size")
+        return self
 
 
 class RenderRequest(BaseModel):

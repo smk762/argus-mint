@@ -73,7 +73,10 @@ LINE = {"voice": "keeper", "text": "The tide keeps no appointments.", "source": 
 def test_capability_and_listing(make):
     c, _, _ = make()
     assert c.get("/health").json()["capabilities"]["author_catalogue"] is True
-    assert c.get("/projects").json() == {"projects": [{"id": PID, "title": "Lantern Coast", "status": "draft"}]}
+    assert c.get("/projects").json() == {"projects": []}
+    assert c.get("/projects", headers=AUTH).json() == {
+        "projects": [{"id": PID, "title": "Lantern Coast", "status": "draft"}]
+    }
     detail = c.get(f"/projects/{PID}", headers=AUTH).json()
     kinds = sorted((f["kind"], f["id"]) for f in detail["files"])
     assert ("identity", "keeper") in kinds and ("project", PID) in kinds
@@ -110,12 +113,12 @@ def test_save_needs_the_token_and_refuses_review_fields(make):
     c, _, _ = make()
     assert _save(c, "line", "tide", 1, LINE, auth={}).status_code == 401
     r = _save(c, "line", "tide", 1, {**LINE, "status": "approved"})
-    assert r.status_code == 422 and "draft" in r.json()["detail"]
+    assert r.status_code == 422 and "draft" in json.dumps(r.json()["detail"])
     forged = [
         {"field": "text", "sha256": "0" * 64, "policy": "default", "passed": True, "checked_at": "2026-11-18T00:00:00Z"}
     ]
     r = _save(c, "line", "tide", 1, {**LINE, "guard": forged})  # verdicts are SingGuard's, never a client's
-    assert r.status_code == 422 and "guard" in r.json()["detail"]
+    assert r.status_code == 422 and "guard" in json.dumps(r.json()["detail"])
 
 
 def test_save_refuses_a_mismatch_with_the_path(make):
@@ -175,7 +178,8 @@ def test_a_new_project_starts_from_its_project_yaml(make):
     assert c.post("/projects/new-one/files/line/a/1", json={"doc": LINE}, headers=AUTH).status_code == 404
     r = c.post("/projects/new-one/files/project/new-one/1", json={"doc": {"title": "New"}}, headers=AUTH)
     assert r.status_code == 200, r.text
-    assert [p["id"] for p in c.get("/projects").json()["projects"]] == ["example-teasers", "new-one"]
+    assert c.get("/projects").json()["projects"] == []
+    assert [p["id"] for p in c.get("/projects", headers=AUTH).json()["projects"]] == ["example-teasers", "new-one"]
 
 
 def test_project_ids_are_checked_before_any_path_is_built(make):
@@ -340,6 +344,10 @@ def test_a_public_project_read_hides_drafts_and_consented_person_fields(make, tm
     hidden = c.get(f"/projects/{PID}").json()
     assert not any(f["id"] == "jo" for f in hidden["files"])
     assert SUBJECT not in json.dumps(hidden)
+    assert hidden["checks"]["problems"] == []
+    assert not any("no consent record" in p for p in hidden["checks"]["problems"])
+    moderator_problems = c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]["problems"]
+    assert any("no consent record" in p for p in moderator_problems)
 
     (consent_dir / f"{RELEASE}.json").write_text(json.dumps(_record()))
     assert _approve(c, "identity", "jo", 1).status_code == 200

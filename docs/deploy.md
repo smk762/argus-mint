@@ -225,7 +225,7 @@ argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` a
 
 | Variable | Value |
 |---|---|
-| `ARGUS_MINT_POSTER_TOKEN` | a long random string, set in mint's `.env` and in herald's config. It records posts and does nothing else; the server refuses to start when it equals `ARGUS_MINT_MODERATOR_TOKEN` |
+| `ARGUS_MINT_POSTER_TOKEN` | a long random string, set in mint's `.env` and in herald's config. It reads `GET /posts/ready` and records posts, and does nothing else; the server refuses to start when it equals `ARGUS_MINT_MODERATOR_TOKEN` |
 | `ARGUS_MINT_ANCHORS_DIR` | where `argus-mint teasers anchor` keeps each project's anchors and trees (default `anchors`), outside any repository. Back it up with the drafts: a root on-chain is only useful with its tree |
 
 Herald reaches mint server to server (no `Origin`), so CORS doesn't apply. If mint is only on localhost, reach it over an SSH tunnel or the tailnet, as for the Kubo RPC above.

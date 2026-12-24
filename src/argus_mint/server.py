@@ -748,6 +748,7 @@ def create_app(
                 raise HTTPException(422, f"library entry {entry.id} was rendered with {entry.model}")
             if body.loras:
                 raise HTTPException(422, f"library entry {entry.id} is pre-rendered; leave loras empty")
+            # seed is ignored: the entry's seed applies
         elif darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL); pick a library entry")
         if (body.asset is None) == (body.asset_id is None):

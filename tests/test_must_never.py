@@ -302,17 +302,43 @@ def test_the_image_runs_unprivileged():
     assert _unprivileged_problems((ROOT / "Dockerfile").read_text()) == []
 
 
-def test_dockerfile_copy_from_images_are_digest_pinned():
-    """External images pulled by COPY --from=<image> are pinned by immutable @sha256 digest."""
-    ins = _instructions((ROOT / "Dockerfile").read_text())
-    stages = {a.split()[-1] for k, a in ins if k == "FROM" and " AS " in a.upper()}
+def _copy_from_unpinned(text: str) -> list[str]:
+    """COPY/ADD --from values that name an external image without an @sha256 digest.
+
+    A stage index (``--from=0``) and a stage name (Docker names are case-insensitive) are internal.
+    """
+    ins = _instructions(text)
+    stages = {a.split()[-1].lower() for k, a in ins if k == "FROM" and " AS " in a.upper()}
+    bad = []
     for k, a in ins:
         if k not in ("COPY", "ADD"):
             continue
         flags, _ = _copy_parts(a)
         src = flags.get("from")
-        if src and src not in stages:
-            assert re.search(r"@sha256:[0-9a-f]{64}$", src), f"unpinned external image in {k} --from={src}"
+        if not src or src.isdigit() or src.lower() in stages:
+            continue
+        if not re.search(r"@sha256:[0-9a-f]{64}$", src):
+            bad.append(f"unpinned external image in {k} --from={src}")
+    return bad
+
+
+def test_dockerfile_copy_from_images_are_digest_pinned():
+    """External images pulled by COPY --from=<image> are pinned by immutable @sha256 digest."""
+    assert _copy_from_unpinned((ROOT / "Dockerfile").read_text()) == []
+
+
+def test_copy_from_stage_index_and_name_are_internal(monkeypatch, tmp_path):
+    """`--from=0` and a stage name in another case are earlier stages, not unpinned images."""
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12-slim AS Builder\n"
+        "COPY --from=0 /uv /uv\n"
+        "COPY --from=builder /uvx /uvx\n"
+        "FROM python:3.12-slim\n"
+        "COPY --from=ghcr.io/astral-sh/uv:0.13.5@sha256:"
+        "32a7bb39b496babbd997b0a39a4d66c126bdaf5661b302bf6f06abda8deca6ff /uv /uvx /bin/\n"
+    )
+    monkeypatch.setattr("tests.test_must_never.ROOT", tmp_path)
+    test_dockerfile_copy_from_images_are_digest_pinned()
 
 
 GOOD = """FROM python:3.12-slim

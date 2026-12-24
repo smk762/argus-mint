@@ -145,7 +145,7 @@ See [drafts.md](drafts.md) and [review.md](review.md).
 ```
 
 - Give exactly one of `asset` (the asset id is keccak256 of its UTF-8) or `asset_id` (`0x` + 64 hex).
-- Instead of `variables`/`seed`/`model`, give `library: "<entry id>"` to use a pre-rendered portrait; its variables, seed and checkpoint apply.
+- Instead of `variables`/`seed`/`model`, give `library: "<entry id>"` to use a pre-rendered portrait; its variables, seed and checkpoint apply. `variables` and `model` may be left out or must match the entry; `seed` is ignored; `loras` must be empty.
 - Optional: `description` (default: the bio), `external_url`, `style`.
 - The template, frame and bio template are named by id and version, never by path, and must be approved.
 
@@ -153,7 +153,7 @@ Rendering can take a while: the request returns when the draft is made. If every
 
 ### `POST /drafts/{id}/challenge`
 
-`{"action": "review", "approve": true}` for a review, or `{"action": "edit", "edit": {name?, bio?, texts?, style?}}` for an edit. Returns `{message, nonce, expires_at}`. The message is valid for 10 minutes and works once. A review challenge needs the draft `pending` and awaiting the owner; an edit challenge needs it unpublished.
+`{"action": "review", "approve": true}` for a review, or `{"action": "edit", "edit": {name?, bio?, texts?, style?}}` for an edit. Returns `{message, nonce, expires_at}`. The message is valid for 10 minutes and works once. A review challenge needs the draft `pending` and awaiting the owner; an edit challenge needs an unpublished framed card (pending, rejected or approved). A published draft, a teaser, or an unframed card is 409.
 
 ### `POST /drafts/{id}/review`
 
@@ -161,7 +161,7 @@ Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": ""}` w
 
 ### `POST /drafts/{id}/edit`
 
-`{name?, bio?, texts?, style?, message, signature}`: the same fields the edit challenge was issued for. Works on a pending or rejected framed draft, not a published one. Returns the draft with its new image. See [customise.md](customise.md).
+`{name?, bio?, texts?, style?, message, signature}`: the same fields the edit challenge was issued for. Works on an unpublished framed card (pending, rejected or approved), never on a published one, a teaser, or an unframed card (409). Returns the draft with its new image. See [customise.md](customise.md).
 
 ### `POST /drafts/{id}/publish`
 
