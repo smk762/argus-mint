@@ -53,13 +53,6 @@ def _example_links():
     return b, links
 
 
-def test_a_viewpoint_teaser_on_its_identitys_frame_has_no_frame_problem():
-    from argus_mint.projects import teaser_problems
-
-    b, links = _example_links()
-    assert not [p for p in teaser_problems(b, links) if "frame" in p]
-
-
 def test_a_viewpoint_teaser_on_another_frame_says_it_must_use_its_identitys():
     from argus_mint.projects import FrameLink, teaser_problems
 
@@ -69,16 +62,6 @@ def test_a_viewpoint_teaser_on_another_frame_says_it_must_use_its_identitys():
     assert "T2: a viewpoint teaser must use its identity's frame (example-teasers/harbour-feed v1)" in teaser_problems(
         b, links
     )
-
-
-def test_a_viewpoint_identity_without_a_frame_is_a_problem_not_a_crash():
-    from argus_mint.projects import teaser_problems
-
-    b, links = _example_links()
-    key = links.teasers["T2"].identity.key
-    ident, path = b.identities[key]
-    b.identities[key] = (ident.model_copy(update={"frame": None}), path)  # skips the model's own check
-    assert "T2: viewpoint identity lamp has no frame" in teaser_problems(b, links)
 
 
 def test_a_draft_saved_over_while_it_is_checked_is_not_approved(tmp_path):

@@ -56,8 +56,7 @@ def record_decision(path: Path, decision: Decision, *, by: str, today: date, val
     """Write ``decision`` into the file at ``path``; return its new status.
 
     ``validate`` loads the file (``load_template``, ``load_frame``, ``load_bio``) and raises
-    if it is invalid; on failure the original text is put back and :class:`CatalogueError`
-    raised.
+    if it is invalid; the file is then left unchanged and :class:`CatalogueError` raised.
     """
     path = Path(path)
     original = path.read_text(encoding="utf-8")
@@ -81,7 +80,7 @@ def record_decision(path: Path, decision: Decision, *, by: str, today: date, val
     text, found = re.subn(
         r"^status:[ \t]*\w+",
         f"status: {new_status}",
-        original,
+        original if original.endswith("\n") else original + "\n",  # _set_key works on whole lines
         count=1,
         flags=re.MULTILINE,
     )
@@ -116,7 +115,7 @@ def record_guard(path: Path, verdicts: list[dict[str, Any]], *, validate: Callab
             doc["guard"] = verdicts
         _replace_validated(path, _json_text(doc), validate)
         return
-    text = _GUARD_BLOCK.sub("", original).rstrip("\n") + "\n"
+    text = _GUARD_BLOCK.sub("", original + "\n").rstrip("\n") + "\n"
     if verdicts:
         text += yaml.safe_dump({"guard": verdicts}, sort_keys=False, allow_unicode=True, width=float("inf"))
     _replace_validated(path, text, validate)
@@ -136,8 +135,7 @@ def _replace_validated(path: Path, text: str, validate: Callable[[Path], Any]) -
             validate(tmp)
         except Exception as e:
             raise CatalogueError(f"{path.name} did not validate after the edit, so it was left unchanged: {e}") from e
-        if path.exists():  # mkstemp makes the file 0600: keep the original's mode, so its readers still can
-            shutil.copymode(path, tmp)
+        shutil.copymode(path, tmp)  # mkstemp makes the file 0600: keep the original's mode, so its readers still can
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)

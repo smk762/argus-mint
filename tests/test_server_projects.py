@@ -12,6 +12,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from argus_mint.darkroom import DarkroomError
 from argus_mint.server import Settings, create_app
 
 REPO = Path(__file__).resolve().parents[1]
@@ -110,6 +111,32 @@ def test_save_writes_a_draft_and_checks_it(make):
     assert v["sha256"] == hashlib.sha256(LINE["text"].encode()).hexdigest()
 
 
+def test_a_save_replaces_the_file_whole_and_keeps_its_mode(make):
+    c, _, root = make()
+    path = root / "lines" / "tide-v1.yaml"
+    assert _save(c, "line", "tide", 1, LINE).status_code == 200
+    assert path.stat().st_mode & 0o777 == 0o644
+    path.chmod(0o664)
+    text = path.read_text()
+    with path.open() as reader:
+        assert _save(c, "line", "tide", 1, {**LINE, "text": "Changed."}).status_code == 200
+        assert reader.read() == text  # a reader who had it open sees the old file, never part of the new one
+    assert "Changed." in path.read_text() and path.stat().st_mode & 0o777 == 0o664
+
+
+def test_a_failed_text_check_is_a_502_and_changes_nothing(make):
+    class Down(Guard):
+        def check_text(self, text, policy=None):
+            raise DarkroomError("darkroom text check failed: refused")
+
+    c, _, root = make(Down())
+    r = _save(c, "line", "tide", 1, LINE)
+    assert r.status_code == 502 and "text check failed" in r.json()["detail"]
+    assert not (root / "lines" / "tide-v1.yaml").exists()
+    assert _approve(c, "line", "every-boat", 1).status_code == 502
+    assert "status: draft" in (root / "lines" / "every-boat-v1.yaml").read_text()
+
+
 def test_save_needs_the_token_and_refuses_review_fields(make):
     c, _, _ = make()
     assert _save(c, "line", "tide", 1, LINE, auth={}).status_code == 401
@@ -140,17 +167,22 @@ def test_invalid_file_is_refused_and_nothing_is_written(make):
 def test_approved_files_never_change(make):
     c, _, _ = make()
     assert _save(c, "line", "tide", 1, LINE).status_code == 200
-    assert _approve(c, "line", "tide", 1).status_code == 200
+    r = _approve(c, "line", "tide", 1)
+    assert r.status_code == 200 and r.json()["doc"]["approved_by"] == "author"
     r = _save(c, "line", "tide", 1, {**LINE, "text": "Changed."})
     assert r.status_code == 409 and "new version" in r.json()["detail"]
     assert _save(c, "line", "tide", 2, {**LINE, "text": "Changed."}).status_code == 200
 
 
-def test_approval_records_the_reviewer(make):
+def test_a_save_never_replaces_a_file_that_holds_another_item(make):
     c, _, root = make()
     _save(c, "line", "tide", 1, LINE)
-    f = _approve(c, "line", "tide", 1).json()
-    assert f["status"] == "approved" and f["doc"]["approved_by"] == "author"
+    assert _approve(c, "line", "tide", 1).status_code == 200
+    other = (root / "lines" / "tide-v1.yaml").rename(root / "lines" / "other-v1.yaml")
+    before = other.read_text()
+    r = _save(c, "line", "other", 1, LINE)
+    assert r.status_code == 409 and "lines/other-v1.yaml" in r.json()["detail"]
+    assert other.read_text() == before
 
 
 def test_spoiler_holds_approval_by_rule_number(make):
@@ -184,12 +216,14 @@ def test_a_new_project_starts_from_its_project_yaml(make):
 
 
 def test_project_ids_are_checked_before_any_path_is_built(make):
-    c, _, _ = make()
+    c, _, root = make()
+    # A project where each bad id would lead, so only the id check can refuse it.
+    shutil.copy(root / "project.yaml", root.parent.parent)
+    shutil.copytree(root, root.parent / "Bad_Id")
     assert c.get(f"/projects/{PID}").status_code == 200  # a valid id reaches the handler
     # Percent-encoded, so the client can't drop the dot segment and send GET / instead.
     for bad in ("%2E%2E", "Bad_Id"):
         r = c.get(f"/projects/{bad}")
-        # The validator's message quotes the id (repr); the later "no project.yaml" one doesn't.
         assert r.status_code == 404 and r.json()["detail"] in ("no project '..'", "no project 'Bad_Id'"), r.text
 
 

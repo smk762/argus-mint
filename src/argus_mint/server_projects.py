@@ -27,18 +27,20 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
 import structlog
 import yaml
-from argus_cortex.fs import PathRefused, safe_name
+from argus_cortex.fs import PathRefused, safe_name, write_atomic
 from argus_cortex.hashing import sha256_hex
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ValidationError
 
 from argus_mint._codec import hex0x
 from argus_mint.catalogue import CatalogueError, record_decision, record_guard
+from argus_mint.darkroom import DarkroomError
 from argus_mint.frames import frame_files_of
 from argus_mint.projects import (
     REVIEW_KEYS,
@@ -131,6 +133,16 @@ def _file_text(path: Path, obj: BaseModel) -> str:
     return yaml.safe_dump(_doc(obj), sort_keys=False, allow_unicode=True, width=100)
 
 
+def project_bundle(projects_dir: Path, pid: str) -> ProjectBundle:
+    """Load project ``pid``, or raise the 404 or 422 a route answers with."""
+    if not is_id(pid) or not (projects_dir / pid / "project.yaml").is_file():
+        raise HTTPException(404, f"no project {pid!r}")
+    try:
+        return load_bundle(projects_dir / pid)
+    except ProjectError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 def add_project_routes(
     app: FastAPI,
     *,
@@ -150,6 +162,7 @@ def add_project_routes(
     ``vouch(pid, identity)``: why an identity's pinned LoRA may not be approved (no passing
     training run pinned it), or None.
     """
+    bundle = partial(project_bundle, projects_dir)
     can_guard = hasattr(darkroom, "check_text")
     consent = ConsentStore(consent_dir) if consent_dir is not None else None
 
@@ -158,20 +171,6 @@ def add_project_routes(
         now = datetime.now(UTC)
         return [p for ident, _ in b.identities.values() if ident.status != "retired"
                 for p in reference_problems(ident, consent, at=now)]  # fmt: skip
-
-    def project_root(pid: str) -> Path:
-        if not is_id(pid):
-            raise HTTPException(404, f"no project {pid!r}")
-        return projects_dir / pid
-
-    def bundle(pid: str) -> ProjectBundle:
-        root = project_root(pid)
-        if not (root / "project.yaml").is_file():
-            raise HTTPException(404, f"no project {pid}")
-        try:
-            return load_bundle(root)
-        except ProjectError as e:
-            raise HTTPException(422, str(e)) from e
 
     def table(b: ProjectBundle, kind: str) -> dict[tuple[str, int], tuple[Any, Path]]:
         if kind == "project":
@@ -197,7 +196,10 @@ def add_project_routes(
         now = datetime.now(UTC)
         out = []
         for f, text in texts:
-            passed, detail = darkroom.check_text(text, policy=policy)
+            try:
+                passed, detail = darkroom.check_text(text, policy=policy)
+            except DarkroomError as e:
+                raise HTTPException(502, str(e)) from e
             out.append(
                 GuardVerdict(
                     field=f,
@@ -329,7 +331,9 @@ def add_project_routes(
     def save(pid: str, kind: str, item_id: str, version: int, given_doc: dict[str, Any]) -> SavedProjectFile:
         if kind not in KINDS:
             raise HTTPException(404, f"no project file kind {kind!r}")
-        root = project_root(pid)
+        if not is_id(pid):
+            raise HTTPException(404, f"no project {pid!r}")
+        root = projects_dir / pid
         if not is_id(item_id) or version < 1:
             raise HTTPException(422, "an id is lower-case letters, digits and hyphens, and a version is 1 or more")
         if kind in _OWN_ID and item_id != pid:
@@ -375,18 +379,21 @@ def add_project_routes(
                 path = root / "project.yaml"
             else:
                 path = root / spec.subdir / f"{item_id}-v{version}.{spec.ext}"
+                if path.exists():  # a file's name is the author's choice: this one holds another id or version
+                    raise HTTPException(409, f"{path.relative_to(root)} already holds another file; rename it first")
             if path.exists() and not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{path.relative_to(projects_dir)} is not writable on this server")
             original = path.read_text(encoding="utf-8") if path.exists() else None
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(_file_text(path, obj), encoding="utf-8")
+            # By rename, so a concurrent read or a crash never meets half a file.
+            write_atomic(path, _file_text(path, obj), mode=0o644 if original is None else None, preserve_mode=True)
             try:
                 b = load_bundle(root)
             except ProjectError as e:
                 if original is None:
                     path.unlink()
                 else:
-                    path.write_text(original, encoding="utf-8")
+                    write_atomic(path, original, preserve_mode=True)
                 raise HTTPException(422, f"the project wouldn't load with this file, so it wasn't saved: {e}") from e
         saved_obj, saved_path = table(b, kind)[(item_id, version)]
         return SavedProjectFile(

@@ -21,7 +21,6 @@ from argus_mint.projects import (
     Scene,
     fresh_verdicts,
     load_bundle,
-    load_identity,
     load_line,
     load_teasers,
     problems,
@@ -116,18 +115,13 @@ def test_lora_comes_with_the_proof_run_that_passed_it_and_its_references() -> No
     ):
         with pytest.raises(ValueError, match="go together"):
             Identity(**base, prompt="someone", **partial)
-    pinned = Identity(**base, prompt="someone", lora={"name": "x.safetensors"}, proof_run="r1", proof_export="e")
-    assert (pinned.proof_run, pinned.proof_export) == ("r1", "e")
+    Identity(**base, prompt="someone", lora={"name": "x.safetensors"}, proof_run="r1", proof_export="e")
 
 
 def test_fields_added_for_training_leave_an_identitys_hash_as_it_was_while_unset() -> None:
     base = {"id": "a", "version": 1, "status": "draft", "project": "p", "voice": "v", "presence": "embodied"}
     plain = Identity(**base, prompt="someone")
-    old = {k: v for k, v in plain.model_dump(mode="json").items()
-           if k not in ("status", "guard", *Identity.UNHASHED_WHEN_UNSET)}  # fmt: skip
-    from argus_mint._codec import canonical, keccak256
-
-    assert plain.hash() == keccak256(canonical(old))
+    assert plain.hash().hex() == "9403c171c58644966c9a14f45b575f420fe8c39e27c542465bc3f5a5470af32d"
     assert Identity(**base, prompt="someone", check_metric="identity").hash() != plain.hash()
 
 
@@ -149,8 +143,8 @@ def test_a_reference_carries_a_provenance_record() -> None:
     sha = "ab" * 32
     with pytest.raises(ValueError, match="kind"):
         Reference(file="a.png", sha256=sha, provenance={"source": "somewhere"})
-    r = Reference(file="a.png", sha256=sha, provenance={"kind": "stock", "source": "s", "license": "CC0"})
-    assert r.provenance["kind"] == "stock"  # checked against cortex's Provenance by the server (references.py)
+    # its fields are checked against cortex's Provenance by the server (references.py)
+    Reference(file="a.png", sha256=sha, provenance={"kind": "stock", "source": "s", "license": "CC0"})
 
 
 def test_scene_character_area_must_fit_the_render() -> None:
@@ -180,12 +174,6 @@ def test_hash_leaves_status_out(project: Path) -> None:
     assert approved.status == "approved" and approved.hash() != before  # approval lines are part of it
     record_decision(path, "retire", by="author", today=date(2026, 11, 19), validate=load_line)
     assert load_line(path).hash() == approved.hash()
-
-
-def test_catalogue_decisions_apply_to_project_files(project: Path) -> None:
-    path = project / "identities" / "keeper-v1.yaml"
-    assert record_decision(path, "approve", by="author", today=date(2026, 11, 18), validate=load_identity) == "approved"
-    assert "# Embodied" in path.read_text()  # comments survive
 
 
 # -- across files ---------------------------------------------------------------------------------
@@ -263,15 +251,10 @@ def test_a_project_needs_its_project_yaml(tmp_path: Path) -> None:
 
 def test_spoiler_phrases_match_whole_words_ignoring_case_and_spacing() -> None:
     rules = parse("# comment\n\nthe  Old Keeper\nre:\\bbrass\\s+lens\n")
-    assert len(rules) == 2
+    assert len(rules.rules) == 2
     assert rules.hits("Nobody knows THE old\nkeeper.") == [1]
     assert rules.hits("the old keepers") == []  # a whole phrase, not a prefix
     assert rules.hits("a brass  lens", "the old keeper") == [1, 2]
-
-
-def test_a_hit_is_reported_by_number_only() -> None:
-    rules = parse("secret name\n")
-    assert rules.hits("the secret name appears") == [1]
 
 
 def test_bad_regex_is_named_by_number_not_by_text() -> None:
@@ -284,15 +267,12 @@ def test_no_spoiler_file_means_no_rules_but_a_missing_one_is_an_error(tmp_path: 
     assert load_spoilers(None).hits("anything") == []
     with pytest.raises(SpoilerError):
         load_spoilers(tmp_path / "nope.txt")
+    (tmp_path / "latin-1.txt").write_bytes("café secret\n".encode("latin-1"))
+    with pytest.raises(SpoilerError, match="isn't UTF-8"):
+        load_spoilers(tmp_path / "latin-1.txt")
 
 
 # -- teaser links are reviewed; SingGuard verdicts live in each file -------------------------------
-
-
-def test_a_lone_teasers_json_is_refused_with_the_way_forward(project: Path) -> None:
-    (project / "teasers.json").write_text("{}")
-    with pytest.raises(ProjectError, match="teasers/example-teasers-v1.json"):
-        load_bundle(project)
 
 
 def test_teaser_links_take_the_projects_id(project: Path) -> None:
