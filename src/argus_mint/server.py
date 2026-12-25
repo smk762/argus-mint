@@ -340,7 +340,12 @@ def create_app(
     def signer_configured() -> bool:
         if signer is not None:
             return True
-        return keystore_path(cfg.account).is_file() if cfg.account else bool(os.environ.get(KEY_ENV, "").strip())
+        if not cfg.account:
+            return bool(os.environ.get(KEY_ENV, "").strip())
+        try:
+            return keystore_path(cfg.account).is_file()
+        except (OSError, RuntimeError):  # a directory it can't search, or an unknown ~user: no signer
+            return False
 
     writable = not cfg.read_only
     has_token = bool(cfg.moderator_token)

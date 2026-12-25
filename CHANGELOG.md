@@ -15,7 +15,7 @@ All notable changes to this project are documented here. Versions come from git 
 - **More settings stop startup when they are wrong:** an unrecognised `ARGUS_MINT_READ_ONLY` or
   `ARGUS_MINT_AUTO_MODERATE` (`on` and `off` now work; `on` used to leave the server writable), a voucher TTL of zero
   or less, a `ARGUS_MINT_SIWE_DOMAIN` that isn't `host[:port]`, a `ARGUS_MINT_SIWE_URI` that isn't a URI, and a
-  blocklist term that can never match.
+  blocklist term that can never match, or that is one or two characters once its punctuation is dropped (`c++`).
 - **A template is refused** if `sampling_by_family` or `negative_by_family` names a family none of its checkpoints are
   in. Run `argus-mint templates` on your own templates first.
 

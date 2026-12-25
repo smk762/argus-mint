@@ -37,3 +37,9 @@ def test_a_term_matches_however_it_is_written(term, text):
 def test_a_term_that_can_never_match_is_refused():
     with pytest.raises(ValueError, match="can never match"):
         WordFilter(["fine", "!!!"])
+
+
+@pytest.mark.parametrize("term", ["c++", "A+", "18+"])
+def test_a_term_that_would_shrink_to_a_letter_or_two_is_refused(term):
+    with pytest.raises(ValueError, match="too short without their punctuation"):
+        WordFilter(["fine", term])

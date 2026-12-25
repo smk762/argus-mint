@@ -57,6 +57,9 @@ class WordFilter:
         # words it looks ahead.
         lines = [" ".join(t.lower().split()) for t in extra_terms or []]
         terms = {t: t.strip("".join(set(t) - ALLOWED_CHARACTERS)) for t in lines if t and not t.startswith("#")}
+        # "c++" would be stored as "c" and hold every "vitamin C".
+        if short := [line for line, term in terms.items() if term != line and 0 < len(term) <= 2]:
+            raise ValueError(f"these blocklist terms are too short without their punctuation: {short}")
         self._filter.add_censor_words(list(terms.values()))
         breaks = (sum(c not in ALLOWED_CHARACTERS for c in term) for term in terms.values())
         self._filter.MAX_NUMBER_COMBINATIONS = max([self._filter.MAX_NUMBER_COMBINATIONS, *breaks])

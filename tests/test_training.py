@@ -937,6 +937,15 @@ def test_caption_refuses_an_image_lens_left_out(world):
     assert "lens didn't caption" in v["record"]["runs"][-1]["error"]
 
 
+def test_caption_refuses_an_export_with_an_image_missing(world):
+    _, _, exports, _ = world
+    c, sib, _ = make(world, upto=2)
+    export = exports / c.get(URL).json()["record"]["selection"]["train_export"]
+    next(f for f in export.iterdir() if f.suffix == ".png").unlink()
+    v = step(c, "caption", expect="failed")
+    assert "the training export has" in v["record"]["runs"][-1]["error"] and sib["lens"].calls == []
+
+
 def test_refusals_before_anything_runs(world):
     tmp_path, root, exports, loras = world
     siblings: list[Any] = []

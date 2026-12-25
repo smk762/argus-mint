@@ -375,6 +375,26 @@ def test_must_never_proof_down_lets_a_teaser_through(serve):
     assert c.post("/drafts/nope/identity-check", headers=AUTH).status_code == 404
 
 
+def test_a_rerun_refuses_images_or_files_other_than_the_drafts_own(serve, world, tmp_path):
+    root, _frames, _store = world
+    c = serve(Proof())
+    d = c.post(f"/projects/{PID}/teasers/T1/draft", json={"to": OWNER}, headers=AUTH).json()
+    url = f"/drafts/{d['id']}/identity-check"
+    [art] = (tmp_path / "drafts").rglob(f"{d['id']}/art.png")
+    before = art.read_bytes()
+    art.write_bytes(before + b"x")
+    r = c.post(url, headers=AUTH)
+    assert r.status_code == 409 and "images on disk differ" in r.json()["detail"]
+    art.write_bytes(before)
+    ref = d["draft"]["teaser"]["scene"]
+    [scene] = [f for f in (root / "scenes").iterdir() if yaml.safe_load(f.read_text())["id"] == ref["id"]]
+    doc = yaml.safe_load(scene.read_text())
+    doc["character_area"]["x"] += 8
+    scene.write_text(yaml.safe_dump(doc))
+    r = c.post(url, headers=AUTH)
+    assert r.status_code == 409 and "isn't the file this teaser was made from" in r.json()["detail"]
+
+
 def test_without_auto_moderation_the_check_is_recorded_and_the_moderator_decides(serve):
     c = serve(Proof(0.3))
     r = c.post(f"/projects/{PID}/teasers/T1/draft", json={"to": OWNER}, headers=AUTH)

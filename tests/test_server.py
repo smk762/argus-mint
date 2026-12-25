@@ -401,6 +401,9 @@ def test_publish_is_offered_only_with_a_signer_that_is_there(tmp_path, monkeypat
     assert offered(account="deployer") is False  # the account comes first, and there is no such keystore
     (tmp_path / "deployer").write_text("{}")
     assert offered(account="deployer") is True
+    # A path that can't even be checked is no signer; the other capabilities are still served.
+    assert offered(account="~no-such-user-here/key") is False
+    assert offered(account="x" * 300) is False
 
 
 def test_a_port_that_does_not_speak_http_is_a_backend_that_is_down():
