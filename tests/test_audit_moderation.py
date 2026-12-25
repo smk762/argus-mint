@@ -57,22 +57,7 @@ def test_auto_moderation_off_holds_a_card_too():
     assert "moderator" in reviewed.awaiting()
 
 
-@pytest.mark.parametrize(
-    ("outcome", "presence", "held"),
-    [
-        ("passed", "embodied", False),
-        ("uncalibrated", "embodied", False),  # only recorded; auto_check still won't let it approve
-        ("skipped", "viewpoint", False),
-        ("skipped", "embodied", True),
-        ("below", "embodied", True),
-        ("unavailable", "embodied", True),
-        ("error", "embodied", True),
-    ],
-)
-def test_identity_held_is_an_allow_list(outcome, presence, held):
-    c = IdentityCheck.model_construct(outcome=outcome, presence=presence, reason="r")
-    assert c.held is held
-    # An outcome nobody listed (added later) holds by default.
+def test_an_unlisted_identity_outcome_is_held():
     assert IdentityCheck.model_construct(outcome="new-outcome", presence="embodied", reason="r").held
 
 

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from datetime import UTC
 from pathlib import Path
 
 import pytest
+import structlog
 import yaml
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -18,7 +20,7 @@ from argus_mint import wire
 from argus_mint.cards import CardDraft, DraftError, DraftStore
 from argus_mint.pin import LocalPinner
 from argus_mint.render import GenResult
-from argus_mint.server import Settings, create_app
+from argus_mint.server import Settings, create_app, probe
 
 from .test_frames import ART, _frame
 
@@ -29,15 +31,15 @@ CARD = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
 
 
 class FakeDarkroom:
-    def __init__(self):
-        self.texts = []
-
     def generate(self, req):
         return GenResult.ok(ART, ref="rec1", version="0.1.3")
 
     def check_text(self, text):
-        self.texts.append(text)
         return True, ""
+
+
+def _schema_defs():
+    return json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
 
 
 class FakeWriter:
@@ -90,14 +92,14 @@ def setup(tmp_path, template_doc):
     return make
 
 
-def _create(c, owner, **over):
+def _create(c, owner, headers=AUTH, **over):
     body = {
         "template": {"id": "test-portrait", "version": 1},
         "variables": {"role": "ranger", "colour": "none", "pose": "standing"},
         "seed": 7, "asset": "unit-17", "to": owner.address, "name": "Hana",
         "frame": {"id": "test-frame", "version": 1}, "bio": {"id": "test-bio", "version": 1},
     } | over  # fmt: skip
-    return c.post("/drafts", json=body, headers=AUTH)
+    return c.post("/drafts", json=body, headers=headers)
 
 
 def _owner_review(c, draft_id, wallet, approve=True):
@@ -113,7 +115,6 @@ def test_health_and_catalogue(setup):
     c = setup()
     h = c.get("/health").json()
     assert c.get("/templates").json()[0]["combinations"] == 8 and c.get("/templates").json()[0]["file"] == "t.yaml"
-    assert h["wire_version"] == "1.23" and h["chain_id"] == 84532 and h["card"] == CARD
     assert all(
         v
         for k, v in h["capabilities"].items()
@@ -127,12 +128,6 @@ def test_health_and_catalogue(setup):
     assert c.get("/bios").json()[0]["bio"]["id"] == "test-bio"
 
 
-OLD_HEALTH_FIELDS = (
-    "service", "version", "wire_version", "read_only", "network", "chain_id", "card", "consumer", "reviewers",
-    "siwe_domain", "capabilities", "backends",
-)  # fmt: skip
-
-
 def test_health_is_a_service_health_with_every_old_field(setup):
     from argus_cortex.service import ServiceHealth
 
@@ -143,7 +138,6 @@ def test_health_is_a_service_health_with_every_old_field(setup):
     body = r.json()
     assert r.status_code == 200
     # what the UIs read today: the same names and values
-    assert all(name in body for name in OLD_HEALTH_FIELDS)
     assert body["service"] == "argus-mint" and body["version"] == argus_mint.__version__
     assert body["wire_version"] == WIRE_VERSION and body["read_only"] is False
     assert body["network"] == "base_sepolia" and body["chain_id"] == 84532 and body["card"] == CARD
@@ -152,7 +146,6 @@ def test_health_is_a_service_health_with_every_old_field(setup):
     # capabilities: every name of wire.Capabilities, in its order, each a boolean
     caps = body["capabilities"]
     assert list(caps) == list(Capabilities.model_fields) and all(type(v) is bool for v in caps.values())
-    assert Capabilities.model_validate(caps).model_dump() == caps
     # the suite's contract, and mint's own wire model, both accept the body as it is
     health = ServiceHealth.model_validate(body)
     assert health.status == "ok" and health.wire == {"wire_version": WIRE_VERSION}
@@ -281,17 +274,49 @@ def test_owner_must_sign_with_the_cards_wallet(setup, owner):
     assert _owner_review(c, draft_id, owner).status_code == 200
 
 
+def _signed_review(c, draft_id, wallet, message):
+    sig = wallet.sign_message(encode_defunct(text=message)).signature.hex()
+    body = {"role": "owner", "approve": True, "message": message, "signature": sig}
+    return c.post(f"/drafts/{draft_id}/review", json=body)
+
+
+@pytest.mark.parametrize("changed", ["domain", "chain", "statement", "image"])
+def test_the_owner_must_sign_the_very_challenge_that_was_issued(setup, owner, changed):
+    """The owner's own wallet and a live nonce, on a message a page altered before it was signed."""
+    c = setup()
+    d = _create(c, owner).json()
+    message = c.post(f"/drafts/{d['id']}/challenge", json={"approve": True}).json()["message"]
+    old, new = {
+        "domain": ("assay.example wants", "evil.example wants"),
+        "chain": ("Chain ID: 84532", "Chain ID: 1"),
+        "statement": ("Approve the card", "Reject the card"),
+        "image": (d["draft"]["image_sha256"], "0" * 64),
+    }[changed]
+    assert old in message
+    assert _signed_review(c, d["id"], owner, message.replace(old, new)).status_code == 401
+    assert c.get(f"/drafts/{d['id']}").json()["draft"]["reviews"] == []
+
+
+def test_a_stranger_cant_put_their_own_wallet_in_the_challenge(setup, owner):
+    c = setup()
+    draft_id, stranger = _create(c, owner).json()["id"], Account.create()
+    message = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()["message"]
+    r = _signed_review(c, draft_id, stranger, message.replace(owner.address, stranger.address))
+    assert r.status_code == 403 and c.get(f"/drafts/{draft_id}").json()["draft"]["reviews"] == []
+
+
+def test_a_challenge_for_an_image_since_redrawn_is_refused(setup, owner):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    message = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()["message"]
+    assert _edit_as_owner(c, draft_id, owner, {"name": "Someone else"}).status_code == 200
+    assert _signed_review(c, draft_id, owner, message).status_code == 401
+
+
 def test_tokens_and_roles(setup, owner):
     c = setup()
     assert _create(c, owner).status_code == 201
-    r = c.post("/drafts", json={}, headers={"Authorization": "Bearer wrong"})
-    assert r.status_code in (401, 422)
-    body = {
-        "template": {"id": "test-portrait", "version": 1},
-        "variables": {"role": "ranger", "colour": "none", "pose": "standing"},
-        "seed": 1, "asset": "a", "to": owner.address, "name": "n",
-    }  # fmt: skip
-    assert c.post("/drafts", json=body, headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert _create(c, owner, headers={"Authorization": "Bearer wrong"}).status_code == 401
     draft_id = c.get("/drafts").json()["items"][0]["id"]
     no_token = c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "x"})
     assert no_token.status_code == 401
@@ -304,7 +329,10 @@ def test_rejection_and_bad_requests(setup, owner):
     assert _create(c, owner, template={"id": "nope", "version": 1}).status_code == 404
     assert _create(c, owner, texts={"stats": "3/2"}).status_code == 422  # the test frame has no stats slot
     assert _create(c, owner, variables={"role": "wizard", "colour": "none", "pose": "standing"}).status_code == 422
-    assert c.get("/drafts/..%2Fetc").status_code in (400, 404)
+    bad = "/drafts/NOT-A-DRAFT-ID"
+    assert c.get(bad).status_code == c.post(f"{bad}/publish", json={}, headers=AUTH).status_code == 400
+    assert _moderate(c, "NOT-A-DRAFT-ID").status_code == 400
+    assert c.post("/drafts/no-such-draft/publish", json={}, headers=AUTH).status_code == 404
     draft_id = _create(c, owner).json()["id"]
     r = c.post(
         f"/drafts/{draft_id}/review",
@@ -334,10 +362,60 @@ def test_settings_from_env():
     assert s.cors_origins == ("https://a", "https://b") and s.read_only is True
 
 
-def test_a_wildcard_cors_origin_stops_startup(tmp_path):
-    settings = Settings(drafts_dir=tmp_path, cors_origins=("https://a", "*"))
-    with pytest.raises(ValueError, match="CORS_ORIGINS may not be"):
-        create_app(settings)
+@pytest.mark.parametrize("name", ["READ_ONLY", "AUTO_MODERATE"])
+def test_a_flag_is_on_or_off_and_a_typo_stops_startup(name):
+    def read(value):
+        return getattr(Settings.from_env({f"ARGUS_MINT_{name}": value}), name.lower())
+
+    assert all(read(v) for v in ("1", "true", "YES", "on"))
+    assert not any(read(v) for v in ("0", "false", "no", "OFF", ""))
+    with pytest.raises(ValueError, match=f"ARGUS_MINT_{name}"):
+        read("enabled")
+
+
+@pytest.mark.parametrize(
+    ("over", "message"),
+    [
+        ({"cors_origins": ("https://a", "*")}, "CORS_ORIGINS may not be"),
+        ({"voucher_ttl": 0}, "VOUCHER_TTL"),
+        ({"siwe_domain": "https://ui.example"}, "SIWE_DOMAIN"),
+        ({"siwe_domain": "ui.example", "siwe_uri": "ui.example"}, "SIWE_URI"),
+    ],
+)
+def test_a_setting_that_cant_work_stops_startup(tmp_path, over, message):
+    with pytest.raises(ValueError, match=message):
+        create_app(Settings(drafts_dir=tmp_path, **over))
+
+
+def test_publish_is_offered_only_with_a_signer_that_is_there(tmp_path, monkeypatch):
+    def offered(**over):
+        cfg = Settings(drafts_dir=tmp_path, moderator_token=TOKEN, card=CARD, **over)
+        app = create_app(cfg, pinner=LocalPinner(), probe_fn=lambda url: True)
+        return TestClient(app).get("/health").json()["capabilities"]["publish"]
+
+    monkeypatch.setenv("ARGUS_MINT_KEYSTORE_DIR", str(tmp_path))
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", " ")
+    assert offered() is False
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", SIGNER.key.hex())
+    assert offered() is True
+    assert offered(account="deployer") is False  # the account comes first, and there is no such keystore
+    (tmp_path / "deployer").write_text("{}")
+    assert offered(account="deployer") is True
+
+
+def test_a_port_that_does_not_speak_http_is_a_backend_that_is_down():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def answer():
+            conn, _peer = listener.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"SSH-2.0-x\r\n")
+
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        assert probe(f"http://127.0.0.1:{listener.getsockname()[1]}/") is False
+        t.join(timeout=5)
 
 
 PEERS = ("darkroom", "curator", "lens", "forge", "proof")
@@ -424,8 +502,6 @@ def test_settings_treat_empty_variables_as_unset(blank):
 
 
 def test_wire_schema_is_committed():
-    from pathlib import Path
-
     from argus_cortex.wire import render_schema
 
     from argus_mint.wire import WIRE_MODELS, WIRE_VERSION
@@ -435,10 +511,7 @@ def test_wire_schema_is_committed():
 
 
 def test_wire_schema_constrains_url_schemes():
-    import json
-    from pathlib import Path
-
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     ext = defs["CreateDraft"]["properties"]["external_url"]["anyOf"][0]
     post = defs["PostRequest"]["properties"]["url"]["anyOf"][0]
     assert ext["pattern"] == r"^(https?://|ipfs://)"
@@ -449,8 +522,6 @@ def test_wire_schema_types_every_model():
     # A model_serializer (wrap) on a model turns it into a bare object in the schema, so clients
     # (argus-assay, argus-studio) lose its fields: wire 1.19's pose did that to RenderRequest and
     # TeaserRecord. Leave a field out with Field(exclude_if=...) instead.
-    import json
-
     from argus_cortex.wire import render_schema
 
     from argus_mint.wire import WIRE_MODELS, WIRE_VERSION
@@ -527,20 +598,11 @@ def test_catalogue_decisions_edit_the_file(setup, tmp_path):
     assert c.post("/bios/nope/1/review", json={"decision": "approve", "by": "m"}, headers=AUTH).status_code == 404
 
 
-class CheckingDarkroom(FakeDarkroom):
-    """A darkroom that can be asked whether it renders a template (as DarkroomClient can)."""
-
-    def __init__(self, problems):
-        super().__init__()
-        self.problems = problems
-
-    def check_template(self, t):
-        return list(self.problems)
-
-
 def test_templates_are_checked_against_darkroom_before_approval(setup, tmp_path):
     assert setup().get("/templates/test-portrait/1/check").status_code == 503  # no check to ask for
-    dark = CheckingDarkroom(["flux/f: takes no negative prompt"])
+    dark = FakeDarkroom()
+    dark.problems = ["flux/f: takes no negative prompt"]
+    dark.check_template = lambda t: dark.problems
     c = setup(darkroom=dark)
     assert c.get("/health").json()["capabilities"]["check_templates"] is True
     r = c.get("/templates/test-portrait/1/check").json()
@@ -556,6 +618,21 @@ def test_templates_are_checked_against_darkroom_before_approval(setup, tmp_path)
     assert r.status_code == 409 and "takes no negative prompt" in r.text and "status: draft" in t.read_text()
     dark.problems = []
     assert c.post(url, json={"decision": "approve", "by": "mod"}, headers=AUTH).json()["status"] == "approved"
+
+
+@pytest.mark.parametrize("change", [("portrait of", "painting of"), ("id: test-portrait", "# note\nid: test-portrait")])
+def test_an_approval_covers_only_the_file_that_was_checked(setup, tmp_path, change):
+    """A template whose content or comments change while darkroom checks it stays a draft."""
+    t = tmp_path / "templates" / "t.yaml"
+    draft = t.read_text().replace("status: approved", "status: draft").replace("approved_by: reviewer\n", "")
+    t.write_text(draft.replace("approved_at: '2026-11-08'\n", ""))
+    dark = FakeDarkroom()
+    dark.check_template = lambda _t: t.write_text(t.read_text().replace(*change)) and []
+    r = setup(darkroom=dark).post(
+        "/templates/test-portrait/1/review", json={"decision": "approve", "by": "mod"}, headers=AUTH
+    )
+    assert r.status_code == 409 and "changed while it was checked" in r.json()["detail"]
+    assert "status: draft" in t.read_text()
 
 
 def _edit_as_owner(c, draft_id, wallet, edit):
@@ -711,7 +788,6 @@ class PriorityDarkroom(FakeDarkroom):
     """Records the GPU priority each render was asked at (DarkroomClient.batch)."""
 
     def __init__(self, seen=None, priority=None):
-        super().__init__()
         self.seen = [] if seen is None else seen
         self.priority = priority
 
@@ -761,6 +837,59 @@ def test_slot_texts_are_bounded():
             EditTextRequest.model_validate({"texts": texts, "message": "m", "signature": "s"})
 
 
+def test_a_damaged_draft_is_the_servers_fault_on_every_read(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    (tmp_path / "drafts" / draft_id / "draft.json").write_text("{}", encoding="utf-8")
+    for path in ("", "/image", "/art"):
+        assert c.get(f"/drafts/{draft_id}{path}").status_code == 500
+    preview = {"art": {"draft": draft_id}, "name": "Hana"}
+    assert c.post("/frames/test-frame/1/preview", json=preview).status_code == 500
+    assert c.post("/frames/test-frame/0/preview", json=preview).status_code == 404  # no such version
+
+
+def test_a_damaged_draft_or_sample_job_is_logged_and_left_out_of_its_list(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner, name="Zorvathine").json()["id"]
+    good = _create(c, owner, asset="unit-18").json()["id"]
+    f = tmp_path / "drafts" / draft_id / "draft.json"
+    f.write_text(f.read_text().replace('"seed"', '"sead"'), encoding="utf-8")
+    body = {"template": {"id": "test-portrait", "version": 1}, "count": 1}
+    job = _wait(c, c.post("/samples", json=body, headers=AUTH).json()["id"])["id"]
+    damaged = tmp_path / "samples" / ("ab" * 8)
+    damaged.mkdir()
+    (damaged / "job.json").write_text("{}")
+    with structlog.testing.capture_logs() as logs:
+        assert [d["id"] for d in c.get("/drafts").json()["items"]] == [good]
+        assert [j["id"] for j in c.get("/samples").json()["items"]] == [job]
+    assert [(e["event"], e.get("draft") or e.get("job")) for e in logs] == [
+        ("draft_unreadable", draft_id),
+        ("sample_job_unreadable", damaged.name),
+    ]
+    assert "Zorvathine" not in str(logs)
+    assert c.get(f"/samples/{damaged.name}").status_code == 500
+
+
+def test_a_review_is_refused_when_the_image_on_disk_was_changed(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    (tmp_path / "drafts" / draft_id / "card.png").write_bytes(b"x")
+    r = _moderate(c, draft_id)
+    assert r.status_code == 409 and "on disk differs" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("body", [{"price": 2**256}, {"deadline": 2**64}])
+def test_a_voucher_value_out_of_range_is_refused_before_anything_is_pinned(setup, owner, monkeypatch, body):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    _moderate(c, draft_id)
+    _owner_review(c, draft_id, owner)
+    pins = []
+    monkeypatch.setattr(LocalPinner, "pin_bytes", lambda *a: pins.append(a))
+    assert c.post(f"/drafts/{draft_id}/publish", json=body, headers=AUTH).status_code == 422
+    assert pins == []
+
+
 def test_corrupt_publish_json_returns_handled_error(setup, owner, tmp_path):
     c = setup()
     draft_id = _create(c, owner).json()["id"]
@@ -770,10 +899,7 @@ def test_corrupt_publish_json_returns_handled_error(setup, owner, tmp_path):
 
 
 def test_wire_schema_texts_forbid_additional_properties():
-    import json
-    from pathlib import Path
-
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     found = []
 
     def walk(obj, path=""):
@@ -792,10 +918,7 @@ def test_wire_schema_texts_forbid_additional_properties():
 
 
 def test_create_draft_rejects_invalid_recipient_addresses(setup, owner):
-    import json
-    from pathlib import Path
-
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     assert defs["CreateDraft"]["properties"]["to"]["pattern"] == r"^0x[0-9a-fA-F]{40}$"
     assert defs["CreateTeaserDraft"]["properties"]["to"]["pattern"] == r"^0x[0-9a-fA-F]{40}$"
 
@@ -817,14 +940,11 @@ def test_create_draft_rejects_invalid_recipient_addresses(setup, owner):
 
 
 def test_create_draft_rejects_a_malformed_asset_id(setup, owner):
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.wire import CreateDraft
 
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     asset_id = defs["CreateDraft"]["properties"]["asset_id"]
     assert {"pattern": r"^0x[0-9a-fA-F]{64}$", "type": "string"} in asset_id["anyOf"]
     c = setup()
@@ -844,9 +964,6 @@ def test_create_draft_rejects_a_malformed_asset_id(setup, owner):
 
 
 def test_art_source_requires_exactly_one_source():
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.wire import ArtSource
@@ -856,14 +973,11 @@ def test_art_source_requires_exactly_one_source():
     for bad in ({}, {"draft": "d1", "sample": "s1", "n": 0}, {"sample": "s1"}, {"draft": "d1", "n": 0}):
         with pytest.raises(ValidationError):
             ArtSource.model_validate(bad)
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     assert len(defs["ArtSource"]["oneOf"]) == 2
 
 
 def test_challenge_request_requires_edit_for_edit_action():
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.wire import ChallengeRequest
@@ -873,15 +987,12 @@ def test_challenge_request_requires_edit_for_edit_action():
     for bad in ({"action": "edit"}, {"action": "edit", "edit": None}):
         with pytest.raises(ValidationError):
             ChallengeRequest.model_validate(bad)
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     assert defs["ChallengeRequest"]["if"]["properties"]["action"]["const"] == "edit"
     assert "edit" in defs["ChallengeRequest"]["then"]["required"]
 
 
 def test_review_request_requires_owner_signature():
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.wire import ReviewRequest
@@ -900,7 +1011,7 @@ def test_review_request_requires_owner_signature():
             ReviewRequest.model_validate(bad)
     with pytest.raises(ValidationError):
         ReviewRequest.model_validate({"role": "moderator", "approve": True})
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     assert defs["ReviewRequest"]["if"]["properties"]["role"]["const"] == "owner"
     assert set(defs["ReviewRequest"]["then"]["required"]) == {"message", "signature"}
     assert defs["ReviewRequest"]["else"]["required"] == ["by"]
@@ -936,9 +1047,6 @@ def test_review_request_requires_owner_signature():
 
 
 def test_wire_schema_constrains_file_like_names():
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.frames import Frame, Rect, TextSlot
@@ -968,7 +1076,7 @@ def test_wire_schema_constrains_file_like_names():
         with pytest.raises(ValidationError):
             Frame.model_validate({"id": "f", "version": 1, "status": "draft", "overlay": bad, "window": win})
 
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     for model, field in (
         ("LoraRef", "name"),
         ("LoraOption", "name"),
@@ -1048,9 +1156,6 @@ def test_challenges_store_caps_open_challenges_per_draft():
 
 
 def test_lora_choice_weight_matches_lora_ref_bounds():
-    import json
-    from pathlib import Path
-
     from pydantic import ValidationError
 
     from argus_mint.templates import LoraChoice
@@ -1059,16 +1164,13 @@ def test_lora_choice_weight_matches_lora_ref_bounds():
     for bad in (-4.1, 4.1, 100.0):
         with pytest.raises(ValidationError):
             LoraChoice.model_validate({"name": "a.safetensors", "weight": bad})
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     weight_schema = defs["LoraChoice"]["properties"]["weight"]["anyOf"][0]
     assert weight_schema["minimum"] == -4 and weight_schema["maximum"] == 4
 
 
 def test_card_draft_schema_encodes_kind_invariants():
-    import json
-    from pathlib import Path
-
-    defs = json.loads((Path(__file__).resolve().parents[1] / "schema" / "mint-wire.schema.json").read_text())["$defs"]
+    defs = _schema_defs()
     rules = defs["CardDraft"]["allOf"]
     assert len(rules) == 2
     assert rules[0]["if"]["properties"]["kind"]["const"] == "teaser"

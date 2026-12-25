@@ -1,27 +1,6 @@
 """``argus-mint serve``: the card workflow over HTTP, for argus-studio and argus-assay.
 
-=====================================  =============================================================================
-``GET  /health``                       version, wire version, network, Card, capabilities, which backends answer
-``GET  /templates`` ``/frames`` ``/bios``  the reviewed files (every status), with their hashes
-``GET  /frames/{id}/{version}/overlay``  a frame's overlay PNG
-``GET  /drafts``                       newest first; ``?status=pending|approved|rejected|published``, paged
-``GET  /drafts/{id}``                  the draft, its status, and the publish result once published
-``GET  /drafts/{id}/image`` ``/art``   the card image (what reviewers approve) and the unframed render
-``POST /drafts``                       render, write the bio, frame: a new pending draft (moderator token)
-``POST /drafts/{id}/challenge``        the SIWE message the owner signs to approve or reject
-``POST /drafts/{id}/review``           a decision: moderator by token, owner by signed challenge
-``POST /drafts/{id}/publish``          pin and sign an approved draft (moderator token)
-``POST /drafts/{id}/edit``             the owner changes the card's text or style: redrawn, reviewed again
-``GET  /library``  ``/library/{id}/image``  pre-rendered portraits (and thumbnails), for drafts without a GPU
-``POST /samples`` ``GET /samples[/{id}]``  sample cards of a draft template/frame/bio, as background jobs
-``GET  /samples/{id}/{n}/art|framed``  a sample's images (local only: never pinned, signed or minted)
-``POST /frames/{id}/{version}/preview``  a frame (any status) on a draft's or sample's art, as a PNG
-``POST /frames/{id}/{version}/layout``   where each line of text goes, for a browser's SVG preview
-``GET  /frames/{id}/{version}/fonts/…``  the fonts a frame names, for that preview
-``POST /{templates,frames,bios}/{id}/{version}/review``  approve a draft or retire an approved file
-``GET  /posts/ready``  ``POST /drafts/{id}/posted``  approved teasers to post, and recording a post
-``…/projects/{id}/identities/{identity}/{version}/training[/{step}]``  train an identity's LoRA (server_training)
-=====================================  =============================================================================
+Routes: docs/api.md.
 
 Who may do what: the moderator token (``ARGUS_MINT_MODERATOR_TOKEN``) creates drafts, reviews
 as the moderator and publishes. The owner reviews by signing an EIP-4361 message with the
@@ -34,8 +13,9 @@ Writes from any other browser origin are refused (cortex's ``WriteGuard``: CORS 
 a write boundary), and with ``ARGUS_MINT_READ_ONLY=1`` every write is refused. The server binds to localhost by default.
 
 State a deployment should know: open owner challenges live in memory (single use, ten minutes),
-so a restart voids them. Samples and background jobs run on one background thread and are never
-pinned; a job a restart left queued or running reads as failed. Approving a catalogue file
+so a restart voids them. Samples, teaser backgrounds and training steps each run one at a time on
+their own background thread, and samples and backgrounds are never pinned; a job a restart left
+queued or running reads as failed. Approving a catalogue file
 rewrites its YAML (``catalogue``), so the served directories must be writable, and the approval
 leaves a file change to commit.
 """
@@ -43,7 +23,7 @@ leaves a file change to commit.
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import http.client
 import math
 import os
 import queue
@@ -54,27 +34,28 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import structlog
+from argus_cortex.auth import check_bearer
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
-from argus_cortex.server import WriteGuard, constant_refuse, cross_site_refuse
+from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from starlette.convertors import Convertor, register_url_convertor
+from starlette.convertors import PathConvertor, register_url_convertor
 
 import argus_mint
 from argus_mint import gpu, networks, siwe
-from argus_mint._codec import canonical, hex0x, keccak256, to_bytes32
+from argus_mint._codec import UINT64_MAX, UINT256_MAX, canonical, hex0x, keccak256, to_bytes32
 from argus_mint.bios import BioError, BioFailed, BioTemplate, ChatWriter, load_bio
 from argus_mint.cards import (
     REVIEWERS,
@@ -89,7 +70,7 @@ from argus_mint.cards import (
 from argus_mint.catalogue import CatalogueError, record_decision
 from argus_mint.darkroom import DarkroomClient, DarkroomError
 from argus_mint.frames import FrameError, LoadedFrame, compose, layout, load_frame, project_frame_files
-from argus_mint.keys import KeyLoadError, load_signer
+from argus_mint.keys import KEY_ENV, KeyLoadError, keystore_path, load_signer
 from argus_mint.library import Library, LibraryError
 from argus_mint.moderation import WordFilter, auto_review
 from argus_mint.pin import KuboPinner, PinError
@@ -135,27 +116,20 @@ from argus_mint.wire import (
 )
 from argus_mint.workflow import card_texts, check_bio, check_texts, create_draft, edit_text, publish, sample_card
 
-__all__ = ["DEFAULT_PORT", "Settings", "create_app"]
+__all__ = ["Settings", "create_app"]
 
 log = structlog.get_logger(__name__)
 
 
-class _FrameIdConvertor(Convertor[str]):
+class _FrameIdConvertor(PathConvertor):
     """A frame id in a route: one segment, or a project's frame's two (``<project>/<name>``),
     sent as is or with the slash encoded (``%2F``): the server routes on the decoded path."""
 
     regex = "[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?"
 
-    def convert(self, value: str) -> str:
-        return value
-
-    def to_string(self, value: str) -> str:
-        return value
-
 
 register_url_convertor("frame_id", _FrameIdConvertor())
 
-DEFAULT_PORT = 8108
 PREFIX = "ARGUS_MINT_"
 LOCAL_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3108", "http://127.0.0.1:3108")
 READ_ONLY_REFUSAL = "argus-mint is read-only: drafts, reviews and publishing are disabled"
@@ -208,9 +182,16 @@ class Settings:
         from_process = env is None
         env = dict(os.environ if env is None else env)
 
-        def get(name: str, default: str = "") -> str:
+        def get(name: str) -> str:
             # Set but empty (compose's ${VAR:-}) counts as unset: the default applies.
-            return env.get(PREFIX + name, "").strip() or default
+            return env.get(PREFIX + name, "").strip()
+
+        def flag(name: str) -> bool:
+            # As argus_cortex.server.env_flag: a typo stops startup rather than leaving read-only off.
+            value = get(name).lower()
+            if value not in TRUTHY | FALSY:
+                raise ValueError(f"{PREFIX}{name} is {value!r}: use 1 or 0 (true/false, yes/no, on/off)")
+            return value in TRUTHY
 
         def peer(name: str) -> str:
             # Another Argus service: mint's own ARGUS_MINT_<PEER>_URL, then the suite-wide ARGUS_<PEER>_URL, each
@@ -220,44 +201,20 @@ class Settings:
             var = f"{name.upper()}_URL"
             return (peer_url(name, PREFIX + var) or "") if from_process else get(var)
 
-        origins = tuple(o.strip() for o in get("CORS_ORIGINS").split(",") if o.strip())
-        return cls(
-            drafts_dir=Path(get("DRAFTS_DIR", "drafts")),
-            samples_dir=Path(get("SAMPLES_DIR", "samples")),
-            library_dir=Path(get("LIBRARY_DIR", "library")),
-            templates_dir=Path(get("TEMPLATES_DIR", "templates")),
-            frames_dir=Path(get("FRAMES_DIR", "frames")),
-            bios_dir=Path(get("BIOS_DIR", "bios")),
-            darkroom_url=peer("darkroom"),
-            policy=get("POLICY", "default"),
-            writer_url=get("WRITER_URL"),
-            writer_key=get("WRITER_KEY"),
-            ipfs_api=get("IPFS_API"),
-            account=get("ACCOUNT"),
-            network=get("NETWORK", "base-sepolia"),
-            card=get("CARD"),
-            consumer=get("CONSUMER", "argus-mint"),
-            voucher_ttl=int(get("VOUCHER_TTL", "3600")),
-            moderator_token=get("MODERATOR_TOKEN"),
-            poster_token=get("POSTER_TOKEN"),
-            siwe_domain=get("SIWE_DOMAIN"),
-            siwe_uri=get("SIWE_URI"),
-            cors_origins=origins or LOCAL_ORIGINS,
-            read_only=get("READ_ONLY").lower() in ("1", "true", "yes"),
-            auto_moderate=get("AUTO_MODERATE").lower() in ("1", "true", "yes"),
-            blocklist=Path(get("BLOCKLIST")) if get("BLOCKLIST") else None,
-            projects_dir=Path(get("PROJECTS_DIR", "projects")),
-            spoilers=Path(get("SPOILERS")) if get("SPOILERS") else None,
-            consent_dir=Path(get("CONSENT_DIR")) if get("CONSENT_DIR") else None,
-            backgrounds_dir=Path(get("BACKGROUNDS_DIR", "backgrounds")),
-            curator_url=peer("curator"),
-            lens_url=peer("lens"),
-            forge_url=peer("forge"),
-            proof_url=peer("proof"),
-            training_dir=Path(get("TRAINING_DIR", "training")),
-            training_exports_dir=Path(get("TRAINING_EXPORTS_DIR")) if get("TRAINING_EXPORTS_DIR") else None,
-            loras_dir=Path(get("LORAS_DIR")) if get("LORAS_DIR") else None,
-        )
+        # Each field is read from ARGUS_MINT_<FIELD>, by its type; an unset one keeps the default above.
+        read: dict[Any, Callable[[str], Any]] = {
+            "str": get,
+            "int": lambda name: int(get(name)),
+            "bool": flag,
+            "Path": lambda name: Path(get(name)),
+            "Path | None": lambda name: Path(get(name)),
+            "tuple[str, ...]": lambda name: (
+                tuple(o.strip() for o in get(name).split(",") if o.strip()) or LOCAL_ORIGINS
+            ),
+        }
+        given = {f.name: read[f.type](f.name.upper()) for f in fields(cls) if get(f.name.upper())}
+        peers = {f"{name}_url": peer(name) for name in ("darkroom", "curator", "lens", "forge", "proof")}
+        return cls(**given | peers)
 
 
 def probe(url: str) -> bool:
@@ -269,7 +226,7 @@ def probe(url: str) -> bool:
             pass
     except urllib.error.HTTPError:
         return True
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # the last: it answers, but not in HTTP
         return False
     return True
 
@@ -315,7 +272,7 @@ def _resources(draft_id: str, image_sha256: str, purpose: str) -> tuple[str, ...
 
 def _edit_hash(edit: TextEdit) -> str:
     """What an owner's signature on a text edit commits to: exactly these changes."""
-    return hashlib.sha256(canonical(edit.model_dump(mode="json"))).hexdigest()
+    return sha256_hex(canonical(edit.model_dump(mode="json")))
 
 
 def create_app(
@@ -334,7 +291,18 @@ def create_app(
         raise ValueError("the poster token must differ from the moderator token: it only records posts")
     if "*" in cfg.cors_origins:
         raise ValueError("ARGUS_MINT_CORS_ORIGINS may not be '*': name each origin the server serves")
+    if cfg.voucher_ttl <= 0:
+        raise ValueError("ARGUS_MINT_VOUCHER_TTL must be positive: a voucher would be signed already expired")
     net = networks.get(cfg.network)
+    siwe_uri = cfg.siwe_uri or f"https://{cfg.siwe_domain}"
+    if cfg.siwe_domain:  # fail at start, not on every owner challenge
+        try:
+            siwe.create_message(
+                domain=cfg.siwe_domain, uri=siwe_uri, address="0x" + "00" * 20, chain_id=net.chain_id,
+                nonce=siwe.make_nonce(), issued_at=datetime.now(UTC),
+            )  # fmt: skip
+        except ValueError as e:
+            raise ValueError(f"ARGUS_MINT_SIWE_DOMAIN or ARGUS_MINT_SIWE_URI can't be used: {e}") from e
     store = DraftStore(cfg.drafts_dir)
     lock = threading.Lock()  # one writer at a time over the drafts directory
     publishing: set[str] = set()  # drafts being pinned, which happens outside the lock; read and added to under it
@@ -365,18 +333,15 @@ def create_app(
                 raise HTTPException(503, f"no signer: {e}") from e
         return signer_box["signer"]
 
-    words: dict[str, WordFilter] = {}
-
-    def word_filter() -> WordFilter:
-        if "filter" not in words:
-            words["filter"] = WordFilter.from_file(cfg.blocklist)
-        return words["filter"]
-
     # Teasers are always word-filtered (auto-moderation on or off), and their routes are always
     # mounted: fail at start, not on the first draft, if the list can't load.
-    word_filter()
+    words = WordFilter.from_file(cfg.blocklist)
 
-    signer_configured = signer is not None or bool(cfg.account or os.environ.get("ARGUS_MINT_SIGNER_KEY"))
+    def signer_configured() -> bool:
+        if signer is not None:
+            return True
+        return keystore_path(cfg.account).is_file() if cfg.account else bool(os.environ.get(KEY_ENV, "").strip())
+
     writable = not cfg.read_only
     has_token = bool(cfg.moderator_token)
     has_poster = bool(cfg.poster_token)
@@ -388,7 +353,7 @@ def create_app(
             write_bios=writable and has_token and darkroom is not None and writer is not None,
             moderate=writable and has_token,
             owner_review=writable and bool(cfg.siwe_domain),
-            publish=writable and has_token and pinner is not None and signer_configured and bool(cfg.card),
+            publish=writable and has_token and pinner is not None and signer_configured() and bool(cfg.card),
             sample=writable and has_token and darkroom is not None,
             edit_text=writable and bool(cfg.siwe_domain),
             auto_moderate=cfg.auto_moderate,
@@ -431,22 +396,17 @@ def create_app(
     def require_token(authorization: str | None) -> None:
         if not has_token:
             raise HTTPException(403, "no moderator token is configured on this server")
-        scheme, _, token = (authorization or "").partition(" ")
-        given, expected = token.strip().encode(), cfg.moderator_token.encode()  # bytes: str refuses non-ASCII
-        if scheme.lower() != "bearer" or not secrets.compare_digest(given, expected):
+        if not check_bearer(authorization, cfg.moderator_token):
             raise HTTPException(401, "a valid moderator token is required", headers={"WWW-Authenticate": "Bearer"})
 
     def require_poster(authorization: str | None) -> Literal["poster", "moderator"]:
         """The poster token or the moderator token; which one it was. Only the posting route asks."""
         if not (has_token or has_poster):
             raise HTTPException(403, "no poster or moderator token is configured on this server")
-        scheme, _, token = (authorization or "").partition(" ")
-        given = token.strip().encode()
-        if scheme.lower() == "bearer":
-            if has_token and secrets.compare_digest(given, cfg.moderator_token.encode()):
-                return "moderator"
-            if has_poster and secrets.compare_digest(given, cfg.poster_token.encode()):
-                return "poster"
+        if check_bearer(authorization, cfg.moderator_token):
+            return "moderator"
+        if check_bearer(authorization, cfg.poster_token):
+            return "poster"
         raise HTTPException(
             401, "a valid poster or moderator token is required", headers={"WWW-Authenticate": "Bearer"}
         )
@@ -498,24 +458,30 @@ def create_app(
             return path.relative_to(cfg.projects_dir).as_posix()
         return path.relative_to(root).as_posix()
 
-    def pick(table: dict[tuple[str, int], Any], ref: Ref, kind: str) -> Any:
+    def pick(table: dict[tuple[str, int], Any], item_id: str, version: int, kind: str) -> Any:
         try:
-            return table[(ref.id, ref.version)]
+            return table[(item_id, version)]
         except KeyError:
-            raise HTTPException(404, f"no {kind} {ref.id} v{ref.version}") from None
+            raise HTTPException(404, f"no {kind} {item_id} v{version}") from None
 
     def status_of(draft_id: str, d: CardDraft) -> str:
         return "published" if store.published(draft_id) else d.status
 
-    def detail(draft_id: str) -> DraftDetail:
+    def load_draft(draft_id: str) -> tuple[CardDraft, bytes, bytes]:
         try:
-            d, _art, _image = store.load(draft_id)
-            pub = store.published(draft_id)
-            posts = list(store.posts(draft_id))
+            return store.load(draft_id)
         except DraftNotFound as e:
             raise HTTPException(404, str(e)) from e
         except DraftError as e:
             raise HTTPException(400 if "not a draft id" in str(e) else 500, str(e)) from e
+
+    def detail(draft_id: str) -> DraftDetail:
+        d, _art, _image = load_draft(draft_id)
+        try:
+            pub = store.published(draft_id)
+            posts = list(store.posts(draft_id))
+        except DraftError as e:
+            raise HTTPException(500, str(e)) from e
         return DraftDetail(
             id=draft_id,
             status="published" if pub else d.status,  # type: ignore[arg-type]
@@ -608,10 +574,7 @@ def create_app(
 
     @app.get("/templates/{item_id}/{version}/check")
     def check_template(item_id: str, version: int) -> TemplateCheck:
-        table = load_kind("template")
-        if (item_id, version) not in table:
-            raise HTTPException(404, f"no template {item_id} v{version}")
-        t = table[(item_id, version)][0]
+        t, _path = pick(load_kind("template"), item_id, version, "template")
         problems = template_problems(t)
         return TemplateCheck(template=Ref(id=t.id, version=t.version), ok=not problems, problems=problems)
 
@@ -631,7 +594,7 @@ def create_app(
 
     @app.get("/frames/{frame_id:frame_id}/{version:int}/overlay")
     def frame_overlay(frame_id: str, version: int) -> Response:
-        f = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        f = pick(frames(), frame_id, version, "frame")
         return Response(f.overlay, media_type="image/png")
 
     @app.get("/bios")
@@ -683,9 +646,10 @@ def create_app(
         for draft_id in store.ids():
             try:
                 d, _a, _i = store.load(draft_id)
+                s = status_of(draft_id, d)
             except DraftError:
+                log.warning("draft_unreadable", draft=draft_id)  # not the error: it can quote the draft's text
                 continue
-            s = status_of(draft_id, d)
             if status and s != status:
                 continue
             items.append(
@@ -710,12 +674,7 @@ def create_app(
         return detail(draft_id)
 
     def png(draft_id: str, which: str) -> Response:
-        try:
-            _d, art, image = store.load(draft_id)
-        except DraftNotFound as e:
-            raise HTTPException(404, str(e)) from e
-        except DraftError as e:
-            raise HTTPException(400, str(e)) from e
+        _d, art, image = load_draft(draft_id)
         return Response(image if which == "image" else art, media_type="image/png")
 
     @app.get("/drafts/{draft_id}/image")
@@ -747,8 +706,6 @@ def create_app(
                 raise HTTPException(422, "a library entry brings its own variables; leave them out or match them")
             if body.model not in (None, entry.model):
                 raise HTTPException(422, f"library entry {entry.id} was rendered with {entry.model}")
-            if body.loras:
-                raise HTTPException(422, f"library entry {entry.id} is pre-rendered; leave loras empty")
             # seed is ignored: the entry's seed applies
         elif darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL); pick a library entry")
@@ -759,17 +716,17 @@ def create_app(
             to = to_checksum_address(body.to)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
-        t = pick(templates(), body.template, "template")
-        lf = pick(frames(), body.frame, "frame") if body.frame else None
+        t = pick(templates(), body.template.id, body.template.version, "template")
+        lf = pick(frames(), body.frame.id, body.frame.version, "frame") if body.frame else None
         if lf is not None and lf.frame.project is not None:
             raise HTTPException(422, f"frame {lf.frame.id} is project {lf.frame.project}'s, for its teasers only")
-        bt = pick(bios(), body.bio, "bio template") if body.bio else None
+        bt = pick(bios(), body.bio.id, body.bio.version, "bio template") if body.bio else None
         if bt is not None:
             if writer is None:
                 raise HTTPException(503, "no bio writer is configured (ARGUS_MINT_WRITER_URL)")
+            if darkroom is None:
+                raise HTTPException(503, "a bio needs darkroom's text check: set ARGUS_MINT_DARKROOM_URL")
             try:
-                if darkroom is None:
-                    raise BioError("a bio needs darkroom's text check, and no darkroom is configured")
                 check_bio(bt, entry.variables if entry else body.variables, t)  # the request's fault
             except BioError as e:
                 raise HTTPException(422, str(e)) from e
@@ -820,7 +777,7 @@ def create_app(
         msg = siwe.create_message(
             domain=cfg.siwe_domain,
             address=d.draft.to,
-            uri=cfg.siwe_uri or f"https://{cfg.siwe_domain}",
+            uri=siwe_uri,
             chain_id=net.chain_id,
             nonce=nonce,
             issued_at=now,
@@ -835,8 +792,8 @@ def create_app(
         """Auto-moderation's checks. A card is checked only with it on; a teaser always is, so its
         identity check is on record and holds it, but only with it on can they approve."""
         if d.kind == "teaser":
-            return auto_review(d, image, word_filter(), identity=identity, approve=cfg.auto_moderate)
-        return auto_review(d, image, word_filter()) if cfg.auto_moderate else d
+            return auto_review(d, image, words, identity=identity, approve=cfg.auto_moderate)
+        return auto_review(d, image, words) if cfg.auto_moderate else d
 
     def not_publishing(draft_id: str) -> None:
         """Refuse a change to a draft whose images are being pinned (the caller holds the lock)."""
@@ -855,7 +812,7 @@ def create_app(
         by, signed_image = _verify_owner(draft_id, body.message, body.signature, f"edit:{_edit_hash(edit)}")
         with lock:
             try:
-                d, art, _image = store.load(draft_id)
+                d, art, _image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("a published card can't be edited")
                 not_publishing(draft_id)
@@ -870,8 +827,6 @@ def create_app(
                 )
                 d = moderate_automatically(d, image)
                 store.save(draft_id, d, image=image)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
             except (DraftError, FrameError) as e:
                 raise HTTPException(409, str(e)) from e
         return detail(draft_id)
@@ -891,7 +846,7 @@ def create_app(
             )
         with lock:
             try:
-                d, _art, image = store.load(draft_id)
+                d, _art, image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
                 not_publishing(draft_id)
@@ -901,8 +856,6 @@ def create_app(
                     raise DraftError("the card image on disk differs from the one rendered for this draft")
                 d = review(d, role=body.role, approve=body.approve, by=by, note=body.note)
                 store.save(draft_id, d)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
             except DraftError as e:
                 raise HTTPException(409, str(e)) from e
         return detail(draft_id)
@@ -953,13 +906,15 @@ def create_app(
         if body.deadline is not None and body.deadline <= time.time():
             # a draft publishes once: an already expired voucher would close it for good
             raise HTTPException(422, "deadline is in the past: the voucher would already be expired")
+        if body.price > UINT256_MAX or (body.deadline or 0) > UINT64_MAX:
+            raise HTTPException(422, "price or deadline is more than a voucher can hold")
         signer_now = get_signer()
         try:
             with lock:
+                d, art, image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
                 not_publishing(draft_id)
-                d, art, image = store.load(draft_id)
                 if d.renderer == "placeholder":
                     raise DraftError("this draft has placeholder art and can't be published")
                 publishing.add(draft_id)
@@ -970,13 +925,11 @@ def create_app(
                     price=body.price, deadline=body.deadline, ttl=cfg.voucher_ttl,
                 )  # fmt: skip
                 with lock:
-                    if store.load(draft_id) != (d, art, image):  # changed on disk, by something but this server
+                    if load_draft(draft_id) != (d, art, image):  # changed on disk, by something but this server
                         raise DraftError("the draft changed while it was being published")
                     store.save_published(draft_id, result)
             finally:
                 publishing.discard(draft_id)
-        except DraftNotFound as e:
-            raise HTTPException(404, str(e)) from e
         except DraftError as e:  # NotApproved included
             raise HTTPException(409, str(e)) from e
         except PinError as e:
@@ -1003,27 +956,28 @@ def create_app(
             item_id: str, version: int, body: CatalogueDecision, authorization: Annotated[str | None, Header()] = None
         ) -> CatalogueEntry:
             require_token(authorization)
-            table = load_kind(kind)
-            if (item_id, version) not in table:
-                raise HTTPException(404, f"no {kind} {item_id} v{version}")
-            _obj, path = table[(item_id, version)]
+            obj, path = pick(load_kind(kind), item_id, version, kind)
             if not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{rel(kind, path)} is not writable on this server")
-            loader = kinds[kind][1]
+            _root, loader, error = kinds[kind]
+            text = path.read_text(encoding="utf-8", errors="replace")
             # A project's frame is held while a spoiler rule matches its file: any string or comment in it.
-            if kind == "frame" and body.decision == "approve" and _obj.frame.project is not None:
-                hits = spoiler_list.hits(path.read_text(encoding="utf-8", errors="replace"))
+            if kind == "frame" and body.decision == "approve" and obj.frame.project is not None:
+                hits = spoiler_list.hits(text)
                 if hits:
                     raise HTTPException(409, "held by spoiler rule " + ", ".join(map(str, hits)))
             # A template darkroom can't render isn't approved; with no darkroom here, nothing to check.
             if kind == "template" and body.decision == "approve" and hasattr(darkroom, "check_template"):
-                problems = template_problems(_obj)
+                problems = template_problems(obj)
                 if problems:
                     raise HTTPException(409, "darkroom can't render this template: " + "; ".join(problems))
             with lock:
                 try:
+                    # Decide only on what was checked: the hash (a frame's overlay too), and the text with its comments.
+                    if loader(path).hash() != obj.hash() or path.read_text(encoding="utf-8", errors="replace") != text:
+                        raise CatalogueError("the file changed while it was checked; review it again")
                     record_decision(path, body.decision, by=body.by, today=datetime.now(UTC).date(), validate=loader)
-                except CatalogueError as e:
+                except (CatalogueError, error) as e:
                     raise HTTPException(409, str(e)) from e
             return catalogue_entry(kind, loader(path), path)
 
@@ -1039,9 +993,9 @@ def create_app(
         require_token(authorization)
         if darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL)")
-        t = pick(templates(), body.template, "template")
-        lf = pick(frames(), body.frame, "frame") if body.frame else None
-        bt = pick(bios(), body.bio, "bio template") if body.bio else None
+        t = pick(templates(), body.template.id, body.template.version, "template")
+        lf = pick(frames(), body.frame.id, body.frame.version, "frame") if body.frame else None
+        bt = pick(bios(), body.bio.id, body.bio.version, "bio template") if body.bio else None
         if bt is not None and writer is None:
             raise HTTPException(503, "no bio writer is configured (ARGUS_MINT_WRITER_URL)")
         try:
@@ -1088,17 +1042,12 @@ def create_app(
 
     @app.post("/frames/{frame_id:frame_id}/{version:int}/preview")
     def frame_preview(frame_id: str, version: int, body: FramePreviewRequest) -> Response:
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         src = body.art
         if (src.draft is None) == (src.sample is None):
             raise HTTPException(422, "give art.draft, or art.sample with art.n")
         if src.draft is not None:
-            try:
-                _d, art, _image = store.load(src.draft)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
-            except DraftError as e:
-                raise HTTPException(400, str(e)) from e
+            _d, art, _image = load_draft(src.draft)
         else:
             art = samples.image(src.sample or "", src.n or 0, "art")
         try:
@@ -1111,7 +1060,7 @@ def create_app(
     @app.post("/frames/{frame_id:frame_id}/{version:int}/layout")
     def frame_layout(frame_id: str, version: int, body: LayoutRequest) -> FrameLayout:
         """Where Pillow puts each line, so a browser can draw the same card as SVG while it is styled."""
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         unknown = sorted(body.texts.keys() - lf.frame.texts.keys())
         if unknown:
             raise HTTPException(422, f"frame {frame_id} v{version} has no text slot {unknown}")
@@ -1120,7 +1069,7 @@ def create_app(
     @app.get("/frames/{frame_id:frame_id}/{version:int}/fonts/{font:path}")
     def frame_font(frame_id: str, version: int, font: str) -> Response:
         """A font the frame names (its path as the frame YAML gives it), for the browser preview."""
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         if font not in lf.fonts:
             raise HTTPException(404, f"frame {frame_id} v{version} names no font {font!r}")
         media = "font/otf" if font.lower().endswith(".otf") else "font/ttf"
@@ -1213,7 +1162,10 @@ class _SampleRunner:
         # Ask before reading: a job that finishes between the two (its last save, then leaving
         # `live`) would otherwise be read as running, found not live, and reported as interrupted.
         live = job_id in self.live
-        job = SampleJob.model_validate_json(f.read_text(encoding="utf-8"))
+        try:
+            job = SampleJob.model_validate_json(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise HTTPException(500, f"sample job {job_id} can't be read: its job.json is damaged") from e
         if job.status in ("queued", "running") and not live:
             job = job.model_copy(update={"status": "failed", "error": "interrupted: the server stopped"})
         return job
@@ -1223,7 +1175,13 @@ class _SampleRunner:
             return []
         found = [p for p in self.root.iterdir() if is_safe_name(p.name, _JOB_ID) and (p / "job.json").is_file()]
         ordered = sorted(found, key=lambda p: (p / "job.json").stat().st_mtime, reverse=True)
-        return [self.get(p.name) for p in ordered]
+        jobs = []
+        for p in ordered:
+            try:
+                jobs.append(self.get(p.name))
+            except HTTPException as e:
+                log.warning("sample_job_unreadable", job=p.name, error=e.detail)
+        return jobs
 
     def image(self, job_id: str, n: int, which: str) -> bytes:
         f = self._dir(job_id) / f"{int(n)}-{which}.png"

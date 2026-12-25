@@ -14,3 +14,26 @@ def test_custom_terms_match_in_any_case():
     for text in ("acme", "ACME", "Acme rocks", "a badterm here", "BADTERM"):
         assert words.flags(text), text
     assert not words.flags("a perfectly fine name")
+    assert not words.flags("a comment")  # a # line is no term
+
+
+@pytest.mark.parametrize(
+    ("term", "text"),
+    [
+        ("one two three four five six seven", "it is One two three four five six SEVEN again"),
+        ("bad  guild", "a bad guild"),
+        ("acme!", "buy acme! now"),
+        ("«acme…", "acme"),
+        ("plan b", "this is plan b"),
+        ("half-elf co.", "Half-Elf Co. of the north"),
+    ],
+)
+def test_a_term_matches_however_it_is_written(term, text):
+    words = WordFilter([term])
+    assert words.flags(text)
+    assert not words.flags("a perfectly fine name")
+
+
+def test_a_term_that_can_never_match_is_refused():
+    with pytest.raises(ValueError, match="can never match"):
+        WordFilter(["fine", "!!!"])
