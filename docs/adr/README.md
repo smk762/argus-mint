@@ -28,5 +28,7 @@ The records below were backfilled from CLAUDE.md, the CHANGELOG and merged PRs (
 | [0013](0013-teasers-are-a-second-draft-kind-posting-and-minting-optional.md) | Teasers are a second kind of draft, and posting and minting are each optional after review | proposed | 2026-11-18 |
 | [0014](0014-identity-references-need-cleared-provenance-and-consent.md) | An identity's references need cleared provenance, and a real person needs a consent record | proposed | 2026-11-18 |
 | [0015](0015-publish-the-kubo-rpc-on-loopback-only.md) | Publish the Kubo RPC on 127.0.0.1 only, with no override of its address | proposed | 2026-12-06 |
+| [0016](0016-drafts-and-their-images-are-readable-without-a-token.md) | Drafts and their images are readable without a token, whatever their status | proposed | 2026-12-25 |
+| [0017](0017-proof-may-score-a-lora-on-held-out-generated-images-only.md) | Proof may score an identity's LoRA against held-out generated images only | proposed | 2026-12-25 |
 
 `0000-template.md` is the template, not a decision.
