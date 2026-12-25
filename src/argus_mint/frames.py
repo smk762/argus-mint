@@ -404,6 +404,8 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
 
     try:
         src = image_mod.open(io.BytesIO(art))
+        if src.width <= 0 or src.height <= 0:
+            raise FrameError(f"the render has non-positive dimensions: {src.width}x{src.height}")
         if src.width * src.height > MAX_ART_PIXELS:
             raise FrameError(f"the render is {src.width}x{src.height}: larger than any template renders")
         src.load()
@@ -414,12 +416,19 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
 
     win = f.frame.window
     scale = max(win.width / src.width, win.height / src.height)
-    scaled = src.convert("RGBA").resize(
-        (max(win.width, round(src.width * scale)), max(win.height, round(src.height * scale))),
-        image_mod.Resampling.LANCZOS,
+    scaled_w, scaled_h = max(win.width, round(src.width * scale)), max(win.height, round(src.height * scale))
+    left, top = (scaled_w - win.width) // 2, (scaled_h - win.height) // 2
+    box = (
+        left * src.width / scaled_w,
+        top * src.height / scaled_h,
+        (left + win.width) * src.width / scaled_w,
+        (top + win.height) * src.height / scaled_h,
     )
-    left, top = (scaled.width - win.width) // 2, (scaled.height - win.height) // 2
-    window_art = scaled.crop((left, top, left + win.width, top + win.height))
+    window_art = src.convert("RGBA").resize(
+        (win.width, win.height),
+        image_mod.Resampling.LANCZOS,
+        box=box,
+    )
     if f.frame.effects:  # on the art's own pixels, inside the window only; noise seeded by the art's sha256
         window_art = apply_effects(window_art, f.frame.effects, hashlib.sha256(art).digest())
     card = image_mod.new("RGBA", f.size, (0, 0, 0, 0))
