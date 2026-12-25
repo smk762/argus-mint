@@ -40,7 +40,8 @@ def _envvars(group) -> set[str]:
 def test_only_declared_settings_are_read():
     for path in SRC.rglob("*.py"):
         text = path.read_text()
-        assert not re.search(r"os\.(environ|getenv)|import environ", text), f"{path.name}: read it through declared"
+        if path.name != "declared.py":  # its EnvOnly settings skip the suite file
+            assert not re.search(r"os\.(environ|getenv)|import environ", text), f"{path.name}: read it through declared"
     assert {f.name.upper() for f in fields(Settings)} <= {n.removeprefix("ARGUS_MINT_") for n in NAMES}
     assert _envvars(typer.main.get_command(app)) == {s.name for s in declared.CLI_SETTINGS}
 
@@ -56,15 +57,32 @@ def test_what_holds_a_credential_is_secret():
 
 
 def test_the_suite_file_sets_the_server_and_the_environment_wins(suite, monkeypatch):
-    suite(f"ARGUS_MINT_READ_ONLY=1\nARGUS_MINT_MODERATOR_TOKEN=made-up\nARGUS_MINT_SIGNER_KEY={KEY}\n")
+    suite("ARGUS_MINT_READ_ONLY=1\nARGUS_MINT_MODERATOR_TOKEN=made-up\n")
     cfg = Settings.from_env()
     assert cfg.read_only is True and cfg.moderator_token == "made-up"
-    assert load_signer(None) is not None
     monkeypatch.setenv("ARGUS_MINT_READ_ONLY", "0")
     assert Settings.from_env().read_only is False
     suite("ARGUS_MINT_AUTO_MODERATE=enabled\n")
     with pytest.raises(ValueError, match="ARGUS_MINT_AUTO_MODERATE"):
         Settings.from_env()
+
+
+def test_the_signing_key_never_comes_from_the_suite_file(suite, monkeypatch, tmp_path):
+    signing = {declared.ACCOUNT, declared.KEYSTORE_DIR, declared.KEYSTORE_PASSWORD_FILE, declared.SIGNER_KEY}
+    assert {s for s in declared.SETTINGS if isinstance(s, declared.EnvOnly)} == signing
+    for s in signing:
+        monkeypatch.delenv(s.name, raising=False)
+    suite("".join(f"{s.name}={KEY if s.secret else tmp_path}\n" for s in signing))
+    assert Settings.from_env().account == Settings().account
+    assert load_signer(None) is None
+    for s in signing:
+        assert (s.get(), s.source()) == (s.default, "default" if s.default else None)
+    # The CLI copies the file's values into the environment for its options: not this one.
+    CliRunner().invoke(app, ["publish", str(tmp_path), "--card", "0x" + "11" * 20, "--dry-run"])
+    assert declared.ACCOUNT.get() is None
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", KEY)
+    assert load_signer(Settings.from_env().account or None) is not None  # not beaten by the file's account
+    assert declared.SIGNER_KEY.source() == "env:ARGUS_MINT_SIGNER_KEY"
 
 
 def test_the_suite_file_sets_a_cli_option_and_the_environment_wins(suite, monkeypatch, tmp_path):

@@ -8,10 +8,11 @@ All notable changes to this project are documented here. Versions come from git 
 
 - **Every setting is declared in `argus_mint.declared` (cortex ADR-0010).** `.env.example` is generated from it
   (`make env-example`), with every line commented out, and CI fails when it is stale. No variable is renamed.
-- **Every `ARGUS_MINT_*` setting can come from the suite file.** Only the peers' URLs and tokens did before. The
+- **Every `ARGUS_MINT_*` setting but the signing ones can come from the suite file.** Only the peers' URLs and tokens did before. The
   environment still wins, and the CLI's options take the file's values for the variables they name. If a suite file
-  already has an `ARGUS_MINT_*` line, it now takes effect: check it before upgrading. Keep `ARGUS_MINT_SIGNER_KEY` and
-  the moderator's and poster's tokens in mint's own environment.
+  already has an `ARGUS_MINT_*` line, it now takes effect: check it before upgrading. Keep the moderator's and
+  poster's tokens in mint's own environment. `ARGUS_MINT_ACCOUNT`, `ARGUS_MINT_SIGNER_KEY`, `ARGUS_MINT_KEYSTORE_DIR`
+  and `ARGUS_MINT_KEYSTORE_PASSWORD_FILE` are read only there: the file is ignored for them.
 - **`make deploy`'s variables moved to `deploy.env.example`** (`cat deploy.env.example >> .env`). An existing `.env`
   works as it is.
 
