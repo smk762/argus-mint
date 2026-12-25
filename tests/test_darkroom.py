@@ -82,6 +82,8 @@ class FakeDarkroom:
             self.images[rid] = PNG
             record["image"] = {"sha256": hashlib.sha256(PNG).hexdigest()}
         request_tampers = {
+            "final_prompt": "x",
+            "expanded_prompt": "x",
             "seed": body["seed"] + 1,
             "init_image": {"source_sha256": "00" * 32},
             "negative_prompt": "x",
@@ -95,6 +97,8 @@ class FakeDarkroom:
             self.images[rid] = b"something else"
         if self.tamper == "no_guard":
             del record["guard"]
+        if self.tamper == "other_policy":
+            record["guard"]["enforcing_policy"] = "nsfw"
         if self.tamper == "no_policy":
             record["guard"] = {}
         events = [("preflight", {"outcome": "ok"}), ("progress", {"step": 1, "total": 20})]
@@ -227,6 +231,8 @@ def test_non_safety_outcomes_are_errors(tdoc, outcome, match):
 @pytest.mark.parametrize(
     ("tamper", "match"),
     [
+        ("final_prompt", "different prompt"),
+        ("expanded_prompt", "expanded the prompt"),
         ("seed", "seed"),
         ("init_image", "nobody sent"),
         ("negative_prompt", "different negative prompt"),
@@ -235,6 +241,7 @@ def test_non_safety_outcomes_are_errors(tdoc, outcome, match):
         ("loras", "different LoRAs"),
         ("image", "sha256"),
         ("no_guard", "does not state its enforcing policy"),
+        ("other_policy", "different policy"),
         ("no_policy", "does not state its enforcing policy"),
         ("no_record", "no record"),
         ("null_record", "no record"),
