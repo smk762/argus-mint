@@ -37,30 +37,6 @@
  ],
  "entries": [
   {
-   "rule": "cortex-util-copy",
-   "path": "src/argus_mint/cards.py",
-   "text": "def _fsync_dir(directory: Path) -> None:",
-   "count": 1
-  },
-  {
-   "rule": "cortex-util-copy",
-   "path": "src/argus_mint/cards.py",
-   "text": "def write_atomic_bytes(path: Path, data: bytes) -> None:",
-   "count": 1
-  },
-  {
-   "rule": "dockerfile-user-copy",
-   "path": "tests/test_must_never.py",
-   "text": "if not any(re.search(r\"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint\", a) for _, a in runs):",
-   "count": 1
-  },
-  {
-   "rule": "dockerfile-user-copy",
-   "path": "tests/test_must_never.py",
-   "text": "last_user = max(i for i, k in enumerate(keywords) if k == \"USER\")",
-   "count": 1
-  },
-  {
    "rule": "dockerfile-user-copy",
    "path": "tests/test_must_never.py",
    "text": "return [args.split()[0] for keyword, args in _final_stage(dockerfile) if keyword == \"USER\" and args]",
