@@ -337,7 +337,7 @@ def step(c: TestClient, name: str, *, expect: str = "done") -> dict:
     r = c.post(f"{URL}/{name}", headers=AUTH)
     assert r.status_code == 202, r.text
     for _ in range(500):
-        v = c.get(URL).json()
+        v = c.get(URL, headers=AUTH).json()
         if v["steps"][name] in ("done", "failed"):
             assert v["steps"][name] == expect, v["record"]["runs"][-1]
             return v
@@ -352,7 +352,7 @@ def test_training_runs_one_step_at_a_time_and_pins_a_draft_version(world):
     tmp_path, root, exports, loras = world
     c, sib, darkroom = make(world)
     assert c.get("/health").json()["capabilities"]["identity_training"] is True
-    v = c.get(URL).json()
+    v = c.get(URL, headers=AUTH).json()
     assert v["record"] is None and v["next"] == "candidates" and set(v["steps"].values()) == {"not_started"}
     assert c.post(f"{URL}/candidates").status_code == 401
     assert c.post(f"{URL}/select", headers=AUTH).status_code == 409  # candidates first
@@ -563,7 +563,7 @@ def test_select_drops_the_images_curator_refused(world):
     _, _, exports, _ = world
     refused = {"keeper-v1-01.png", "keeper-v1-02.png"}  # the closest to the identity: ranked first if kept
     c, _sib, _ = make(world, upto=2, curator=FakeCurator(exports, refuse=tuple(refused)))
-    sel = c.get(URL).json()["record"]["selection"]
+    sel = c.get(URL, headers=AUTH).json()["record"]["selection"]
     assert sel["kept"] == 10 and not refused & {*sel["train"], *sel["held_out"]}
 
 
@@ -666,7 +666,7 @@ def test_train_refuses_a_lora_a_symlink_leads_out_of_the_export(world, report, t
     _, _, exports, loras = world
     elsewhere = tmp_path_factory.mktemp("elsewhere")
     c, sib, _ = make(world, upto=3, forge=FakeForge(exports, report=report))
-    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    train_export = c.get(URL, headers=AUTH).json()["record"]["selection"]["train_export"]
     sub = "output" if report == "legacy" else "elsewhere"
     (exports / train_export / "forge" / "kohya").mkdir(parents=True, exist_ok=True)
     (exports / train_export / "forge" / "kohya" / sub).symlink_to(elsewhere, target_is_directory=True)
@@ -859,7 +859,7 @@ def test_train_refuses_an_export_a_symlink_leads_off_the_volume(world, tmp_path_
     LoRA out of, a directory off the shared exports volume."""
     _, _, exports, loras = world
     c, _sib, _ = make(world, upto=3)
-    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    train_export = c.get(URL, headers=AUTH).json()["record"]["selection"]["train_export"]
     elsewhere = tmp_path_factory.mktemp("elsewhere") / "export"
     shutil.move(exports / train_export, elsewhere)
     (exports / train_export).symlink_to(elsewhere, target_is_directory=True)
@@ -932,7 +932,7 @@ def test_train_still_works_with_a_forge_that_reports_no_lora_field(world):
 def test_caption_refuses_an_image_lens_left_out(world):
     _, _, exports, _ = world
     c, sib, _ = make(world, upto=2)
-    sib["lens"].miss = c.get(URL).json()["record"]["selection"]["train"][0]
+    sib["lens"].miss = c.get(URL, headers=AUTH).json()["record"]["selection"]["train"][0]
     v = step(c, "caption", expect="failed")
     assert "lens didn't caption" in v["record"]["runs"][-1]["error"]
 
@@ -940,7 +940,7 @@ def test_caption_refuses_an_image_lens_left_out(world):
 def test_caption_refuses_an_export_with_an_image_missing(world):
     _, _, exports, _ = world
     c, sib, _ = make(world, upto=2)
-    export = exports / c.get(URL).json()["record"]["selection"]["train_export"]
+    export = exports / c.get(URL, headers=AUTH).json()["record"]["selection"]["train_export"]
     next(f for f in export.iterdir() if f.suffix == ".png").unlink()
     v = step(c, "caption", expect="failed")
     assert "the training export has" in v["record"]["runs"][-1]["error"] and sib["lens"].calls == []

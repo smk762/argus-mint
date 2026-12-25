@@ -11,7 +11,8 @@ request starts two, and no step starts the next. Steps are ``candidates``, ``sel
 ``caption``, ``train``, ``evaluate`` and ``pin``. Jobs run one at a time on one thread, like
 background jobs; a job a restart cut off reads as failed.
 
-Starting a step and reading a candidate's image need the moderator token; the record doesn't.
+Every route needs the moderator token, reads included: a candidate's image can show a real person, and the
+record's captions and errors can describe one (ADR-0018).
 """
 
 from __future__ import annotations
@@ -195,7 +196,11 @@ def add_training_routes(
         return vouches([r for r in store.all() if r.project == pid], pid, identity)
 
     @app.get("/projects/{pid}/identities/{iid}/{version}/training")
-    def get_training(pid: str, iid: str, version: int) -> IdentityTrainingView:
+    def get_training(
+        pid: str, iid: str, version: int, authorization: Annotated[str | None, Header()] = None
+    ) -> IdentityTrainingView:
+        """Moderator only: captions and errors can say things about a real person (ADR-0018)."""
+        require_token(authorization)
         identity_of(bundle(pid), iid, version)
         return view(pid, iid, version)
 

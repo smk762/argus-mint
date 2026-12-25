@@ -41,7 +41,7 @@ All notable changes to this project are documented here. Versions come from git 
 - Wire 1.21: `CreateDraft.asset_id` is `0x` plus 64 hex digits; a moderator `ReviewRequest` requires a non-empty `by`; `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard`.
 - `GET /projects` without the moderator token leaves out draft projects. `GET /projects/{id}` without the moderator token leaves out draft files, omits a consented reference's `subject` and `release_sha256`, and returns empty `checks.problems`. The moderator token still returns every project and every file as stored.
 - `GET /posts/ready` needs the poster or moderator token. Approved but unposted teasers are no longer listed to anyone who can reach the server. The poster token is accepted on that route and on `POST /drafts/{id}/posted`.
-- `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` needs the moderator token: a candidate can show a real person. An argus-assay from before smk762/argus-assay#135 shows no candidate images until it is updated (ADR-0018).
+- Everything under `/projects/{id}/identities/{identity}/{version}/training` needs the moderator token, the training record and candidate images included: a candidate can show a real person, and the record's captions and errors can describe one. An older argus-assay shows no training until it is updated: it needs smk762/argus-assay#137 (ADR-0018).
 - `docs/api.md` says drafts and their images are readable without a token on purpose, and `docs/projects.md` says what a proof pass on generated images alone shows (ADR-0016, ADR-0017).
 
 ### Fixed
