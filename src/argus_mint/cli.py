@@ -122,7 +122,7 @@ class _Stderr:
 def _main() -> None:
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=_Stderr()))
     # Typer reads an option's envvar from the process environment only: give it the suite file's values for those.
-    apply_suite_file([s.name for s in declared.CLI_SETTINGS])
+    apply_suite_file([s.name for s in declared.CLI_SETTINGS if not isinstance(s, declared.EnvOnly)])
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:

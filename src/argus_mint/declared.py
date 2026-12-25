@@ -4,7 +4,8 @@
     python -m argus_cortex.settings --env-example argus_mint.declared:SETTINGS   # or: make env-example
 
 Mint's own variables are ``ARGUS_MINT_<NAME>``, and each one's attribute here is its ``<NAME>``. A value comes from the
-process environment, else the Argus suite file; blank is unset. The last two sections are suite-wide names that
+process environment, else the Argus suite file; blank is unset. What picks the signing key (:class:`EnvOnly`) comes from
+the environment alone. The last two sections are suite-wide names that
 argus-cortex reads for mint (``peers``, ``gpu``, ``net``).
 
 Not here: what ``make deploy`` gives Foundry (``deploy.env.example``), compose's own variables (compose.yaml), and
@@ -13,6 +14,7 @@ Not here: what ``make deploy`` gives Foundry (``deploy.env.example``), compose's
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
@@ -30,8 +32,24 @@ _SUITE = "Other Argus services (suite-wide: they can live once in the suite file
 _GPU = "GPU leases for the bio writer (suite-wide)"
 
 
-def _mint(name: str, help: str, **kw: Any) -> Setting:  # noqa: A002 - Setting's own field name
-    return Setting(service_env("mint", name), help, **kw)
+class EnvOnly(Setting):
+    """A setting read from mint's own environment, never the suite file.
+
+    Every Argus container on the host can read that file, so a signing key must not live there. An account in it
+    would also win over the signer key in mint's environment, and mint would sign with a key nobody chose for it.
+    """
+
+    def get(self) -> str | None:
+        return os.environ.get(self.name, "").strip() or self.default
+
+    def source(self) -> str | None:
+        if os.environ.get(self.name, "").strip():
+            return f"env:{self.name}"
+        return "default" if self.default is not None else None
+
+
+def _mint(name: str, help: str, cls: type[Setting] = Setting, **kw: Any) -> Setting:  # noqa: A002 - Setting's own field name
+    return cls(service_env("mint", name), help, **kw)
 
 
 # ── Access ───────────────────────────────────────────────────────────
@@ -77,20 +95,30 @@ READ_ONLY = _mint(
 ACCOUNT = _mint(
     "ACCOUNT",
     "The Foundry keystore that signs vouchers and sends transactions: a name in the keystore directory, or a path.\n"
-    "It wins over the raw signer key.",
+    "It wins over the raw signer key. Read from mint's own environment only, never the suite file.",
+    cls=EnvOnly,
     example="deployer",
     section=_SIGNING,
 )
 KEYSTORE_PASSWORD_FILE = _mint(
     "KEYSTORE_PASSWORD_FILE",
-    "For unattended use: the path of a file holding the keystore's password (mode 600). Unset: the CLI asks for it.",
+    "For unattended use: the path of a file holding the keystore's password (mode 600). Unset: the CLI asks for it.\n"
+    "Read from mint's own environment only, never the suite file.",
+    cls=EnvOnly,
     section=_SIGNING,
 )
-KEYSTORE_DIR = _mint("KEYSTORE_DIR", "Where keystores are looked up.", default="~/.foundry/keystores", section=_SIGNING)
+KEYSTORE_DIR = _mint(
+    "KEYSTORE_DIR",
+    "Where keystores are looked up. Read from mint's own environment only, never the suite file.",
+    cls=EnvOnly,
+    default="~/.foundry/keystores",
+    section=_SIGNING,
+)
 SIGNER_KEY = _mint(
     "SIGNER_KEY",
     "A raw 0x private key, for hosts whose secret store hands out environment variables. Prefer a keystore.\n"
-    "Set it in mint's own environment, never in the suite file, which every Argus container on the host can read.",
+    "Read from mint's own environment only: every Argus container on the host can read the suite file.",
+    cls=EnvOnly,
     secret=True,
     section=_SIGNING,
 )
