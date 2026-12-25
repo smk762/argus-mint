@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -512,10 +513,17 @@ def test_a_pose_that_is_not_one_is_refused_and_a_refused_description_holds_appro
     assert r.status_code == 409 and "SingGuard" in r.json()["detail"]
 
 
-def test_teaser_links_are_approved_only_when_the_pose_they_name_is(make) -> None:
-    from tests.test_server_projects import _approve_everything_the_links_name, _links, _off_the_spoiler_list
+def test_teaser_links_are_approved_only_when_the_pose_they_name_is(make, tmp_path) -> None:
+    from tests.test_server_projects import (
+        _approve_everything_the_links_name,
+        _approve_frames,
+        _links,
+        _off_the_spoiler_list,
+    )
 
-    c, _, root = make()
+    shutil.copytree(REPO / "frames", tmp_path / "frames")
+    c, _, root = make(frames_dir=tmp_path / "frames")
+    _approve_frames(tmp_path)
     _off_the_spoiler_list(root)
     _approve_everything_the_links_name(c)
     assert _save(c, "pose", "arm-raised", 1, _draft_doc()).status_code == 200

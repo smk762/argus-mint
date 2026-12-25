@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
 
 import pytest
 import yaml
@@ -335,3 +339,12 @@ def test_freeze_refuses_anything_but_a_cid_before_connecting(uri, monkeypatch):
     monkeypatch.setattr(cli, "_chain", lambda *a: pytest.fail("connected for a bad URI"))
     result = runner.invoke(app, ["freeze", "--card", CARD, "--token-id", "1", "--uri", uri, "--network", "anvil"])
     assert result.exit_code == 2 and "CID" in result.output
+
+
+def test_the_console_script_names_the_missing_extra(tmp_path):
+    """The script is installed with the base package, which has no Typer."""
+    root = Path(__file__).resolve().parents[1]
+    module, func = tomllib.loads((root / "pyproject.toml").read_text())["project"]["scripts"]["argus-mint"].split(":")
+    code = f"import sys; sys.modules['typer'] = None; from {module} import {func}; {func}()"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path, timeout=60)
+    assert r.returncode == 1 and "argus-mint[cli]" in r.stderr and "Traceback" not in r.stderr, r.stderr

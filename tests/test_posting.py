@@ -238,11 +238,40 @@ def test_ready_lists_approved_teasers_newest_first_and_marks_the_posted_ones(min
     assert c.get("/posts/ready", headers=AUTH, params={"project": "nope"}).json()["total"] == 0
     assert c.get("/posts/ready", headers=POSTER_AUTH, params={"project": "../x"}).status_code == 422
 
-    links = root / "teasers" / f"{PID}-v1.json"  # T1 now names another line: the old draft isn't current
+    links = root / "teasers" / f"{PID}-v1.json"  # T1 now names another line: the old draft isn't offered
     doc = json.loads(links.read_text())
     doc["teasers"]["T1"]["line"] = {"id": "nope", "version": 1}
     links.write_text(json.dumps(doc))
-    assert [x["current"] for x in c.get("/posts/ready", headers=POSTER_AUTH).json()["items"]] == [True, False]
+    ready = c.get("/posts/ready", headers=POSTER_AUTH).json()
+    assert ready["total"] == 1 and [(x["id"], x["current"]) for x in ready["items"]] == [(second["id"], True)]
+
+
+@pytest.mark.parametrize("kind", ["project", "line", "identity", "scene", "frame"])
+def test_an_approved_teaser_is_not_offered_once_a_file_it_was_made_from_is_retired(mint, kind):
+    """Must never: an approved draft is offered for posting after a file it was made from is retired."""
+    build, root, store, tmp_path = mint
+    c = build()
+    d = teaser(c, root, store)["draft"]
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 1
+    if kind == "frame":
+        url = f"/frames/{d['frame']['id']}/{d['frame']['version']}/review"
+    else:
+        ref = d["teaser"][kind]
+        url = f"/projects/{PID}/files/{kind}/{ref['id']}/{ref['version']}/review"
+    r = c.post(url, json={"decision": "retire", "by": "m"}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
+
+
+def test_an_approved_teaser_is_not_offered_once_a_spoiler_rule_matches_it(mint):
+    """Must never: an approved draft is offered for posting while a spoiler rule added since matches it."""
+    build, root, store, tmp_path = mint
+    d = teaser(build(), root, store)["draft"]
+    rules = tmp_path / "spoilers.txt"
+    rules.write_text("a phrase nothing here says\n")
+    assert build(spoilers=rules).get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 1
+    rules.write_text(" ".join(d["texts"]["quote"].split()[:4]) + "\n")
+    assert build(spoilers=rules).get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
 
 
 def test_the_tracker_fills_posted_and_minted_from_the_record(mint):

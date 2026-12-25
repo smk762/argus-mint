@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 import yaml
@@ -177,6 +178,25 @@ def test_server_drafts_from_the_library_without_darkroom(tmp_path, tdoc):
     )
     assert render.status_code == 503  # rendering needs darkroom
     assert Library(tmp_path / "library").entry(entry["id"]).model == entry["model"]
+
+
+def test_a_library_that_couldnt_be_read_is_read_again_though_its_manifest_keeps_its_time(tmp_path, tdoc):
+    from argus_mint.server import Settings, create_app
+
+    build(Renderer(), Template.model_validate(tdoc), tmp_path / "library", count=1, seed=1)
+    cfg = Settings(
+        drafts_dir=tmp_path / "drafts", samples_dir=tmp_path / "samples", templates_dir=tmp_path / "templates",
+        frames_dir=tmp_path / "frames", bios_dir=tmp_path / "bios", library_dir=tmp_path / "library",
+    )  # fmt: skip
+    c = TestClient(create_app(cfg, probe_fn=lambda u: False))
+    manifest = tmp_path / "library" / "manifest.json"
+    whole, at = manifest.read_text(), 1_800_000_000
+    manifest.write_text(whole[: len(whole) // 2])  # read while it was being copied in
+    os.utime(manifest, (at, at))
+    assert c.get("/library").status_code == 404
+    manifest.write_text(whole)
+    os.utime(manifest, (at, at))  # finished within the clock's resolution, or by a copy that keeps times
+    assert c.get("/library").status_code == 200
 
 
 def test_lora_options_are_a_reviewed_choice(tdoc):

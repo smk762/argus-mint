@@ -33,6 +33,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint import merkle
 from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord, write_atomic
+from argus_mint.frames import LoadedFrame
+from argus_mint.projects import ProjectBundle, file_strings
+from argus_mint.spoilers import SpoilerList
 
 __all__ = [
     "ANCHORS_FILE",
@@ -45,6 +48,7 @@ __all__ = [
     "approved_at",
     "export_teasers",
     "is_current",
+    "is_postable",
     "teaser_drafts",
 ]
 
@@ -96,6 +100,33 @@ def is_current(t: TeaserRecord, links: Any) -> bool:
         return False
     made = ((t.line.id, t.line.version), (t.identity.id, t.identity.version), (t.scene.id, t.scene.version))
     return made == (link.line.key, link.identity.key, link.scene.key)
+
+
+def is_postable(
+    d: CardDraft, b: ProjectBundle, frames: dict[tuple[str, int], LoadedFrame], spoilers: SpoilerList
+) -> bool:
+    """Whether an approved teaser draft may be posted today: approval was given once, and since then a newer
+    draft may supersede it, a file it was made from may be retired, or a new spoiler rule may match it."""
+    t = d.teaser
+    if t is None or d.frame is None or not is_current(t, b.current_teasers()):
+        return False
+    files: list[Any] = [b.project]
+    for ref, table in ((t.line, b.lines), (t.identity, b.identities), (t.scene, b.scenes), (t.pose, b.poses)):
+        if ref is None:
+            continue
+        found = table.get((ref.id, ref.version))
+        if found is None:
+            return False
+        files.append(found[0])
+    frame = frames.get((d.frame.id, d.frame.version))
+    if frame is None or any(x.status != "approved" for x in (*files, frame.frame)):
+        return False
+    # What the draft says and what it was made from, as when it was made (teasers.make_teaser).
+    own = file_strings(frame.frame.model_dump(mode="json")) if frame.frame.project is not None else []
+    said = [d.name, d.description, t.alt, *d.texts.values()]
+    return not spoilers.hits(
+        *(s for s in said if s), *own, *(s for x in files for s in file_strings(x.model_dump(mode="json")))
+    )
 
 
 def approved_at(d: CardDraft) -> datetime | None:

@@ -17,15 +17,17 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from argus_cortex.hashing import sha256_hex
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import Response
 
 from argus_mint.cards import DraftError, DraftNotFound, DraftStore, Post
-from argus_mint.posting import approved_at, is_current, teaser_drafts
-from argus_mint.projects import ProjectError, load_bundle
+from argus_mint.frames import LoadedFrame
+from argus_mint.posting import approved_at, is_postable, teaser_drafts
+from argus_mint.projects import ProjectBundle, ProjectError, load_bundle
+from argus_mint.spoilers import SpoilerList
 from argus_mint.wire import DraftPosts, PostRequest, ReadyTeaser, ReadyTeasers
 
 _PROJECT = r"^[a-z0-9][a-z0-9-]{0,63}$"
@@ -36,6 +38,8 @@ def add_post_routes(
     *,
     drafts: DraftStore,
     projects_dir: Path,
+    spoilers: SpoilerList,
+    frames: Callable[[], dict[tuple[str, int], LoadedFrame]],
     require_poster: Callable[[str | None], Literal["poster", "moderator"]],
     lock: threading.Lock,
 ) -> None:
@@ -46,23 +50,29 @@ def add_post_routes(
         offset: Annotated[int, Query(ge=0)] = 0,
         authorization: Annotated[str | None, Header()] = None,
     ) -> ReadyTeasers:
-        """Approved teaser drafts, newest first (by ``created_at``). Posted ones stay listed, marked ``posted``."""
+        """Approved teaser drafts that may be posted today (:func:`argus_mint.posting.is_postable`), newest first
+        (by ``created_at``). Posted ones stay listed, marked ``posted``."""
         require_poster(authorization)
-        links: dict[str, Any] = {}
+        bundles: dict[str, ProjectBundle | None] = {}
 
-        def current_links(pid: str) -> Any:
-            if pid not in links:
+        def bundle(pid: str) -> ProjectBundle | None:
+            if pid not in bundles:
                 try:
-                    links[pid] = load_bundle(projects_dir / pid).current_teasers()
+                    bundles[pid] = load_bundle(projects_dir / pid)
                 except (ProjectError, OSError):
-                    links[pid] = None
-            return links[pid]
+                    bundles[pid] = None
+            return bundles[pid]
+
+        served = frames()
 
         items = []
         for t in teaser_drafts(drafts, project):
             if not t.approved:
                 continue
             d, rec = t.draft, t.teaser
+            b = bundle(rec.project.id)
+            if b is None or not is_postable(d, b, served, spoilers):
+                continue
             at = approved_at(d)
             assert at is not None
             items.append(
@@ -72,7 +82,7 @@ def add_post_routes(
                     title=d.name.removesuffix(f" {rec.number}"),
                     number=rec.number,
                     status=t.status,  # type: ignore[arg-type]
-                    current=is_current(rec, current_links(rec.project.id)),
+                    current=True,  # one that isn't is not listed
                     created_at=d.created_at,
                     approved_at=at,
                     image_url=f"/drafts/{t.id}/image",

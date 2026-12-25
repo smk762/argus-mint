@@ -78,7 +78,7 @@ A text file outside every repository, at `ARGUS_MINT_SPOILERS` (keep it `chmod 6
 
 Approving a project file is refused (409) while a spoiler rule matches it, or while any of its texts lacks a passing verdict. A text with no verdict that still holds is judged at approval, and the verdict is written into the file whether it passes or not. With no darkroom configured, a missing verdict can't be made, so such a file isn't approved; a file whose stored verdicts all hold and passed still can be.
 
-Teaser links are approved only when nothing in them is wrong (the problems above) and every line, identity and scene they name is approved.
+Teaser links are approved only when nothing in them is wrong (the problems above) and every line, identity, scene, pose and frame they name is approved, as drafting from them requires.
 
 An approved or retired file never changes, except the server-written `guard` block (left out of the hash): a missing verdict is judged at approval and written into the file being approved. The author saves a new version for any other change.
 
@@ -277,7 +277,7 @@ argus-herald posts approved teasers; argus-mint never pushes to it. Herald, on a
 
 ### `GET /posts/ready`
 
-The poster or moderator token. Approved teaser drafts (`approved` or `published`), newest first by `created_at`, paged with `?limit=` (1–200, default 50) and `?offset=`; `?project=<id>` keeps one project's. A draft that already has posts stays listed, with `posted: true`, so a poster can skip it.
+The poster or moderator token. Approved teaser drafts (`approved` or `published`) that may be posted today, newest first by `created_at`, paged with `?limit=` (1–200, default 50) and `?offset=`; `?project=<id>` keeps one project's. A draft that already has posts stays listed, with `posted: true`, so a poster can skip it.
 
 ```json
 {
@@ -307,7 +307,7 @@ The poster or moderator token. Approved teaser drafts (`approved` or `published`
 
 - `image_url` is relative to argus-mint's base URL. Its bytes hash to `image_sha256`, the image both reviewers approved. The PNG has no metadata chunks, so stripping metadata leaves the hash as it is.
 - `alt` is the teaser's alt text from the links; `quote` the line's published text as drawn; `attribution` and `label` what the project draws (`null` when it doesn't).
-- `current` is false for a draft made from another line, identity or scene than the current links name for that number (a newer draft supersedes it). Such a draft is still approved and still listed.
+- A draft is left out, posted or not, once it is made from another line, identity or scene than the current links name for that number (a newer draft supersedes it), once its project, line, identity, scene, pose or frame is retired, or while a spoiler rule matches its texts or those files. Each is checked on every request, so a rule or a retirement that comes after approval holds the draft. `current` is therefore always true here.
 - `title` is the project's working title, as the draft was named with it (`<title> T<n>`).
 - `approved_at` is the last approval of the current image.
 

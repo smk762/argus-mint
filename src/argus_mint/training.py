@@ -933,25 +933,30 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             # it asked forge to start a run and stopped before the answer was recorded: the run may have
             # started. The same key gets that run back from forge rather than a second one.
             key = prev["forge_key"]
+            if prev.get("forge_base_model"):
+                # /config had answered: that run is checked against what it wrote then, so it isn't written again
+                base_model = prev["forge_base_model"]
+                hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES if prev.get(_hash_key(n))}
     if run_id is None:
         key = key or uuid.uuid4().hex
         note(sibling={"forge_key": key})  # recorded before the run can start, so no try loses track of one
-        forged = forge.config(config)
-        # forge >= smk762/argus-forge#52 refuses this with a 403 when its training is disabled; an older
-        # one rendered a dry run and said so only in a warning.
-        if forged.get("dry_run") is True or any(
-            "dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []
-        ):
-            raise TrainingError(f"forge only previewed the config: {forged.get('warnings') or 'dry_run'}")
-        # forge's answer names the base model it wrote: the identity's, or its own default when it sets none
-        base_model = forged.get("base_model") or config.get("base_model")
-        if not isinstance(base_model, str) or not base_model:
-            raise TrainingError("forge's /config answer names no base model, so the run's can't be checked")
-        if config.get("base_model") and base_model != config["base_model"]:
-            raise TrainingError(f"forge wrote a config for base model {base_model!r}, not {config['base_model']!r}")
-        hashes = _config_hashes(forged)
+        if base_model is None:
+            forged = forge.config(config)
+            # forge >= smk762/argus-forge#52 refuses this with a 403 when its training is disabled; an older
+            # one rendered a dry run and said so only in a warning.
+            if forged.get("dry_run") is True or any(
+                "dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []
+            ):
+                raise TrainingError(f"forge only previewed the config: {forged.get('warnings') or 'dry_run'}")
+            # forge's answer names the base model it wrote: the identity's, or its own default when it sets none
+            base_model = forged.get("base_model") or config.get("base_model")
+            if not isinstance(base_model, str) or not base_model:
+                raise TrainingError("forge's /config answer names no base model, so the run's can't be checked")
+            if config.get("base_model") and base_model != config["base_model"]:
+                raise TrainingError(f"forge wrote a config for base model {base_model!r}, not {config['base_model']!r}")
+            hashes = _config_hashes(forged)
         # before the run, so a later try can check one it adopts
-        note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in hashes.items()})
+        note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in (hashes or {}).items()})
         started = forge.run({"export_dir": sel.train_export, "trainer": "kohya"}, idempotency_key=key)
         run_id = str(started["run_id"])
     note(sibling={"forge_run": run_id})

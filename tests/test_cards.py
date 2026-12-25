@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -107,3 +108,31 @@ def test_corrupt_publish_json_raises_draft_error(tmp_path, raw):
     (d / "publish.json").write_text(raw, encoding="utf-8")
     with pytest.raises(DraftError, match="publish.json"):
         store.published(draft_id)
+
+
+def test_posts_belong_to_a_draft_and_an_unreadable_file_is_a_draft_error(tmp_path, monkeypatch):
+    from argus_mint.cards import DRAFT_FILE, POSTS_FILE, DraftError, DraftNotFound, DraftStore, Post
+
+    store = DraftStore(tmp_path / "drafts")
+    now = datetime.now(UTC)
+    post = Post(where="bluesky", url=None, at=now, sha256="0" * 64, recorded_at=now, by="poster")
+    (tmp_path / "drafts" / "no-such-draft").mkdir(parents=True)  # a leftover directory isn't a draft
+    with pytest.raises(DraftNotFound):
+        store.add_post("no-such-draft", post)
+    assert not (store.path("no-such-draft") / POSTS_FILE).exists()
+
+    d = store.path("a-draft")
+    d.mkdir()
+    (d / DRAFT_FILE).write_text("{}")
+    assert store.add_post("a-draft", post) == (post,)
+
+    read = Path.read_text
+
+    def gone(self, *a, **kw):  # removed, or a disk error, after posts() saw the file
+        if self.name == POSTS_FILE:
+            raise OSError("Input/output error")
+        return read(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    with pytest.raises(DraftError, match="Input/output error"):
+        store.posts("a-draft")

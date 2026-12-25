@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -225,8 +226,28 @@ def _approve_everything_the_links_name(c):
         assert r.status_code == 200, (kind, item, r.text)
 
 
-def test_teaser_links_are_reviewed_and_only_link_approved_files(make):
-    c, _, root = make()
+def _approve_frames(tmp_path):
+    for f in [*(tmp_path / "frames").glob("*.yaml"), *(tmp_path / "projects" / PID / "frames").glob("*.yaml")]:
+        lines = ("status: approved", "approved_by: tester", "approved_at: 2026-11-18")
+        f.write_text(re.sub(r"^status: draft.*$", "\n".join(lines), f.read_text(), flags=re.MULTILINE))
+
+
+def test_teaser_links_naming_an_unapproved_frame_are_not_approved(make, tmp_path):
+    """Drafting refuses an unapproved frame, so links approved with one could never be drafted from."""
+    shutil.copytree(REPO / "frames", tmp_path / "frames")
+    c, _, root = make(frames_dir=tmp_path / "frames")
+    _off_the_spoiler_list(root)
+    _approve_everything_the_links_name(c)
+    r = _approve(c, "teasers", PID, 1)
+    named = {f"frame {t['frame']['id']} v{t['frame']['version']}" for t in _links(root)["teasers"].values()}
+    assert r.status_code == 409 and any(f in r.json()["detail"] for f in named), r.text
+    _approve_frames(tmp_path)
+    assert _approve(c, "teasers", PID, 1).status_code == 200
+
+
+def test_teaser_links_are_reviewed_and_only_link_approved_files(make, tmp_path):
+    shutil.copytree(REPO / "frames", tmp_path / "frames")
+    c, _, root = make(frames_dir=tmp_path / "frames")
     r = _approve(c, "teasers", PID, 1)
     assert r.status_code == 409 and r.json()["detail"] == "held by spoiler rule 1"  # T1's alt names the lens
     _off_the_spoiler_list(root)
@@ -234,6 +255,7 @@ def test_teaser_links_are_reviewed_and_only_link_approved_files(make):
     assert r.status_code == 409 and "aren't approved" in r.json()["detail"]
     assert "line keep-it-lit v1" in r.json()["detail"]
     _approve_everything_the_links_name(c)
+    _approve_frames(tmp_path)
     r = _approve(c, "teasers", PID, 1)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "approved" and r.json()["doc"]["approved_by"] == "author"
