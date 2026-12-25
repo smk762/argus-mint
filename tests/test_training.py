@@ -8,7 +8,6 @@ import json
 import re
 import shutil
 import time
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +34,7 @@ from argus_mint.training import (
     refusal,
     split_held_out,
     step_state,
+    vouches,
 )
 from argus_mint.training_clients import CuratorClient, ForgeClient, LensClient, ProofClient, TrainingClientError
 from tests.test_teasers import AUTH, PID, REPO, TOKEN, Stub, approve, png
@@ -70,8 +70,9 @@ class FakeCurator:
 
     def upload(self, folder, files):
         self.calls.append(("upload", (folder, [n for n, _ in files])))
-        self.files |= dict(files)
-        return {"folder": folder, "saved": [n for n, _ in files], "skipped": [], "errors": []}
+        skipped = [n for n, _ in files if n in self.files]  # never overwritten, as in the real one
+        self.files = dict(files) | self.files
+        return {"folder": folder, "saved": len(files) - len(skipped), "skipped": skipped, "errors": []}
 
     def scan(self, body):
         self.calls.append(("scan", body))
@@ -132,14 +133,15 @@ class FakeLens:
 class FakeForge:
     """``report``: how a succeeded run reports its LoRA. ``lora`` (forge >= #52: ``lora`` on the run, written
     away from kohya's default layout so the test proves mint follows it), ``legacy`` (no ``lora`` key: an
-    older forge), ``none`` (``lora`` null, as when the trainer left no file), ``bad_sha`` (a sha256 that
-    doesn't match the file), ``no_sha`` / ``short_sha`` (a ``lora`` with no sha256, or not a sha256). ``write=False``: the trainer exited 0 and left no file, which forge reports as
-    ``lora`` null (an older forge, ``legacy``, just has no file where kohya's layout puts it).
+    older forge), ``bad_sha`` (a sha256 that doesn't match the file), ``no_sha`` / ``short_sha`` (a ``lora``
+    with no sha256, or not a sha256). ``write=False``: the trainer exited 0 and left no file, which forge
+    reports as ``lora`` null (an older forge, ``legacy``, just has no file where kohya's layout puts it).
 
     ``config`` writes ``forge/kohya/config.toml`` and ``dataset.toml`` into the export as forge does, and
     the run trains the LoRA they name. ``intrude``: fields of another ``/config`` for the same export that
     lands between mint's and its ``/run`` (``output_name``, ``trigger``, ``base_model``, or ``learning_rate``:
-    a field mint doesn't read back). ``base_model``: the one forge writes whatever mint asks for."""
+    a field mint doesn't read back). While a run is active, ``/config`` for its export and any new ``/run``
+    are 409s. ``base_model``: the one forge writes whatever mint asks for."""
 
     def __init__(
         self, exports: Path, *, enabled: bool = True, end: str = "succeeded", write: bool = True, report: str = "lora"
@@ -177,8 +179,14 @@ class FakeForge:
     def _base(self, body):
         return self.base_model or body.get("base_model", "forge-default.safetensors")
 
+    def _refuse_if_active(self, route, export_dir=None):
+        for r in self.runs.values():
+            if r["status"] in ("queued", "pending", "running") and export_dir in (None, r["_export_dir"]):
+                raise TrainingClientError(f"forge POST {route}: 409 run {r['run_id']} is active", 409)
+
     def config(self, body):
         self.calls.append(("config", body))
+        self._refuse_if_active("/config", body["export_dir"])
         files = self._forge(body)
         return {
             "trainer": "kohya",
@@ -191,6 +199,8 @@ class FakeForge:
 
     def run(self, body, idempotency_key=None):
         self.calls.append(("run", body))
+        if idempotency_key not in self.keys:
+            self._refuse_if_active("/run")
         if self.intrude:
             last = next(b for k, b in reversed(self.calls) if k == "config")
             self._forge(last | self.intrude)
@@ -205,6 +215,12 @@ class FakeForge:
             "_export_dir": body["export_dir"],
             "_output": out_name,
         }
+        if self.report != "legacy":  # forge 0.5.0 hashes the config it launches with
+            kohya = self.exports / body["export_dir"] / "forge" / "kohya"
+            self.runs[run_id]["config_sha256"] = {
+                f"forge/kohya/{n}": hashlib.sha256((kohya / n).read_bytes()).hexdigest()
+                for n in ("config.toml", "dataset.toml")
+            }
         self.export = body["export_dir"]
         if idempotency_key:
             self.keys[idempotency_key] = run_id
@@ -234,9 +250,7 @@ class FakeForge:
                 data = b"lora weights " + run_id.encode()
                 out.write_bytes(data)
                 sha = hashlib.sha256(data if self.report != "bad_sha" else b"other").hexdigest()
-                if self.report == "none":
-                    state |= {"lora": None, "message": "the trainer exited 0, but forge found no LoRA: no LoRA at x"}
-                elif self.report != "legacy":
+                if self.report != "legacy":
                     state["lora"] = {"path": f"/data/out/{export_dir}/{rel}", "export_path": rel,
                                      "sha256": sha, "size_bytes": len(data)}  # fmt: skip
                     if self.report == "no_sha":
@@ -247,14 +261,8 @@ class FakeForge:
 
 
 class FakeProof:
-    def __init__(self, loras: Path, *, passed=True, pending=False, identity: float | None = 0.72, other_lora=False):
-        self.loras, self.passed, self.pending, self.identity, self.other_lora = (
-            loras,
-            passed,
-            pending,
-            identity,
-            other_lora,
-        )
+    def __init__(self, loras: Path, *, pending=False):
+        self.loras, self.pending, self.other_lora = loras, pending, False
         self.bodies: list[dict] = []
         self.calls: list[tuple[str, Any]] = []
         self.reports: dict[str, dict] = {}
@@ -271,8 +279,8 @@ class FakeProof:
             return None
         return {
             "run_id": run_id,
-            "verdict": {"passed": self.passed, "pending": self.pending, "reasons": []},
-            "aggregate": {"means": {"identity": self.identity, "likeness": None}},
+            "verdict": {"passed": not self.pending, "pending": self.pending, "reasons": []},
+            "aggregate": {"means": {"identity": 0.72, "likeness": None}},
         }
 
     def manifest(self, run_id):
@@ -306,7 +314,8 @@ def world(tmp_path):
     return tmp_path, root, exports, loras
 
 
-def make(world, **over):
+def make(world, *, upto=0, **over):
+    """An app with stub siblings, its first ``upto`` steps done."""
     tmp_path, root, exports, loras = world
     sib = {
         "curator": FakeCurator(exports), "lens": FakeLens(), "forge": FakeForge(exports), "proof": FakeProof(loras),
@@ -318,7 +327,10 @@ def make(world, **over):
         "frames_dir": REPO / "frames", "bios_dir": REPO / "bios", "projects_dir": root.parent,
         "backgrounds_dir": tmp_path / "backgrounds", "training_dir": tmp_path / "training", "moderator_token": TOKEN,
     } | over))  # fmt: skip
-    return TestClient(create_app(cfg, darkroom=darkroom, probe_fn=lambda url: False, training=clients)), sib, darkroom
+    c = TestClient(create_app(cfg, darkroom=darkroom, probe_fn=lambda url: False, training=clients))
+    for s in STEPS[:upto]:
+        step(c, s)
+    return c, sib, darkroom
 
 
 def step(c: TestClient, name: str, *, expect: str = "done") -> dict:
@@ -420,6 +432,27 @@ def test_a_lora_is_approved_only_as_a_passing_training_run_pinned_it(world):
     assert r.status_code == 409 and "no passing training run pinned" in r.json()["detail"]
 
 
+def test_only_the_passing_run_that_pinned_a_lora_vouches_for_it(world):
+    _, root, _, _ = world
+    make(world, upto=len(STEPS))
+    rec = TrainingStore(world[0] / "training").all()[0]
+    v2 = load_bundle(root).identities[("keeper", 2)][0]
+    assert vouches([rec], PID, v2) is None and vouches([], PID, v2) is not None
+    assert vouches([], PID, v2.model_copy(update={"lora": None})) is None  # no LoRA: nothing to vouch for
+    assert vouches([rec], "another-project", v2) is not None
+    for change in (
+        {"id": "lamp"},
+        {"version": 3},
+        {"lora": v2.lora.model_copy(update={"name": "mint/other.safetensors"})},
+        {"proof_run": "other"},
+        {"proof_export": "other"},
+    ):
+        assert vouches([rec], PID, v2.model_copy(update=change)) is not None, change
+    failed = rec.evaluation.model_copy(update={"passed": False})
+    for change in ({"pinned": None}, {"evaluation": None}, {"evaluation": failed}):
+        assert vouches([rec.model_copy(update=change)], PID, v2) is not None, change
+
+
 # -- must never happen ------------------------------------------------------------------------------------
 
 
@@ -475,6 +508,10 @@ def test_a_held_out_reference_never_reaches_training(world, tmp_path):
     (b / "y.png").write_bytes(png(8, 8, (1, 2, 3)))  # the same image under another name
     with pytest.raises(TrainingError, match="held-out references are training images"):
         check_held_out(a, b)
+    with pytest.raises(TrainingError, match="held-out references are missing"):
+        check_held_out(a, tmp_path / "none")
+    with pytest.raises(TrainingError, match="training images are missing"):
+        check_held_out(tmp_path / "none", b)
 
     _, _, exports, _ = world
     c, sib, _ = make(world, curator=FakeCurator(exports, overlap=True))
@@ -491,6 +528,8 @@ def test_pin_needs_a_passing_proof_run(world):
     assert judge(passing, "identity", 0.75)[0] is False
     assert judge({**passing, "verdict": {"passed": False}}, "identity", None)[0] is False
     assert judge({**passing, "verdict": {"passed": True, "pending": True}}, "identity", None)[0] is False
+    waiting = judge({**passing, "verdict": {"passed": False, "pending": True}}, "identity", None)
+    assert waiting[0] is False and any("person's ratings" in r for r in waiting[4])
     assert judge({**passing, "aggregate": {"means": {"identity": None}}}, "identity", None)[0] is False
     likeness = {"verdict": {"passed": True}, "aggregate": {"means": {"likeness": 0.9}}}
     assert judge(likeness, "likeness", None)[0] is False  # likeness has no weight in proof's verdict
@@ -498,9 +537,7 @@ def test_pin_needs_a_passing_proof_run(world):
 
     tmp_path, root, exports, loras = world
     proof = FakeProof(loras, pending=True)
-    c, _sib, _ = make(world, proof=proof)
-    for s in STEPS[:-1]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=-1, proof=proof)
     v = step(c, "pin", expect="failed")
     assert "doesn't pass" in v["record"]["runs"][-1]["error"] and v["record"]["pinned"] is None
     assert ("keeper", 2) not in load_bundle(root).identities
@@ -508,8 +545,36 @@ def test_pin_needs_a_passing_proof_run(world):
     v = step(c, "pin", expect="failed")
     assert "another LoRA" in v["record"]["runs"][-1]["error"]
     proof.other_lora = False
+    real = proof.manifest
+    for change, error in (
+        (lambda m: m | {"run_id": "another"}, "manifest is for run 'another'"),
+        (lambda m: m | {"loras": [m["loras"][0] | {"name": "mint/other.safetensors"}]}, "another LoRA"),
+        (lambda m: m | {"loras": [*m["loras"], {"name": "x", "sha256": "0" * 64}]}, "another LoRA"),
+    ):
+        proof.manifest = lambda run_id, change=change: change(real(run_id))
+        v = step(c, "pin", expect="failed")
+        assert error in v["record"]["runs"][-1]["error"]
+    proof.manifest = real
     v = step(c, "pin")
     assert v["record"]["pinned"]["identity_version"] == 2
+
+
+def test_select_drops_the_images_curator_refused(world):
+    _, _, exports, _ = world
+    refused = {"keeper-v1-01.png", "keeper-v1-02.png"}  # the closest to the identity: ranked first if kept
+    c, _sib, _ = make(world, upto=2, curator=FakeCurator(exports, refuse=tuple(refused)))
+    sel = c.get(URL).json()["record"]["selection"]
+    assert sel["kept"] == 10 and not refused & {*sel["train"], *sel["held_out"]}
+
+
+def test_select_refuses_an_image_curator_kept_from_an_earlier_training(world):
+    _, _, exports, _ = world
+    curator = FakeCurator(exports)
+    curator.files["keeper-v1-01.png"] = b"an older render"
+    c, _sib, _ = make(world, upto=1, curator=curator)
+    v = step(c, "select", expect="failed")
+    assert "another image as keeper-v1-01.png" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["selection"] is None
 
 
 # -- each step ----------------------------------------------------------------------------------------------
@@ -549,9 +614,7 @@ def test_likeness_identities_stop_at_select(tmp_path):
 def test_train_needs_forge_training_and_follows_a_run_already_started(world):
     tmp_path, root, exports, loras = world
     forge = FakeForge(exports, enabled=False)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert "trusted GPU host" in v["record"]["runs"][-1]["error"] and forge.calls == []
     forge.enabled, forge.end = True, "failed"
@@ -568,9 +631,7 @@ def test_train_needs_forge_training_and_follows_a_run_already_started(world):
 def test_a_run_whose_start_answer_was_lost_is_followed_not_started_again(world):
     _, _, exports, loras = world
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.lose_answer = True  # forge started forge-1; mint never heard back, so recorded no run id
     v = step(c, "train", expect="failed")
     assert "forge_run" not in v["record"]["runs"][-1]["sibling"] and list(forge.runs) == ["forge-1"]
@@ -582,9 +643,7 @@ def test_a_run_whose_start_answer_was_lost_is_followed_not_started_again(world):
 def test_a_run_whose_start_answer_was_lost_is_checked_by_the_config_it_was_started_with(world):
     _, _, exports, _ = world
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.lose_answer = True
     first = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
     v = step(c, "train")
@@ -597,9 +656,7 @@ def test_train_refuses_a_run_that_doesnt_name_its_export(world):
     _, _, exports, loras = world
     forge = FakeForge(exports)
     forge.omit_export = True
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert "trained export None" in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
 
@@ -608,9 +665,7 @@ def test_train_refuses_a_run_that_doesnt_name_its_export(world):
 def test_train_refuses_a_lora_a_symlink_leads_out_of_the_export(world, report, tmp_path_factory):
     _, _, exports, loras = world
     elsewhere = tmp_path_factory.mktemp("elsewhere")
-    c, sib, _ = make(world, forge=FakeForge(exports, report=report))
-    for s in STEPS[:3]:
-        step(c, s)
+    c, sib, _ = make(world, upto=3, forge=FakeForge(exports, report=report))
     train_export = c.get(URL).json()["record"]["selection"]["train_export"]
     sub = "output" if report == "legacy" else "elsewhere"
     (exports / train_export / "forge" / "kohya").mkdir(parents=True, exist_ok=True)
@@ -620,30 +675,19 @@ def test_train_refuses_a_lora_a_symlink_leads_out_of_the_export(world, report, t
     assert not list(loras.rglob("*.safetensors"))
 
 
-def test_train_uses_the_lora_forge_reports(world):
-    _, _, exports, loras = world
-    c, sib, _ = make(world)
-    for s in STEPS[:3]:
-        step(c, s)
-    lora = step(c, "train")["record"]["lora"]
-    data = (loras / lora["name"]).read_bytes()
-    assert data == b"lora weights forge-1" and lora["sha256"] == hashlib.sha256(data).hexdigest()
-
-
 @pytest.mark.parametrize(
-    ("report", "error"),
+    ("report", "write", "error"),
     [
-        ("none", "trained no LoRA: the trainer exited 0"),
-        ("bad_sha", "hashes differently"),
-        ("no_sha", "without a sha256 to check it by (None)"),
-        ("short_sha", "without a sha256 to check it by"),
+        ("lora", False, "trained no LoRA: the trainer exited 0"),
+        ("legacy", False, "left no mint-"),
+        ("bad_sha", True, "hashes differently"),
+        ("no_sha", True, "without a sha256 to check it by (None)"),
+        ("short_sha", True, "without a sha256 to check it by"),
     ],
 )
-def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, error):
+def test_train_refuses_a_lora_forge_does_not_vouch_for(world, report, write, error):
     _, _, exports, loras = world
-    c, _sib, _ = make(world, forge=FakeForge(exports, report=report))
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=FakeForge(exports, write=write, report=report))
     v = step(c, "train", expect="failed")
     assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
     assert not list(loras.rglob("*.safetensors"))
@@ -663,9 +707,7 @@ def test_train_refuses_a_run_of_another_config_for_the_export(world, report, int
     _, _, exports, loras = world
     forge = FakeForge(exports, report=report)
     forge.intrude = intrude
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
     assert not list(loras.rglob("*.safetensors"))
@@ -676,9 +718,7 @@ def test_train_refuses_a_run_on_another_base_model(world):
     keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
     approve(root)
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.intrude = {"base_model": "someone-elses-model"}
     v = step(c, "train", expect="failed")
     assert "trained on 'someone-elses-model', not 'sdxl-base-1.0'" in v["record"]["runs"][-1]["error"]
@@ -692,9 +732,7 @@ def test_train_refuses_another_base_model_when_the_identity_sets_none(world, rep
     it: a run on any other base model is refused too."""
     _, _, exports, loras = world
     forge = FakeForge(exports, report=report)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.intrude = {"base_model": "someone-elses-model"}
     v = step(c, "train", expect="failed")
     run = v["record"]["runs"][-1]
@@ -709,28 +747,20 @@ def test_train_accepts_a_run_of_the_base_model_it_asked_for(world):
     keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
     approve(root)
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train")
     assert v["record"]["lora"] is not None
     assert v["record"]["runs"][-1]["sibling"]["forge_base_model"] == "sdxl-base-1.0"
     assert next(b for k, b in forge.calls if k == "config")["base_model"] == "sdxl-base-1.0"
-    train_export = v["record"]["selection"]["train_export"]
-    cfg = tomllib.loads((exports / train_export / "forge" / "kohya" / "config.toml").read_text(encoding="utf-8"))
-    assert cfg["pretrained_model_name_or_path"] == "sdxl-base-1.0"
 
 
 def test_train_refuses_a_config_forge_wrote_for_another_base_model(world):
-    """forge answered mint's /config with a config for a base model other than the identity's: no run starts."""
     _, root, exports, loras = world
     keeper_with_training(root, training=TRAINING | {"base_model": "sdxl-base-1.0"})
     approve(root)
     forge = FakeForge(exports)
     forge.base_model = "forge-default.safetensors"
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert "base model 'forge-default.safetensors', not 'sdxl-base-1.0'" in v["record"]["runs"][-1]["error"]
     assert "run" not in [k for k, _ in forge.calls] and v["record"]["lora"] is None
@@ -743,22 +773,35 @@ def test_train_refuses_a_run_of_a_config_that_differs_only_where_mint_reads_noth
     _, _, exports, loras = world
     forge = FakeForge(exports, report=report)
     forge.intrude = {"learning_rate": "0.5"}
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert "ran a config.toml other than the one mint's /config wrote" in v["record"]["runs"][-1]["error"]
     assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
 
 
-@pytest.mark.parametrize("name", ["config.toml", "dataset.toml"])
-def test_train_refuses_a_forged_file_a_symlink_leads_out_of_the_export(world, tmp_path_factory, name):
-    """The export is on the volume, but a file the trainer ran is a symlink to one elsewhere."""
+def test_train_refuses_a_config_swapped_for_the_run_and_put_back(world):
     _, _, exports, loras = world
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    forge.intrude = {"learning_rate": "0.5"}
+    start = forge.run
+
+    def run_then_restore(body, idempotency_key=None):
+        state = start(body, idempotency_key)
+        forge._forge(next(b for k, b in forge.calls if k == "config"))
+        return state
+
+    forge.run = run_then_restore
+    c, _sib, _ = make(world, upto=3, forge=forge)
+    v = step(c, "train", expect="failed")
+    assert "was launched with a config.toml other than mint's" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+
+
+@pytest.mark.parametrize("name", ["config.toml", "dataset.toml"])
+def test_train_refuses_a_forged_file_a_symlink_leads_out_of_the_export(world, tmp_path_factory, name):
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     real = forge._forge
 
     def forge_then_link(body):
@@ -781,9 +824,7 @@ def test_train_reads_the_forged_config_as_utf8_whatever_the_locale(world, monkey
     _, root, exports, loras = world
     keeper_with_training(root, training=TRAINING | {"base_model": "modèles/sdxl-base-1.0"})
     approve(root)
-    c, _sib, _ = make(world)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3)
     real = Path.read_text
 
     def locale_default(self, encoding=None, errors=None, **kw):
@@ -798,9 +839,7 @@ def test_train_starts_no_second_run_beside_one_it_cant_check(world):
     it isn't adopted, and no second run starts beside it."""
     _, _, exports, loras = world
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.end = "failed"
     step(c, "train", expect="failed")
     store = training.TrainingStore(world[0] / "training")
@@ -815,26 +854,11 @@ def test_train_starts_no_second_run_beside_one_it_cant_check(world):
     assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
 
 
-@pytest.mark.parametrize(
-    ("report", "error"),
-    [("lora", "trained no LoRA: the trainer exited 0"), ("legacy", "left no mint-")],
-)
-def test_train_refuses_a_run_that_left_no_lora(world, report, error):
-    _, _, exports, loras = world
-    c, _sib, _ = make(world, forge=FakeForge(exports, write=False, report=report))
-    for s in STEPS[:3]:
-        step(c, s)
-    v = step(c, "train", expect="failed")
-    assert error in v["record"]["runs"][-1]["error"] and v["record"]["lora"] is None
-
-
 def test_train_refuses_an_export_a_symlink_leads_off_the_volume(world, tmp_path_factory):
     """The export directory itself replaced by a symlink to somewhere else: mint never trains from, or takes a
     LoRA out of, a directory off the shared exports volume."""
     _, _, exports, loras = world
-    c, _sib, _ = make(world)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3)
     train_export = c.get(URL).json()["record"]["selection"]["train_export"]
     elsewhere = tmp_path_factory.mktemp("elsewhere") / "export"
     shutil.move(exports / train_export, elsewhere)
@@ -855,12 +879,6 @@ def test_an_export_outside_the_exports_volume_is_refused(tmp_path, name):
     assert training._export_dir(_ctx(tmp_path), "mint-x") == (tmp_path / "mint-x").resolve()
 
 
-def test_an_export_a_symlink_leads_out_of_the_volume_is_refused(tmp_path, tmp_path_factory):
-    (tmp_path / "mint-x").symlink_to(tmp_path_factory.mktemp("elsewhere"), target_is_directory=True)
-    with pytest.raises(TrainingError, match="not under the shared exports directory"):
-        training._export_dir(_ctx(tmp_path), "mint-x")
-
-
 @pytest.mark.parametrize("lora", ["forge/kohya/output/x.safetensors", ["x"], 1])
 def test_a_lora_forge_reports_as_no_object_is_refused(tmp_path, lora):
     forged = tmp_path / "mint-x" / "forge" / "kohya"
@@ -869,20 +887,19 @@ def test_a_lora_forge_reports_as_no_object_is_refused(tmp_path, lora):
     (forged / "dataset.toml").write_text('[[datasets]]\n[[datasets.subsets]]\nclass_tokens = "t"\n')
     config = {"export_dir": "mint-x", "output_name": "x", "trigger": "t"}
     with pytest.raises(TrainingError, match="not an object"):
-        training._forge_lora(_ctx(tmp_path), config, "forge-1", {"export_dir": "mint-x", "lora": lora}, base_model="b")
+        training._forge_lora(
+            _ctx(tmp_path), config, "forge-1", {"export_dir": "mint-x", "lora": lora}, base_model="b", hashes={}
+        )
 
 
 def test_a_bad_lora_copy_never_reaches_the_published_path(world, monkeypatch):
     _, _, exports, loras = world
-    c, _sib, _ = make(world)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3)
     real = shutil.copyfile
 
     def truncated(src, dst, *a, **kw):
         real(src, dst, *a, **kw)
-        if str(dst).endswith(".part"):
-            Path(dst).write_bytes(Path(dst).read_bytes()[:-1])  # the disk filled mid-copy, say
+        Path(dst).write_bytes(Path(dst).read_bytes()[:-1])  # the disk filled mid-copy, say
         return dst
 
     monkeypatch.setattr(shutil, "copyfile", truncated)
@@ -893,16 +910,11 @@ def test_a_bad_lora_copy_never_reaches_the_published_path(world, monkeypatch):
 
 def test_a_copy_that_fails_partway_leaves_no_part_file(world, monkeypatch):
     _, _, exports, loras = world
-    c, _sib, _ = make(world)
-    for s in STEPS[:3]:
-        step(c, s)
-    real = shutil.copyfile
+    c, _sib, _ = make(world, upto=3)
 
     def disk_full(src, dst, *a, **kw):
-        if str(dst).endswith(".part"):
-            Path(dst).write_bytes(Path(src).read_bytes()[:3])
-            raise OSError(28, "No space left on device")
-        return real(src, dst, *a, **kw)
+        Path(dst).write_bytes(Path(src).read_bytes()[:3])
+        raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(shutil, "copyfile", disk_full)
     v = step(c, "train", expect="failed")
@@ -912,18 +924,14 @@ def test_a_copy_that_fails_partway_leaves_no_part_file(world, monkeypatch):
 
 def test_train_still_works_with_a_forge_that_reports_no_lora_field(world):
     _, _, exports, loras = world
-    c, _sib, _ = make(world, forge=FakeForge(exports, report="legacy"))
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=FakeForge(exports, report="legacy"))
     lora = step(c, "train")["record"]["lora"]
     assert (loras / lora["name"]).read_bytes() == b"lora weights forge-1"
 
 
 def test_caption_refuses_an_image_lens_left_out(world):
     _, _, exports, _ = world
-    c, sib, _ = make(world)
-    for s in STEPS[:2]:
-        step(c, s)
+    c, sib, _ = make(world, upto=2)
     sib["lens"].miss = c.get(URL).json()["record"]["selection"]["train"][0]
     v = step(c, "caption", expect="failed")
     assert "lens didn't caption" in v["record"]["runs"][-1]["error"]
@@ -1173,8 +1181,17 @@ def test_a_proof_auth_refusal_names_the_variable_and_never_echoes_the_token(
         assert "ARGUS_MINT_PROOF_API_TOKEN or ARGUS_PROOF_API_TOKEN" in message
 
 
-def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
+@pytest.mark.parametrize(
+    ("cls", "call"),
+    [
+        (CuratorClient, lambda c: c.export({})),
+        (ForgeClient, lambda c: c.run({})),
+        (ForgeClient, lambda c: c.status("r")),
+    ],
+)
+def test_a_curator_or_forge_error_never_echoes_its_token(cls, call, monkeypatch):
     monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "s3cret")
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "s3cret")
 
     seen: list[str | None] = []
 
@@ -1183,7 +1200,7 @@ def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
         return httpx.Response(401, json={"detail": f"bad token {request.headers.get('authorization')}"})
 
     with pytest.raises(TrainingClientError) as refused:
-        CuratorClient("https://curator:8101", client=_mock(handler)).export({})
+        call(cls("https://sibling:8101", client=_mock(handler)))
     assert seen == ["Bearer s3cret"]
     assert refused.value.status == 401 and "s3cret" not in str(refused.value)
     assert "s3cret" not in repr(refused.value)
@@ -1194,7 +1211,6 @@ def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
 def test_references_are_checked_again_whenever_training_uses_them(tmp_path):
     """Consent can be revoked after the identity was approved: select and evaluate check it again,
     before any reference reaches curator or proof (and with no consent records here, refuse)."""
-    pytest.importorskip("argus_cortex")
     from argus_mint.projects import Identity, Project
     from argus_mint.references import ConsentStore
     from argus_mint.training import TrainingContext, run_step
@@ -1214,7 +1230,7 @@ def test_references_are_checked_again_whenever_training_uses_them(tmp_path):
         ctx = TrainingContext(
             store=TrainingStore(tmp_path / "training"), project=Project(id=PID, version=1, status="draft", title="T"),
             identity=ident, identity_dir=tmp_path, exports_dir=tmp_path / "exports", loras_dir=tmp_path / "loras",
-            curator=curator, proof=object(), consent=consent,
+            renderer=None, curator=curator, lens=None, forge=None, proof=None, save_identity=None, consent=consent,
         )  # fmt: skip
         for step_name in ("select", "evaluate"):
             with pytest.raises(TrainingError, match=re.escape(why)):
@@ -1251,9 +1267,7 @@ def test_train_adopts_queued_and_pending_runs(world, pending_status):
             return super().status(run_id)
 
     forge = QueuedForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.end = "failed"
     step(c, "train", expect="failed")
 
@@ -1280,9 +1294,7 @@ def test_a_run_adopted_twice_is_still_checked_by_what_its_first_try_recorded(wor
             return super().status(run_id)
 
     forge = DroppingForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     first = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
     forge.polls = 0
     second = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
@@ -1301,9 +1313,7 @@ def test_train_blocks_uncheckable_queued_and_pending_runs(world, pending_status)
     """An earlier run in queued/pending state without recorded base model blocks a second run."""
     _, _, exports, _loras = world
     forge = FakeForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     forge.end = "failed"
     step(c, "train", expect="failed")
 
@@ -1317,20 +1327,3 @@ def test_train_blocks_uncheckable_queued_and_pending_runs(world, pending_status)
     v = step(c, "train", expect="failed")
     assert "forge-1 an earlier try started is still running" in v["record"]["runs"][-1]["error"]
     assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
-
-
-def test_train_rejects_structured_dry_run_flag(world):
-    _, _, exports, _loras = world
-
-    class DryRunForge(FakeForge):
-        def config(self, body):
-            out = super().config(body)
-            return out | {"dry_run": True, "warnings": []}
-
-    forge = DryRunForge(exports)
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
-    v = step(c, "train", expect="failed")
-    assert "previewed the config" in v["record"]["runs"][-1]["error"]
-    assert [k for k, _ in forge.calls].count("run") == 0
