@@ -23,6 +23,7 @@ All notable changes to this project are documented here. Versions come from git 
 - The `argus-mint` command without the `cli` extra says which extra to install.
 - `DraftStore.add_post` refuses a draft that doesn't exist, and `posts` reports an unreadable `posts.json` as a `DraftError`.
 - `_validate_recipient` refuses a value that is not `0x` followed by 40 hex digits, including a 32-byte hash and an unprefixed address.
+- A training try that follows an earlier try's forge run records that run's base model and config hashes too. If that try stopped early, the next one refused the run while it was active, or trained again once it had succeeded.
 - Training clients keep a JSON error body when it has no `detail`, and `_maybe` records the HTTP status on the error.
 - `docs/api.md` and `docs/review.md` say an unpublished framed card may be edited, including one already approved.
 

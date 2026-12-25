@@ -1266,6 +1266,36 @@ def test_train_adopts_queued_and_pending_runs(world, pending_status):
     assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
 
 
+def test_a_run_adopted_twice_is_still_checked_by_what_its_first_try_recorded(world):
+    """A try that adopts a run and then loses forge records the base model and config hashes too, so the
+    next try follows the same run rather than refusing it."""
+    _, _, exports, _loras = world
+
+    class DroppingForge(FakeForge):
+        dropping = True
+
+        def status(self, run_id):
+            if self.dropping and self.polls >= 1:  # answers once, then the connection goes
+                raise TrainingClientError("forge: connection reset")
+            return super().status(run_id)
+
+    forge = DroppingForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    first = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
+    forge.polls = 0
+    second = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
+    checks = {"forge_run", "forge_base_model", "forge_config_toml_sha256", "forge_dataset_toml_sha256"}
+    assert checks <= set(first)
+    assert second == {k: first[k] for k in checks}
+
+    forge.dropping, forge.polls = False, 0
+    v = step(c, "train")
+    assert v["record"]["lora"]["forge_run"] == "forge-1"
+    assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
+
+
 @pytest.mark.parametrize("pending_status", ["queued", "pending"])
 def test_train_blocks_uncheckable_queued_and_pending_runs(world, pending_status):
     """An earlier run in queued/pending state without recorded base model blocks a second run."""
