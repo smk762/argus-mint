@@ -94,7 +94,7 @@ Training an embodied identity's LoRA ([projects.md](projects.md#training-an-iden
 |---|---|---|
 | `GET /projects/{id}/identities/{identity}/{version}/training` | | `{project, identity, version, steps, next, record}`: each step's status (`not_started`, `queued`, `running`, `done`, `failed`), the one step that may start now (`next`, or `null`), and the record (`null` before the first step) |
 | `POST /projects/{id}/identities/{identity}/{version}/training/{step}` | moderator | start one step as a job (202), `step` one of `candidates`, `select`, `caption`, `train`, `evaluate`, `pin`. 409 unless the step before it is done, nothing of this training is queued or running, and the step isn't done; 503 when training isn't set up |
-| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | | candidate `n`'s PNG |
+| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | moderator | candidate `n`'s PNG |
 
 Posting ([projects.md](projects.md#posting)):
 

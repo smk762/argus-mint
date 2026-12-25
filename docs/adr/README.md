@@ -32,5 +32,6 @@ the code doesn't show", "Layout") and "Must never happen" rows now in [INVARIANT
 | [0015](0015-publish-the-kubo-rpc-on-loopback-only.md) | Publish the Kubo RPC on 127.0.0.1 only, with no override of its address | proposed | 2026-12-06 |
 | [0016](0016-drafts-and-their-images-are-readable-without-a-token.md) | Drafts and their images are readable without a token, whatever their status | proposed | 2026-12-25 |
 | [0017](0017-proof-may-score-a-lora-on-held-out-generated-images-only.md) | Proof may score an identity's LoRA against held-out generated images only | proposed | 2026-12-25 |
+| [0018](0018-only-training-candidates-need-the-moderator-token-among-working-images.md) | Training candidate images need the moderator token; background and sample images stay open | proposed | 2026-12-25 |
 
 `0000-template.md` is the template, not a decision.
