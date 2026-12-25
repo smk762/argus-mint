@@ -21,6 +21,8 @@ from pathlib import Path
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 
+from argus_mint import declared
+
 __all__ = [
     "KEY_ENV",
     "KEYSTORE_DIR_ENV",
@@ -31,25 +33,25 @@ __all__ = [
     "load_signer",
 ]
 
-KEY_ENV = "ARGUS_MINT_SIGNER_KEY"
-PASSWORD_FILE_ENV = "ARGUS_MINT_KEYSTORE_PASSWORD_FILE"
-KEYSTORE_DIR_ENV = "ARGUS_MINT_KEYSTORE_DIR"
+KEY_ENV = declared.SIGNER_KEY.name
+PASSWORD_FILE_ENV = declared.KEYSTORE_PASSWORD_FILE.name
+KEYSTORE_DIR_ENV = declared.KEYSTORE_DIR.name
 
 
 class KeyLoadError(Exception):
     """A key could not be loaded (missing keystore, wrong password, malformed key)."""
 
 
-def keystore_path(account: str, env: Mapping[str, str] = os.environ) -> Path:
+def keystore_path(account: str, env: Mapping[str, str] | None = None) -> Path:
     """``account`` as a path if it names a file, else ``<keystore dir>/<account>``.
 
-    The keystore dir is ``$ARGUS_MINT_KEYSTORE_DIR`` or Foundry's ``~/.foundry/keystores``.
+    The keystore dir is ``$ARGUS_MINT_KEYSTORE_DIR`` or Foundry's ``~/.foundry/keystores``. With ``env``, settings
+    are read from that mapping alone.
     """
     p = Path(account).expanduser()
     if os.sep in account or p.is_file():
         return p
-    directory = Path(env.get(KEYSTORE_DIR_ENV, "").strip() or Path.home() / ".foundry" / "keystores").expanduser()
-    return directory / account
+    return Path(declared.read(declared.KEYSTORE_DIR, env)).expanduser() / account
 
 
 def load_keystore(path: Path, password: str) -> LocalAccount:
@@ -67,7 +69,7 @@ def load_keystore(path: Path, password: str) -> LocalAccount:
 
 def load_signer(
     account: str | None,
-    env: Mapping[str, str] = os.environ,
+    env: Mapping[str, str] | None = None,
     prompt: Callable[[str], str] = getpass.getpass,
 ) -> LocalAccount | None:
     """The account to sign with: the keystore ``account`` if given, else ``$ARGUS_MINT_SIGNER_KEY``.
@@ -79,7 +81,7 @@ def load_signer(
         path = keystore_path(account, env)
         if not path.is_file():
             raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
-        if pw_file := env.get(PASSWORD_FILE_ENV, "").strip():
+        if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
             try:
                 password = Path(pw_file).expanduser().read_text().rstrip("\r\n")
             except OSError as e:
@@ -89,9 +91,9 @@ def load_signer(
         else:
             password = prompt(f"password for keystore {path.name}: ")
         return load_keystore(path, password)
-    if key := env.get(KEY_ENV):
+    if key := declared.read(declared.SIGNER_KEY, env):
         try:
-            return Account.from_key(key.strip())
+            return Account.from_key(key)
         except (ValueError, TypeError) as e:
             raise KeyLoadError(f"${KEY_ENV} is not a valid private key") from e
     return None

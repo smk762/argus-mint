@@ -61,7 +61,7 @@ For mainnet, send real ETH on Base to the same address. Bridged from Ethereum, o
 ## 3. Configure
 
 ```bash
-cp .env.example .env
+cat deploy.env.example >> .env
 ```
 
 The defaults deploy to Base Sepolia with the deployer holding every role. Uncomment lines in `.env` to change that:
@@ -122,7 +122,7 @@ forge verify-contract <address> src/Card.sol:Card --chain 84532 --verifier sourc
 
 ### RPC
 
-`BASE_SEPOLIA_RPC_URL` / `BASE_RPC_URL` in `.env` default to the public endpoints. If one is rate-limiting or down, swap in another from `.env.example`, or a provider URL.
+`BASE_SEPOLIA_RPC_URL` / `BASE_RPC_URL` in `.env` default to the public endpoints. If one is rate-limiting or down, swap in another from `deploy.env.example`, or a provider URL.
 
 ## 5. After deploying
 

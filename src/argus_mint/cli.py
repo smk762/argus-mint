@@ -24,14 +24,15 @@ import typer.core
 from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import PeerRefused, peer_url
+from argus_cortex.settings import apply as apply_suite_file
 from eth_account import Account
 from eth_keys.exceptions import BadSignature
 from eth_utils import ValidationError as EthValidationError
 
 import argus_mint
-from argus_mint import gpu, merkle, networks
+from argus_mint import declared, gpu, merkle, networks
 from argus_mint._codec import canonical, hex0x, keccak256, to_bytes32
-from argus_mint.bios import WRITER_KEY_ENV, BioFailed, ChatWriter, load_bio
+from argus_mint.bios import BioFailed, ChatWriter, load_bio
 from argus_mint.cards import (
     ART_FILE,
     CARD_FILE,
@@ -90,12 +91,12 @@ DarkroomOpt = Annotated[
     ),
 ]
 PolicyOpt = Annotated[
-    str, typer.Option(envvar="ARGUS_MINT_POLICY", help="darkroom enforcing policy (default: the SFW policy)")
+    str, typer.Option(envvar=declared.POLICY.name, help="darkroom enforcing policy (default: the SFW policy)")
 ]
 AccountOpt = Annotated[
     str | None,
     typer.Option(
-        envvar="ARGUS_MINT_ACCOUNT",
+        envvar=declared.ACCOUNT.name,
         help="Foundry keystore account (name in ~/.foundry/keystores, or a path); "
         f"password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: ${KEY_ENV}",
     ),
@@ -103,7 +104,7 @@ AccountOpt = Annotated[
 NetworkOpt = Annotated[str, typer.Option(help="base | base-sepolia | anvil")]
 RpcOpt = Annotated[
     str | None,
-    typer.Option(envvar="ARGUS_MINT_RPC_URL", help="JSON-RPC URL (default: the network's public endpoints)"),
+    typer.Option(envvar=declared.RPC_URL.name, help="JSON-RPC URL (default: the network's public endpoints)"),
 ]
 
 
@@ -120,6 +121,8 @@ class _Stderr:
 @app.callback()
 def _main() -> None:
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=_Stderr()))
+    # Typer reads an option's envvar from the process environment only: give it the suite file's values for those.
+    apply_suite_file([s.name for s in declared.CLI_SETTINGS])
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
@@ -133,7 +136,7 @@ def _darkroom_url(given: str | None, *, required: bool = False) -> str | None:
     if given:
         return given
     try:
-        url = peer_url("darkroom", "ARGUS_MINT_DARKROOM_URL")
+        url = peer_url("darkroom", declared.DARKROOM_URL.name)
     except PeerRefused as e:
         raise _fail(str(e), 2) from e
     if required and not url:
@@ -221,7 +224,7 @@ def _parse_vars(pairs: list[str], flag: str = "--var", form: str = "key=value") 
 
 IpfsOpt = Annotated[
     str | None,
-    typer.Option(envvar="ARGUS_MINT_IPFS_API", help="Kubo RPC URL for pinning, e.g. http://127.0.0.1:5001"),
+    typer.Option(envvar=declared.IPFS_API.name, help="Kubo RPC URL for pinning, e.g. http://127.0.0.1:5001"),
 ]
 LoraOpt = Annotated[
     list[str], typer.Option(help="A LoRA from the template's lora_options, NAME or NAME@WEIGHT (repeat)")
@@ -230,7 +233,7 @@ ModelOpt = Annotated[str | None, typer.Option(help="Checkpoint: the template's d
 BioOpt = Annotated[Path | None, typer.Option(help="Bio template YAML: a language model writes the card's bio")]
 WriterOpt = Annotated[
     str | None,
-    typer.Option(envvar="ARGUS_MINT_WRITER_URL", help="Bio writer: an Ollama base URL (http://host:11434)"),
+    typer.Option(envvar=declared.WRITER_URL.name, help="Bio writer: an Ollama base URL (http://host:11434)"),
 ]
 TextOpt = Annotated[
     list[str],
@@ -262,9 +265,7 @@ def _parse_texts(pairs: list[str], frame: Path | None) -> dict[str, str]:
 def _writer(writer_url: str | None, priority: str | None = None) -> ChatWriter:
     if not writer_url:
         raise _fail("--bio needs --writer (or $ARGUS_MINT_WRITER_URL)", 2)
-    return ChatWriter(
-        writer_url, api_key=os.environ.get(WRITER_KEY_ENV) or None, coordinator=gpu.coordinator(), priority=priority
-    )
+    return ChatWriter(writer_url, api_key=declared.WRITER_KEY.get(), coordinator=gpu.coordinator(), priority=priority)
 
 
 @app.command()
@@ -366,7 +367,7 @@ def draft(
     asset: Annotated[str | None, typer.Option(help="Asset key; asset id = keccak256(utf8 key)")] = None,
     description: Annotated[str, typer.Option(help="Metadata description (default: the bio, if one is written)")] = "",
     consumer: Annotated[
-        str, typer.Option(envvar="ARGUS_MINT_CONSUMER", help="Consumer name recorded in provenance")
+        str, typer.Option(envvar=declared.CONSUMER.name, help="Consumer name recorded in provenance")
     ] = "argus-mint",
     external_url: Annotated[str | None, typer.Option()] = None,
     frame: Annotated[Path | None, typer.Option(help="Frame YAML to composite on top (must be approved)")] = None,
@@ -521,13 +522,13 @@ def _check_can_resign(record: Path, chain_id: int, card: str) -> None:
 def publish(
     draft_dir: Annotated[Path, typer.Argument(help="Approved draft directory")],
     card: Annotated[
-        str, typer.Option(envvar="ARGUS_MINT_CARD", help="Card contract address (EIP-712 verifyingContract)")
+        str, typer.Option(envvar=declared.CARD.name, help="Card contract address (EIP-712 verifyingContract)")
     ],
     network: Annotated[str, typer.Option(help="base | base-sepolia | anvil (sets the chain id)")] = "base-sepolia",
     chain_id: Annotated[int | None, typer.Option(help="Chain id override (default: from --network)")] = None,
     price: Annotated[int, typer.Option(help="Mint price in wei")] = 0,
     ttl: Annotated[
-        int, typer.Option(min=1, envvar="ARGUS_MINT_VOUCHER_TTL", help="Voucher lifetime in seconds")
+        int, typer.Option(min=1, envvar=declared.VOUCHER_TTL.name, help="Voucher lifetime in seconds")
     ] = 3600,
     deadline: Annotated[int | None, typer.Option(help="Voucher deadline (unix seconds); overrides --ttl")] = None,
     ipfs_api: IpfsOpt = None,
@@ -636,7 +637,7 @@ def submit(
     mint_json: Annotated[Path, typer.Argument(help="JSON printed by `argus-mint publish` ('-' for stdin)")],
     card: Annotated[
         str,
-        typer.Option(envvar="ARGUS_MINT_CARD", help="The Card contract you mean to mint on; the voucher must name it"),
+        typer.Option(envvar=declared.CARD.name, help="The Card contract you mean to mint on; the voucher must name it"),
     ],
     network: NetworkOpt = "base-sepolia",
     rpc_url: RpcOpt = None,
@@ -796,7 +797,7 @@ def _anchor_tree(
 
 
 # --- service: the card workflow over HTTP, and its wire schema ------------------------------
-# Needs the `server` extra. Configuration is ARGUS_MINT_* (see argus_mint.server.Settings).
+# Needs the `server` extra. Configuration is ARGUS_MINT_* (see argus_mint.declared).
 
 _REPO_WIRE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "mint-wire.schema.json"
 WIRE_SCHEMA_PATH = (
@@ -872,10 +873,10 @@ teasers_app = typer.Typer(help="Teaser projects: importing poses, anchoring post
 app.add_typer(teasers_app, name="teasers")
 
 DraftsOpt = Annotated[
-    Path, typer.Option(envvar="ARGUS_MINT_DRAFTS_DIR", help="The server's drafts directory")
+    Path, typer.Option(envvar=declared.DRAFTS_DIR.name, help="The server's drafts directory")
 ]  # fmt: skip
 AnchorsOpt = Annotated[
-    Path, typer.Option(envvar="ARGUS_MINT_ANCHORS_DIR", help="Where each project's anchors and trees are kept")
+    Path, typer.Option(envvar=declared.ANCHORS_DIR.name, help="Where each project's anchors and trees are kept")
 ]
 
 
@@ -985,7 +986,7 @@ def export_cmd(
     drafts: DraftsOpt = Path("drafts"),
     anchors: AnchorsOpt = Path("anchors"),
     backgrounds: Annotated[
-        Path | None, typer.Option(envvar="ARGUS_MINT_BACKGROUNDS_DIR", help="Backgrounds directory (adds their seeds)")
+        Path | None, typer.Option(envvar=declared.BACKGROUNDS_DIR.name, help="Backgrounds directory (adds their seeds)")
     ] = None,
 ) -> None:
     """Write each approved teaser of PROJECT as T<n>.png (the reviewed bytes) and T<n>.json (its record).

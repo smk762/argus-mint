@@ -90,7 +90,7 @@ Versions are derived from git tags via `hatch-vcs`. Tagging `vX.Y.Z` publishes t
 ## Deploy (Base)
 
 ```bash
-cp .env.example .env                        # RPC URLs and role addresses (no paid API keys needed)
+cat deploy.env.example >> .env              # RPC URLs and role addresses (no paid API keys needed)
 cast wallet new deployer                    # new key, straight into Foundry's encrypted keystore; fund its address
 make deploy                                 # Base Sepolia; `make deploy NETWORK=base` for mainnet
 ```
@@ -161,7 +161,7 @@ An entry can make a card only if the approved template renders exactly the reque
 
 **Editing and styling are the owner's.** The owner can change the name, the bio and the display text. They can also restyle the frame (a border tint, and each text slot's colour, effect and background): [docs/customise.md](docs/customise.md).
 
-**Configuration** is `ARGUS_MINT_*` (see [.env.example](.env.example)):
+**Configuration** is `ARGUS_MINT_*`, each from the environment and then the suite file; every variable is in [.env.example](.env.example), generated from `argus_mint.declared` (`make env-example`). Keep `SIGNER_KEY`, `MODERATOR_TOKEN` and `POSTER_TOKEN` out of the suite file, which every Argus container on the host can read:
 - **Files:** `DRAFTS_DIR`, `SAMPLES_DIR`, `LIBRARY_DIR`, `TEMPLATES_DIR`, `FRAMES_DIR`, `BIOS_DIR`, `PROJECTS_DIR` (teaser projects, [docs/projects.md](docs/projects.md)), `BACKGROUNDS_DIR` (their rendered scene backgrounds), `ANCHORS_DIR` (each project's anchors of posted teasers, for `argus-mint teasers anchor` and `export`), `TRAINING_DIR` (identity training records and candidates).
 - **Other Argus services** (`DARKROOM_URL`, and `CURATOR_URL`, `LENS_URL`, `FORGE_URL`, `PROOF_URL` below) are looked up with argus-cortex's `peers`: `ARGUS_MINT_<PEER>_URL` first, then the suite-wide `ARGUS_<PEER>_URL` (`ARGUS_DARKROOM_URL`), each from the environment and then the suite file (`~/.config/argus/suite.env`, mode 600, `python -m argus_cortex.settings --init`; in the container `/etc/argus/suite.env`, which compose mounts: `python -m argus_cortex.settings --container`), where the GPU broker's URL and token can live too. Under compose, set darkroom's in `.env`: compose always passes the container one, so the suite file's is not reached. `off` leaves one unconfigured, and a value that is not an `http(s)` URL stops startup.
 - **Backends:** `DARKROOM_URL`, `POLICY` (darkroom's enforcing policy, default `default`, the SFW one), `WRITER_URL` (an Ollama; a GPU lease's node replaces it), `WRITER_KEY` (its bearer token, sent only to that URL), `IPFS_API`.

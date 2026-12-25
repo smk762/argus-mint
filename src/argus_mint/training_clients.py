@@ -38,6 +38,8 @@ from urllib.parse import quote
 import httpx
 from argus_cortex.peers import peer_auth_headers, peer_token, peer_token_env
 
+from argus_mint import declared
+
 __all__ = [
     "LENS_TOKEN_ENV",
     "PROOF_TOKEN_ENV",
@@ -161,7 +163,7 @@ class CuratorClient(_Http):
         return self._json("POST", "/export", json=body, timeout=_LONG)
 
 
-LENS_TOKEN_ENV = ("ARGUS_MINT_LENS_TOKEN", "LENS_API_TOKEN")
+LENS_TOKEN_ENV = (declared.LENS_TOKEN.name, *declared.LENS_API_TOKEN.aliases)
 """mint's own name for lens's API token, then the one lens itself read before cortex ADR-0012; then
 ``ARGUS_LENS_API_TOKEN``, the suite-wide name."""
 
@@ -215,7 +217,7 @@ class ForgeClient(_Http):
         return self._maybe(f"/run/{_seg(run_id)}")
 
 
-PROOF_TOKEN_ENV = ("ARGUS_MINT_PROOF_API_TOKEN",)
+PROOF_TOKEN_ENV = (declared.PROOF_API_TOKEN.name,)
 """mint's own name for proof's API token; then ``ARGUS_PROOF_API_TOKEN``, the suite-wide name proof itself reads."""
 
 
