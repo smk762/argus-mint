@@ -34,7 +34,7 @@ from pathlib import Path
 
 from argus_cortex.hashing import sha256_hex
 
-from argus_mint.cards import AutoCheck, CardDraft, IdentityCheck, Review
+from argus_mint.cards import AutoCheck, CardDraft, IdentityCheck, review
 
 __all__ = ["AUTO_OFF", "AUTO_REVIEWER", "WordFilter", "auto_check", "auto_review"]
 
@@ -51,7 +51,6 @@ class WordFilter:
         except ImportError as e:  # pragma: no cover - depends on the environment
             raise RuntimeError('the word filter needs better-profanity: pip install "argus-mint[server]"') from e
         self._filter = Profanity()
-        self._filter.load_censor_words()
         # better-profanity compares lower-cased words with its list as stored: store ours lower-cased too.
         terms = [t.strip().lower() for t in extra_terms or [] if t.strip() and not t.strip().startswith("#")]
         if terms:
@@ -147,12 +146,4 @@ def auto_review(
     draft = draft.model_copy(update={"auto_check": result})
     if not approve or not result.passed or "moderator" not in draft.awaiting() or draft.status != "pending":
         return draft
-    approval = Review(
-        role="moderator",
-        decision="approved",
-        by=AUTO_REVIEWER,
-        at=result.at,
-        image_sha256=draft.image_sha256,
-        note="; ".join(result.checks),
-    )
-    return draft.model_copy(update={"reviews": (*draft.reviews, approval)})
+    return review(draft, role="moderator", approve=True, by=AUTO_REVIEWER, note="; ".join(result.checks), at=result.at)

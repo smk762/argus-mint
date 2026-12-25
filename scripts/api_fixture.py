@@ -123,10 +123,10 @@ def approved(src: Path, dst: Path, extra: dict | None = None) -> None:
 
 
 def pickers(template: Path) -> dict:
-    """What the fixture's template adds for the LoRA picker (and Flux, if the template lacks it)."""
+    """What the fixture's template adds for the LoRA picker."""
     doc = yaml.safe_load(template.read_text())
     sdxl = [m for m in doc["models"] if m.startswith("sdxl/")]
-    extra = {
+    return {
         "lora_options": [
             {"name": "sdxl/sfw/aesthetic/dnd_cover_xl/dnd_cover.safetensors", "weights": [0.8, 0.5], "models": sdxl},
             {"name": "sdxl/sfw/detail/extremely_detailed_xl/extremely_detailed.safetensors", "weights": [0.6],
@@ -135,15 +135,6 @@ def pickers(template: Path) -> dict:
         ],
         "max_loras": 2,
     }  # fmt: skip
-    if FLUX not in doc["models"]:
-        extra |= {
-            "models": [*doc["models"], FLUX],
-            "sampling_by_family": {
-                "flux": {"sampler": "euler", "scheduler": "simple", "steps": 20, "cfg": 1.0, "guidance": 3.5}
-            },
-            "negative_by_family": {"flux": ""},
-        }
-    return extra
 
 
 def library_subset(src: Path, dst: Path, groups: int) -> Library:
@@ -301,12 +292,11 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
         dump("bios.json", "/bios")
         listing = dump("drafts.json", "/drafts")
         for item in listing["items"]:  # type: ignore[index]
-            dump(f"drafts/{item['id']}.json", f"/drafts/{item['id']}")
+            d = dump(f"drafts/{item['id']}.json", f"/drafts/{item['id']}")["draft"]  # type: ignore[index]
             (OUT / "drafts" / item["id"]).mkdir()
             for which in ("image", "art"):
                 png = preview(c.get(f"/drafts/{item['id']}/{which}").content)
                 (OUT / "drafts" / item["id"] / f"{which}.png").write_bytes(png)
-            d = c.get(f"/drafts/{item['id']}").json()["draft"]
             if d["frame"]:  # where the card's text sits, for the style editor's preview
                 texts = {"name": d["name"], **({"bio": d["bio"]["text"]} if d["bio"] else {}), **d["texts"]}
                 lay = c.post(f"/frames/{d['frame']['id']}/{d['frame']['version']}/layout", json={"texts": texts})

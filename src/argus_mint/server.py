@@ -1,27 +1,6 @@
 """``argus-mint serve``: the card workflow over HTTP, for argus-studio and argus-assay.
 
-=====================================  =============================================================================
-``GET  /health``                       version, wire version, network, Card, capabilities, which backends answer
-``GET  /templates`` ``/frames`` ``/bios``  the reviewed files (every status), with their hashes
-``GET  /frames/{id}/{version}/overlay``  a frame's overlay PNG
-``GET  /drafts``                       newest first; ``?status=pending|approved|rejected|published``, paged
-``GET  /drafts/{id}``                  the draft, its status, and the publish result once published
-``GET  /drafts/{id}/image`` ``/art``   the card image (what reviewers approve) and the unframed render
-``POST /drafts``                       render, write the bio, frame: a new pending draft (moderator token)
-``POST /drafts/{id}/challenge``        the SIWE message the owner signs to approve or reject
-``POST /drafts/{id}/review``           a decision: moderator by token, owner by signed challenge
-``POST /drafts/{id}/publish``          pin and sign an approved draft (moderator token)
-``POST /drafts/{id}/edit``             the owner changes the card's text or style: redrawn, reviewed again
-``GET  /library``  ``/library/{id}/image``  pre-rendered portraits (and thumbnails), for drafts without a GPU
-``POST /samples`` ``GET /samples[/{id}]``  sample cards of a draft template/frame/bio, as background jobs
-``GET  /samples/{id}/{n}/art|framed``  a sample's images (local only: never pinned, signed or minted)
-``POST /frames/{id}/{version}/preview``  a frame (any status) on a draft's or sample's art, as a PNG
-``POST /frames/{id}/{version}/layout``   where each line of text goes, for a browser's SVG preview
-``GET  /frames/{id}/{version}/fonts/…``  the fonts a frame names, for that preview
-``POST /{templates,frames,bios}/{id}/{version}/review``  approve a draft or retire an approved file
-``GET  /posts/ready``  ``POST /drafts/{id}/posted``  approved teasers to post, and recording a post
-``…/projects/{id}/identities/{identity}/{version}/training[/{step}]``  train an identity's LoRA (server_training)
-=====================================  =============================================================================
+Routes: docs/api.md.
 
 Who may do what: the moderator token (``ARGUS_MINT_MODERATOR_TOKEN``) creates drafts, reviews
 as the moderator and publishes. The owner reviews by signing an EIP-4361 message with the
@@ -43,7 +22,6 @@ leaves a file change to commit.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import math
 import os
 import queue
@@ -70,7 +48,7 @@ from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from starlette.convertors import Convertor, register_url_convertor
+from starlette.convertors import PathConvertor, register_url_convertor
 
 import argus_mint
 from argus_mint import gpu, networks, siwe
@@ -135,27 +113,20 @@ from argus_mint.wire import (
 )
 from argus_mint.workflow import card_texts, check_bio, check_texts, create_draft, edit_text, publish, sample_card
 
-__all__ = ["DEFAULT_PORT", "Settings", "create_app"]
+__all__ = ["Settings", "create_app"]
 
 log = structlog.get_logger(__name__)
 
 
-class _FrameIdConvertor(Convertor[str]):
+class _FrameIdConvertor(PathConvertor):
     """A frame id in a route: one segment, or a project's frame's two (``<project>/<name>``),
     sent as is or with the slash encoded (``%2F``): the server routes on the decoded path."""
 
     regex = "[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?"
 
-    def convert(self, value: str) -> str:
-        return value
-
-    def to_string(self, value: str) -> str:
-        return value
-
 
 register_url_convertor("frame_id", _FrameIdConvertor())
 
-DEFAULT_PORT = 8108
 PREFIX = "ARGUS_MINT_"
 LOCAL_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3108", "http://127.0.0.1:3108")
 READ_ONLY_REFUSAL = "argus-mint is read-only: drafts, reviews and publishing are disabled"
@@ -315,7 +286,7 @@ def _resources(draft_id: str, image_sha256: str, purpose: str) -> tuple[str, ...
 
 def _edit_hash(edit: TextEdit) -> str:
     """What an owner's signature on a text edit commits to: exactly these changes."""
-    return hashlib.sha256(canonical(edit.model_dump(mode="json"))).hexdigest()
+    return sha256_hex(canonical(edit.model_dump(mode="json")))
 
 
 def create_app(
@@ -365,16 +336,9 @@ def create_app(
                 raise HTTPException(503, f"no signer: {e}") from e
         return signer_box["signer"]
 
-    words: dict[str, WordFilter] = {}
-
-    def word_filter() -> WordFilter:
-        if "filter" not in words:
-            words["filter"] = WordFilter.from_file(cfg.blocklist)
-        return words["filter"]
-
     # Teasers are always word-filtered (auto-moderation on or off), and their routes are always
     # mounted: fail at start, not on the first draft, if the list can't load.
-    word_filter()
+    words = WordFilter.from_file(cfg.blocklist)
 
     signer_configured = signer is not None or bool(cfg.account or os.environ.get("ARGUS_MINT_SIGNER_KEY"))
     writable = not cfg.read_only
@@ -498,24 +462,30 @@ def create_app(
             return path.relative_to(cfg.projects_dir).as_posix()
         return path.relative_to(root).as_posix()
 
-    def pick(table: dict[tuple[str, int], Any], ref: Ref, kind: str) -> Any:
+    def pick(table: dict[tuple[str, int], Any], item_id: str, version: int, kind: str) -> Any:
         try:
-            return table[(ref.id, ref.version)]
+            return table[(item_id, version)]
         except KeyError:
-            raise HTTPException(404, f"no {kind} {ref.id} v{ref.version}") from None
+            raise HTTPException(404, f"no {kind} {item_id} v{version}") from None
 
     def status_of(draft_id: str, d: CardDraft) -> str:
         return "published" if store.published(draft_id) else d.status
 
-    def detail(draft_id: str) -> DraftDetail:
+    def load_draft(draft_id: str) -> tuple[CardDraft, bytes, bytes]:
         try:
-            d, _art, _image = store.load(draft_id)
-            pub = store.published(draft_id)
-            posts = list(store.posts(draft_id))
+            return store.load(draft_id)
         except DraftNotFound as e:
             raise HTTPException(404, str(e)) from e
         except DraftError as e:
             raise HTTPException(400 if "not a draft id" in str(e) else 500, str(e)) from e
+
+    def detail(draft_id: str) -> DraftDetail:
+        d, _art, _image = load_draft(draft_id)
+        try:
+            pub = store.published(draft_id)
+            posts = list(store.posts(draft_id))
+        except DraftError as e:
+            raise HTTPException(500, str(e)) from e
         return DraftDetail(
             id=draft_id,
             status="published" if pub else d.status,  # type: ignore[arg-type]
@@ -608,10 +578,7 @@ def create_app(
 
     @app.get("/templates/{item_id}/{version}/check")
     def check_template(item_id: str, version: int) -> TemplateCheck:
-        table = load_kind("template")
-        if (item_id, version) not in table:
-            raise HTTPException(404, f"no template {item_id} v{version}")
-        t = table[(item_id, version)][0]
+        t, _path = pick(load_kind("template"), item_id, version, "template")
         problems = template_problems(t)
         return TemplateCheck(template=Ref(id=t.id, version=t.version), ok=not problems, problems=problems)
 
@@ -631,7 +598,7 @@ def create_app(
 
     @app.get("/frames/{frame_id:frame_id}/{version:int}/overlay")
     def frame_overlay(frame_id: str, version: int) -> Response:
-        f = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        f = pick(frames(), frame_id, version, "frame")
         return Response(f.overlay, media_type="image/png")
 
     @app.get("/bios")
@@ -710,12 +677,7 @@ def create_app(
         return detail(draft_id)
 
     def png(draft_id: str, which: str) -> Response:
-        try:
-            _d, art, image = store.load(draft_id)
-        except DraftNotFound as e:
-            raise HTTPException(404, str(e)) from e
-        except DraftError as e:
-            raise HTTPException(400, str(e)) from e
+        _d, art, image = load_draft(draft_id)
         return Response(image if which == "image" else art, media_type="image/png")
 
     @app.get("/drafts/{draft_id}/image")
@@ -747,8 +709,6 @@ def create_app(
                 raise HTTPException(422, "a library entry brings its own variables; leave them out or match them")
             if body.model not in (None, entry.model):
                 raise HTTPException(422, f"library entry {entry.id} was rendered with {entry.model}")
-            if body.loras:
-                raise HTTPException(422, f"library entry {entry.id} is pre-rendered; leave loras empty")
             # seed is ignored: the entry's seed applies
         elif darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL); pick a library entry")
@@ -759,11 +719,11 @@ def create_app(
             to = to_checksum_address(body.to)
         except ValueError as e:
             raise HTTPException(422, str(e)) from e
-        t = pick(templates(), body.template, "template")
-        lf = pick(frames(), body.frame, "frame") if body.frame else None
+        t = pick(templates(), body.template.id, body.template.version, "template")
+        lf = pick(frames(), body.frame.id, body.frame.version, "frame") if body.frame else None
         if lf is not None and lf.frame.project is not None:
             raise HTTPException(422, f"frame {lf.frame.id} is project {lf.frame.project}'s, for its teasers only")
-        bt = pick(bios(), body.bio, "bio template") if body.bio else None
+        bt = pick(bios(), body.bio.id, body.bio.version, "bio template") if body.bio else None
         if bt is not None:
             if writer is None:
                 raise HTTPException(503, "no bio writer is configured (ARGUS_MINT_WRITER_URL)")
@@ -835,8 +795,8 @@ def create_app(
         """Auto-moderation's checks. A card is checked only with it on; a teaser always is, so its
         identity check is on record and holds it, but only with it on can they approve."""
         if d.kind == "teaser":
-            return auto_review(d, image, word_filter(), identity=identity, approve=cfg.auto_moderate)
-        return auto_review(d, image, word_filter()) if cfg.auto_moderate else d
+            return auto_review(d, image, words, identity=identity, approve=cfg.auto_moderate)
+        return auto_review(d, image, words) if cfg.auto_moderate else d
 
     def not_publishing(draft_id: str) -> None:
         """Refuse a change to a draft whose images are being pinned (the caller holds the lock)."""
@@ -1003,10 +963,7 @@ def create_app(
             item_id: str, version: int, body: CatalogueDecision, authorization: Annotated[str | None, Header()] = None
         ) -> CatalogueEntry:
             require_token(authorization)
-            table = load_kind(kind)
-            if (item_id, version) not in table:
-                raise HTTPException(404, f"no {kind} {item_id} v{version}")
-            _obj, path = table[(item_id, version)]
+            _obj, path = pick(load_kind(kind), item_id, version, kind)
             if not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{rel(kind, path)} is not writable on this server")
             loader = kinds[kind][1]
@@ -1039,9 +996,9 @@ def create_app(
         require_token(authorization)
         if darkroom is None:
             raise HTTPException(503, "no darkroom is configured (ARGUS_MINT_DARKROOM_URL)")
-        t = pick(templates(), body.template, "template")
-        lf = pick(frames(), body.frame, "frame") if body.frame else None
-        bt = pick(bios(), body.bio, "bio template") if body.bio else None
+        t = pick(templates(), body.template.id, body.template.version, "template")
+        lf = pick(frames(), body.frame.id, body.frame.version, "frame") if body.frame else None
+        bt = pick(bios(), body.bio.id, body.bio.version, "bio template") if body.bio else None
         if bt is not None and writer is None:
             raise HTTPException(503, "no bio writer is configured (ARGUS_MINT_WRITER_URL)")
         try:
@@ -1088,17 +1045,12 @@ def create_app(
 
     @app.post("/frames/{frame_id:frame_id}/{version:int}/preview")
     def frame_preview(frame_id: str, version: int, body: FramePreviewRequest) -> Response:
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         src = body.art
         if (src.draft is None) == (src.sample is None):
             raise HTTPException(422, "give art.draft, or art.sample with art.n")
         if src.draft is not None:
-            try:
-                _d, art, _image = store.load(src.draft)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
-            except DraftError as e:
-                raise HTTPException(400, str(e)) from e
+            _d, art, _image = load_draft(src.draft)
         else:
             art = samples.image(src.sample or "", src.n or 0, "art")
         try:
@@ -1111,7 +1063,7 @@ def create_app(
     @app.post("/frames/{frame_id:frame_id}/{version:int}/layout")
     def frame_layout(frame_id: str, version: int, body: LayoutRequest) -> FrameLayout:
         """Where Pillow puts each line, so a browser can draw the same card as SVG while it is styled."""
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         unknown = sorted(body.texts.keys() - lf.frame.texts.keys())
         if unknown:
             raise HTTPException(422, f"frame {frame_id} v{version} has no text slot {unknown}")
@@ -1120,7 +1072,7 @@ def create_app(
     @app.get("/frames/{frame_id:frame_id}/{version:int}/fonts/{font:path}")
     def frame_font(frame_id: str, version: int, font: str) -> Response:
         """A font the frame names (its path as the frame YAML gives it), for the browser preview."""
-        lf = pick(frames(), Ref(id=frame_id, version=version), "frame")
+        lf = pick(frames(), frame_id, version, "frame")
         if font not in lf.fonts:
             raise HTTPException(404, f"frame {frame_id} v{version} names no font {font!r}")
         media = "font/otf" if font.lower().endswith(".otf") else "font/ttf"

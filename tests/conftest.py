@@ -93,9 +93,7 @@ def _require_or_skip(reason: str) -> None:
 
 
 def _anvil_bin() -> str | None:
-    return shutil.which("anvil") or next(
-        (p for p in [str(Path.home() / ".foundry" / "bin" / "anvil")] if Path(p).exists()), None
-    )
+    return shutil.which("anvil") or shutil.which("anvil", path=Path.home() / ".foundry" / "bin")
 
 
 @pytest.fixture(scope="session")
