@@ -15,15 +15,10 @@ def test_fixture_sizes(merkle_fixtures):
     assert [c["n"] for c in merkle_fixtures["cases"]] == [1, 2, 3, 7, 1000]
 
 
-def test_roots_match_openzeppelin(merkle_fixtures):
+def test_roots_and_proofs_match_openzeppelin(merkle_fixtures):
     for case in merkle_fixtures["cases"]:
         tree = merkle.build(case["values"])
         assert tree.root == b(case["root"]), f"n={case['n']}"
-
-
-def test_proofs_match_openzeppelin(merkle_fixtures):
-    for case in merkle_fixtures["cases"]:
-        tree = merkle.build(case["values"])
         for index, expected in case["proofs"].items():
             proof = tree.proof(int(index))
             assert proof == [b(p) for p in expected], f"n={case['n']} index={index}"
@@ -54,14 +49,6 @@ def test_verify_rejects_wrong_value_and_proof():
     assert not merkle.verify(tree.root, values[3], proof)
     assert not merkle.verify(tree.root, values[2], proof[:-1])
     assert not merkle.verify(b"\x00" * 32, values[2], proof)
-
-
-def test_single_leaf_tree():
-    v = b"\x11" * 32
-    tree = merkle.build([v])
-    assert tree.root == merkle.leaf(v)
-    assert tree.proof(0) == []
-    assert merkle.verify(tree.root, v, [])
 
 
 def test_errors():

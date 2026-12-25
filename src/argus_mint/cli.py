@@ -53,7 +53,7 @@ from argus_mint.templates import (
     load_template,
 )
 from argus_mint.vouchers import Domain, MintVoucher, recover
-from argus_mint.workflow import bio_attempts, card_texts, create_draft
+from argus_mint.workflow import RESERVED_SLOTS, bio_attempts, card_texts, create_draft
 from argus_mint.workflow import publish as publish_draft
 
 app = typer.Typer(help="argus-mint: provenance tokens for game assets.", no_args_is_help=True)
@@ -61,8 +61,8 @@ app = typer.Typer(help="argus-mint: provenance tokens for game assets.", no_args
 DarkroomOpt = Annotated[
     str | None,
     typer.Option(
-        envvar="ARGUS_MINT_DARKROOM_URL",
-        help="argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL)",
+        help="argus-darkroom base URL, e.g. http://localhost:8106 "
+        "(default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL)",
     ),
 ]
 PolicyOpt = Annotated[str, typer.Option(help="darkroom enforcing policy (default: the SFW policy)")]
@@ -93,7 +93,6 @@ class _Stderr:
 
 @app.callback()
 def _main() -> None:
-    # Logs go to stderr so stdout stays machine-readable (mint prints JSON).
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=_Stderr()))
 
 
@@ -102,15 +101,18 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
-def _darkroom_url(given: str | None) -> str | None:
+def _darkroom_url(given: str | None, *, required: bool = False) -> str | None:
     """--darkroom, else what argus-cortex's ``peers`` finds: $ARGUS_MINT_DARKROOM_URL, then the suite-wide
     $ARGUS_DARKROOM_URL, each from the environment and then the suite file. A value that is not a URL is an error."""
     if given:
         return given
     try:
-        return peer_url("darkroom", "ARGUS_MINT_DARKROOM_URL")
+        url = peer_url("darkroom", "ARGUS_MINT_DARKROOM_URL")
     except PeerRefused as e:
         raise _fail(str(e), 2) from e
+    if required and not url:
+        raise _fail("--darkroom (or $ARGUS_MINT_DARKROOM_URL) is required")
+    return url
 
 
 @app.command()
@@ -147,9 +149,7 @@ def preflight(
     prompt, guidance, clip_skip). Then darkroom's text pre-flight on every variable combination.
     Exits 1 on any problem or refusal.
     """
-    darkroom = _darkroom_url(darkroom)
-    if not darkroom:
-        raise _fail("--darkroom (or $ARGUS_MINT_DARKROOM_URL) is required")
+    darkroom = _darkroom_url(darkroom, required=True)
     try:
         t = load_template(template)
     except TemplateError as e:
@@ -191,14 +191,14 @@ class _PlaceholderRenderer:
         return GenResult.ok(b"argus-mint dry-run placeholder\n" + canonical(req.model_dump(mode="json")))
 
 
-def _parse_vars(pairs: list[str]) -> dict[str, str]:
+def _parse_vars(pairs: list[str], flag: str = "--var", form: str = "key=value") -> dict[str, str]:
     values: dict[str, str] = {}
     for p in pairs:
         key, sep, value = p.partition("=")
         if not sep or not key:
-            raise typer.BadParameter(f"expected key=value, got {p!r}", param_hint="--var")
+            raise typer.BadParameter(f"expected {form}, got {p!r}", param_hint=flag)
         if key in values:
-            raise typer.BadParameter(f"{key} given twice", param_hint="--var")
+            raise typer.BadParameter(f"{key} given twice", param_hint=flag)
         values[key] = value
     return values
 
@@ -222,12 +222,6 @@ TextOpt = Annotated[
 ]
 
 
-def _render_failed(e: RenderError) -> typer.Exit:
-    for a in e.attempts:
-        typer.echo(f"  attempt seed={a.seed} {a.outcome} {a.ref} {a.detail}", err=True)
-    return _fail(str(e))
-
-
 def _parse_loras(items: list[str]) -> tuple[LoraChoice, ...]:
     out = []
     for item in items:
@@ -240,16 +234,10 @@ def _parse_loras(items: list[str]) -> tuple[LoraChoice, ...]:
 
 
 def _parse_texts(pairs: list[str]) -> dict[str, str]:
-    texts: dict[str, str] = {}
-    for p in pairs:
-        key, sep, value = p.partition("=")
-        if not sep or not key:
-            raise typer.BadParameter(f"expected slot=text, got {p!r}", param_hint="--text")
-        if key in ("name", "bio"):
-            raise typer.BadParameter(f"the {key} slot is filled by argus-mint", param_hint="--text")
+    texts = _parse_vars(pairs, "--text", "slot=text")
+    for key in RESERVED_SLOTS:
         if key in texts:
-            raise typer.BadParameter(f"{key} given twice", param_hint="--text")
-        texts[key] = value
+            raise typer.BadParameter(f"the {key} slot is filled by argus-mint", param_hint="--text")
     return texts
 
 
@@ -299,9 +287,7 @@ def sample(
     --out. With --frame it also writes framed previews; --bio adds a written bio (any status
     of template, frame or bio template may be previewed). Prints a JSON summary.
     """
-    darkroom = _darkroom_url(darkroom)
-    if not darkroom:
-        raise _fail("--darkroom (or $ARGUS_MINT_DARKROOM_URL) is required")
+    darkroom = _darkroom_url(darkroom, required=True)
     try:
         t = load_template(template)
         fixed = _parse_vars(var)
@@ -466,16 +452,16 @@ def draft(
             library=lib_entry,
             loras=_parse_loras(lora),
         )
-    except (TemplateError, FrameError, LibraryError) as e:
-        raise _fail(str(e)) from e
     except BioFailed as e:
         for a in e.attempts:
             typer.echo(f"  bio attempt {a.outcome} {a.detail}: {a.text}", err=True)
         raise _fail(str(e)) from e
-    except (DarkroomError, BioError) as e:
+    except (TemplateError, FrameError, LibraryError, DarkroomError, BioError) as e:
         raise _fail(str(e)) from e
     except RenderError as e:
-        raise _render_failed(e) from e
+        for a in e.attempts:
+            typer.echo(f"  attempt seed={a.seed} {a.outcome} {a.ref} {a.detail}", err=True)
+        raise _fail(str(e)) from e
     d = made.draft
     save_draft(out, d, made.art, made.image)
     typer.echo(
@@ -581,7 +567,6 @@ def publish(
 
 # --- on-chain: submit a voucher, freeze metadata, anchor a Merkle root ---------------------
 # Each needs the `chain` extra and a sending account (--account or $ARGUS_MINT_SIGNER_KEY).
-# Output is JSON on stdout: the tx hash, block, explorer link and what changed.
 
 
 def _chain(network: str, rpc_url: str | None) -> tuple[Any, networks.Network, Any]:
@@ -765,8 +750,6 @@ def _anchor_tree(
     ``tree_taken``, when set, refuses the anchor with that message once the chain's check has
     passed: ``tree_out`` must not be written over.
     """
-    if len(tree) > 2**32 - 1:
-        raise _fail("too many leaves for one anchor (uint32 count)")
     chain, net, w3 = _chain(network, rpc_url)
     c = chain.contract(w3, "Ledger", ledger)
     root, count, at = c.functions.root(epoch).call()
@@ -1027,9 +1010,7 @@ def library_build(
     Model by model, so each checkpoint loads once; interrupted builds resume. Every image goes
     through darkroom's safety check, with the usual retries.
     """
-    darkroom = _darkroom_url(darkroom)
-    if not darkroom:
-        raise _fail("--darkroom (or $ARGUS_MINT_DARKROOM_URL) is required")
+    darkroom = _darkroom_url(darkroom, required=True)
     try:
         t = load_template(template)
         lib = build_library(

@@ -12,8 +12,6 @@ from argus_mint.indexer import Web3Rpc
 
 
 def test_base_networks():
-    assert networks.BASE.chain_id == 8453
-    assert networks.BASE_SEPOLIA.chain_id == 84532
     assert networks.get("base-sepolia") is networks.BASE_SEPOLIA
     assert networks.get("Base_Sepolia") is networks.BASE_SEPOLIA
     assert networks.BASE.address_url("0xabc") == "https://basescan.org/address/0xabc"

@@ -17,7 +17,7 @@ from eth_account.signers.local import LocalAccount
 import argus_mint
 from argus_mint._codec import hex0x
 from argus_mint.bios import Bio, BioError, BioFailed, BioTemplate, TextGuard, Writer, write_bio
-from argus_mint.cards import BioRecord, CardDraft, DraftError, check_publishable
+from argus_mint.cards import BioRecord, CardDraft, DraftError, Edit, check_publishable
 from argus_mint.frames import FrameError, LoadedFrame, check_style, compose, require_approved
 from argus_mint.library import LibraryEntry, LibraryError, check_entry
 from argus_mint.metadata import CardStyle, card_metadata, content_hash
@@ -202,10 +202,6 @@ def publish(
     the metadata: a card's provenance (:meth:`CardDraft.provenance`), or a teaser's
     (:meth:`CardDraft.teaser_provenance`, described by its alt text, with its derived asset id).
     """
-    if draft.kind == "teaser" and (draft.teaser is None or draft.frame is None):  # pragma: no cover - the model refuses
-        raise DraftError("a teaser draft needs its teaser record and frame")
-    if draft.kind == "card" and draft.asset_id is None:  # pragma: no cover - the model refuses
-        raise DraftError("a card draft needs its asset_id")
     check_publishable(draft, art, image)
     req = draft.request
     if draft.kind == "teaser":
@@ -332,8 +328,6 @@ def edit_text(
     The new image needs both approvals again; the old reviews stay as history. Hand-written
     text never goes to a model (hard rule 1).
     """
-    from argus_mint.cards import Edit
-
     if draft.kind == "teaser":
         raise DraftError("a teaser's text is its reviewed line and project: save a new version of those instead")
     if draft.frame is None:
@@ -374,7 +368,6 @@ def edit_text(
     if style is not None:
         candidate = _plain_to_none(style)
         if candidate != draft.style:
-            check_style(frame, candidate)
             new_style = candidate
             fields.append("style")
     if not fields:

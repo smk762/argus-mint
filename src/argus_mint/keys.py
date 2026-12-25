@@ -55,8 +55,6 @@ def keystore_path(account: str, env: Mapping[str, str] = os.environ) -> Path:
 def load_keystore(path: Path, password: str) -> LocalAccount:
     try:
         keyfile = json.loads(path.read_text())
-    except FileNotFoundError as e:
-        raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {path.name}`)") from e
     except (OSError, ValueError) as e:
         raise KeyLoadError(f"cannot read keystore {path}: {e}") from e
     try:

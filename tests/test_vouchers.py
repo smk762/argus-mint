@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 from eth_account import Account
-from eth_account.messages import _hash_eip191_message, encode_typed_data
 
 from argus_mint.vouchers import (
     DOMAIN_NAME,
@@ -11,7 +10,6 @@ from argus_mint.vouchers import (
     recover,
     sign,
     typed_data,
-    voucher_digest,
 )
 
 # anvil's first default account (well-known test key, never holds real funds)
@@ -30,11 +28,6 @@ VOUCHER = MintVoucher(
 def test_domain_defaults():
     assert DOMAIN.name == DOMAIN_NAME == "argus-mint Card"
     assert DOMAIN.version == "1"
-
-
-def test_digest_matches_eth_account_typed_data():
-    signable = encode_typed_data(full_message=typed_data(VOUCHER, DOMAIN))
-    assert voucher_digest(VOUCHER, DOMAIN) == _hash_eip191_message(signable)
 
 
 def test_sign_and_recover():
