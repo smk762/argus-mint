@@ -221,7 +221,8 @@ def add_project_routes(
     def checks(
         b: ProjectBundle, files: list[tuple[str, Any]], *, with_frames: bool = False, public: bool = False
     ) -> ProjectChecks:
-        # A public read hides draft files, so bundle-wide problems and consent status stay with the moderator.
+        # A public read hides draft files, so bundle-wide problems, consent status and spoiler hits in the project's
+        # frame files (drafts among them) stay with the moderator.
         if public:
             found: list[str] = []
         else:
@@ -234,7 +235,8 @@ def add_project_routes(
         return ProjectChecks(
             problems=found,
             spoiler_rules=spoilers.hits(
-                *(s for _, obj in files for s in file_strings(_doc(obj))), *(frame_texts(b) if with_frames else [])
+                *(s for _, obj in files for s in file_strings(_doc(obj))),
+                *(frame_texts(b) if with_frames and not public else []),
             ),
             guard=[c for kind, obj in files for c in text_checks(kind, obj, policy)],
             guard_ran=can_guard,
