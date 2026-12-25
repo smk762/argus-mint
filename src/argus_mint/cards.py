@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -610,8 +611,18 @@ class DraftStore:
         """Every draft id, newest first."""
         if not self.root.is_dir():
             return []
-        found = [p for p in self.root.iterdir() if _DRAFT_ID.fullmatch(p.name) and (p / DRAFT_FILE).is_file()]
-        return [p.name for p in sorted(found, key=lambda p: (p / DRAFT_FILE).stat().st_mtime, reverse=True)]
+        found: list[tuple[float, str]] = []
+        for p in self.root.iterdir():
+            if not _DRAFT_ID.fullmatch(p.name):
+                continue
+            try:
+                info = (p / DRAFT_FILE).stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append((info.st_mtime, p.name))
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [name for _, name in found]
 
     def load(self, draft_id: str) -> tuple[CardDraft, bytes, bytes]:
         if not self.exists(draft_id):

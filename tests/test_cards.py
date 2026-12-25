@@ -22,6 +22,31 @@ from argus_mint.cards import (
 from tests.test_cli import make_draft
 
 
+def test_ids_does_not_raise_when_a_draft_vanishes_after_it_was_seen(tmp_path, monkeypatch):
+    # ids() used to check DRAFT_FILE with is_file() and then stat() it again to sort. A delete
+    # between those two calls raised FileNotFoundError. One stat, and a miss is skipped.
+    store = DraftStore(tmp_path)
+    for name in ("keepkeep", "gonegone"):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "draft.json").write_text("{}")
+
+    seen = {"n": 0}
+    real_stat = Path.stat
+
+    def vanish_after_first_stat(self, *args, **kwargs):
+        info = real_stat(self, *args, **kwargs)
+        if self.name == "draft.json" and self.parent.name == "gonegone":
+            seen["n"] += 1
+            if seen["n"] == 1:
+                self.unlink()
+        return info
+
+    monkeypatch.setattr(Path, "stat", vanish_after_first_stat)
+    ids = store.ids()
+    assert "keepkeep" in ids
+
+
 def test_each_writer_gets_its_own_temp_file(tmp_path):
     # A fixed ".name.tmp" is shared by every writer of the same path: occupy it and the write must still work.
     (tmp_path / ".draft.json.tmp").mkdir()

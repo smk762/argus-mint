@@ -18,6 +18,7 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- `DraftStore.ids` stats each `draft.json` once and skips a draft that disappears during the listing, instead of raising `FileNotFoundError`.
 - An owner's signed review or edit is refused if the card was redrawn while the signature was being checked.
 - Publishing pins outside the drafts lock, so a slow IPFS node no longer stalls other drafts. The draft being published refuses reviews and edits meanwhile.
 - A library that couldn't be read is read again on the next request, even if its manifest keeps the same modification time.
