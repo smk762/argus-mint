@@ -15,7 +15,7 @@ from argus_cortex.hashing import sha256_hex
 from eth_account.signers.local import LocalAccount
 
 import argus_mint
-from argus_mint._codec import hex0x
+from argus_mint._codec import hex0x, to_address
 from argus_mint.bios import Bio, BioError, BioFailed, BioTemplate, TextGuard, Writer, write_bio
 from argus_mint.cards import BioRecord, CardDraft, DraftError, Edit, check_publishable
 from argus_mint.frames import FrameError, LoadedFrame, check_style, compose, require_approved
@@ -112,10 +112,15 @@ def create_draft(
     Raises the domain errors of each step: ``TemplateError``, ``RenderError``, ``DarkroomError``,
     ``BioError``/``BioFailed``, ``FrameError``.
     """
+    to = to_address(to)  # what only a voucher or the draft itself would refuse, before a render is paid for
+    if not name:
+        raise ValueError("a card needs a name")
     texts = dict(texts or {})
     made_with = {"argus-mint": argus_mint.__version__}
     if frame is not None:
         require_approved(frame)
+        if frame.frame.project is not None:
+            raise FrameError(f"frame {frame.frame.id} is project {frame.frame.project}'s, for its teasers only")
     check_texts(texts, frame)
     style = _plain_to_none(style)
     if style is not None:
@@ -203,6 +208,17 @@ def publish(
     (:meth:`CardDraft.teaser_provenance`, described by its alt text, with its derived asset id).
     """
     check_publishable(draft, art, image)
+    if deadline is None:
+        deadline = int(time.time()) + ttl
+    if deadline <= time.time():
+        raise DraftError("the voucher would already be expired: its deadline is in the past")
+    try:  # all but the content hash is known before the pins, so a bad address or price pins nothing
+        voucher = MintVoucher(
+            to=draft.to, asset_id=draft.mint_asset_id(), content_hash=bytes(32), price=price, deadline=deadline
+        )
+        domain = Domain(chain_id=chain_id, verifying_contract=card)
+    except ValueError as e:
+        raise DraftError(f"no voucher can be signed: {e}") from e
     req = draft.request
     if draft.kind == "teaser":
         t = draft.teaser
@@ -231,14 +247,7 @@ def publish(
             provenance=draft.provenance(art_cid),
         )
     metadata_cid = pinner.pin_json(doc, f"{stem}-metadata.json")
-    voucher = MintVoucher(
-        to=draft.to,
-        asset_id=draft.mint_asset_id(),
-        content_hash=content_hash(doc),
-        price=price,
-        deadline=deadline if deadline is not None else int(time.time()) + ttl,
-    )
-    domain = Domain(chain_id=chain_id, verifying_contract=card)
+    voucher = voucher.model_copy(update={"content_hash": content_hash(doc)})
     return {
         "signer": signer.address,
         "render": {

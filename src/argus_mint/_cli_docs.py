@@ -18,7 +18,8 @@ HEADER = """\
      tests/test_cli_docs.py fails when this file differs from the CLI. -->
 
 `argus-mint` (or `python -m argus_mint`) needs the `cli` extra: `pip install "argus-mint[cli]"`.
-Logs go to stderr; every command's result is JSON on stdout. Password prompts go to the terminal.
+Logs go to stderr and results to stdout: JSON, except `version`, `templates`, `frames` and `preflight` (plain or
+tab-separated lines) and `schema` (which writes a file). Password prompts go to the terminal.
 
 For the review flow these commands drive, see [drafts.md](drafts.md) and [review.md](review.md).
 """

@@ -1,7 +1,9 @@
 """Command-line interface (the ``cli`` extra): ``argus-mint`` or ``python -m argus_mint``.
 
-The CLI logs to stderr; every result is JSON on stdout. ``submit``, ``freeze`` and ``anchor``
-check what the contract would refuse before asking for a password or spending gas.
+Logs go to stderr and results to stdout: JSON, except ``version``, ``templates``, ``frames`` and
+``preflight`` (plain or tab-separated lines) and ``schema`` (which writes a file). ``submit``,
+``freeze`` and ``anchor`` check what the contract would refuse before asking for a password or
+spending gas.
 """
 
 from __future__ import annotations
@@ -13,31 +15,36 @@ import sys
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 import structlog
 import typer
+import typer.core
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import PeerRefused, peer_url
 from eth_account import Account
+from eth_keys.exceptions import BadSignature
+from eth_utils import ValidationError as EthValidationError
 
 import argus_mint
 from argus_mint import gpu, merkle, networks
 from argus_mint._codec import canonical, hex0x, keccak256, to_bytes32
-from argus_mint.bios import WRITER_KEY_ENV, BioError, BioFailed, ChatWriter, load_bio, write_bio
+from argus_mint.bios import WRITER_KEY_ENV, BioFailed, ChatWriter, load_bio, write_bio
 from argus_mint.cards import (
     ART_FILE,
     CARD_FILE,
     DRAFT_FILE,
+    PUBLISHED_FILE,
     REVIEWERS,
-    DraftError,
     check_publishable,
     load_draft,
     review,
     save_draft,
+    write_atomic,
 )
 from argus_mint.darkroom import DarkroomClient, DarkroomError
-from argus_mint.frames import FrameError, compose, load_frame
+from argus_mint.frames import compose, load_frame
 from argus_mint.keys import KEY_ENV, KeyLoadError, load_signer
-from argus_mint.library import Library, LibraryError
+from argus_mint.library import Library
 from argus_mint.library import build as build_library
 from argus_mint.library import describe as describe_library
 from argus_mint.metadata import ipfs_uri
@@ -46,17 +53,32 @@ from argus_mint.render import GenResult, RenderError, render_for_review
 from argus_mint.templates import (
     LoraChoice,
     RenderRequest,
-    TemplateError,
     combinations,
     fill_for_review,
     load_registry,
     load_template,
 )
 from argus_mint.vouchers import Domain, MintVoucher, recover
-from argus_mint.workflow import RESERVED_SLOTS, bio_attempts, card_texts, create_draft
+from argus_mint.workflow import RESERVED_SLOTS, bio_attempts, card_texts, check_texts, create_draft
 from argus_mint.workflow import publish as publish_draft
 
-app = typer.Typer(help="argus-mint: provenance tokens for game assets.", no_args_is_help=True)
+
+class _Cli(typer.core.TyperGroup):
+    """Ends an expected failure as one ``error:`` line and exit code 1; anything else is a bug and keeps its traceback.
+
+    ValueError covers this package's refusals (templates, frames, drafts, anchors...) and pydantic's.
+    """
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except BrokenPipeError:  # e.g. `| head`: Typer exits quietly
+            raise
+        except (ValueError, OSError, httpx.HTTPError, DarkroomError, KeyLoadError, PinError, RenderError) as e:
+            raise _fail(str(e)) from e
+
+
+app = typer.Typer(cls=_Cli, help="argus-mint: provenance tokens for game assets.", no_args_is_help=True)
 
 DarkroomOpt = Annotated[
     str | None,
@@ -65,7 +87,9 @@ DarkroomOpt = Annotated[
         "(default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL)",
     ),
 ]
-PolicyOpt = Annotated[str, typer.Option(help="darkroom enforcing policy (default: the SFW policy)")]
+PolicyOpt = Annotated[
+    str, typer.Option(envvar="ARGUS_MINT_POLICY", help="darkroom enforcing policy (default: the SFW policy)")
+]
 AccountOpt = Annotated[
     str | None,
     typer.Option(
@@ -74,7 +98,7 @@ AccountOpt = Annotated[
         f"password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: ${KEY_ENV}",
     ),
 ]
-NetworkOpt = Annotated[str, typer.Option(help="base | base-sepolia | anvil")]
+NetworkOpt = Annotated[str, typer.Option(envvar="ARGUS_MINT_NETWORK", help="base | base-sepolia | anvil")]
 RpcOpt = Annotated[
     str | None,
     typer.Option(envvar="ARGUS_MINT_RPC_URL", help="JSON-RPC URL (default: the network's public endpoints)"),
@@ -122,13 +146,11 @@ def version() -> None:
 
 
 @app.command()
-def templates(directory: Annotated[Path, typer.Argument(help="Directory of template YAML files")]) -> None:
+def templates(
+    directory: Annotated[Path, typer.Argument(help="Directory of template YAML files", exists=True, file_okay=False)],
+) -> None:
     """Validate every template under DIRECTORY and list id, version, status and hash."""
-    try:
-        reg = load_registry(directory)
-    except TemplateError as e:
-        raise _fail(str(e)) from e
-    for (tid, ver), t in sorted(reg.items()):
+    for (tid, ver), t in sorted(load_registry(directory).items()):
         typer.echo(f"{tid}\tv{ver}\t{t.status}\t{hex0x(t.hash())}")
 
 
@@ -150,14 +172,8 @@ def preflight(
     Exits 1 on any problem or refusal.
     """
     darkroom = _darkroom_url(darkroom, required=True)
-    try:
-        t = load_template(template)
-    except TemplateError as e:
-        raise _fail(str(e)) from e
-    try:
-        problems = DarkroomClient(darkroom, policy=policy).check_template(t)
-    except DarkroomError as e:
-        raise _fail(str(e)) from e
+    t = load_template(template)
+    problems = DarkroomClient(darkroom, policy=policy).check_template(t)
     for problem in problems:
         typer.echo(f"PROBLEM\t{problem}")
     typer.echo(
@@ -171,13 +187,11 @@ def preflight(
     client = DarkroomClient(darkroom, policy=policy)
     refused = 0
     for values in combos:
-        try:
-            verdict = client.preflight(fill_for_review(t, values))
-        except DarkroomError as e:
-            raise _fail(str(e)) from e
+        verdict = client.preflight(fill_for_review(t, values))
         ok = verdict.get("outcome") == "ok"
         refused += not ok
-        detail = "" if ok else f"\t{verdict.get('refusal') or verdict.get('outcome')}"
+        refusal = verdict.get("refusal") or {}
+        detail = "" if ok else f"\t{refusal.get('rule') or refusal.get('reason') or verdict.get('outcome')}"
         typer.echo(f"{'ok' if ok else 'REFUSED'}\t{json.dumps(values, sort_keys=True)}{detail}")
     typer.echo(f"{len(combos) - refused}/{len(combos)} combinations pass pre-flight under {policy!r}", err=True)
     if refused or problems:
@@ -250,14 +264,13 @@ def _writer(writer_url: str | None, priority: str | None = None) -> ChatWriter:
 
 
 @app.command()
-def frames(directory: Annotated[Path, typer.Argument(help="Directory of frame YAML files")]) -> None:
+def frames(
+    directory: Annotated[Path, typer.Argument(help="Directory of frame YAML files", exists=True, file_okay=False)],
+) -> None:
     """Validate every frame under DIRECTORY and list id, version, status, size, text slots and hash."""
     files = sorted([*directory.rglob("*.yaml"), *directory.rglob("*.yml")])
     for f in files:
-        try:
-            lf = load_frame(f)
-        except FrameError as e:
-            raise _fail(str(e)) from e
+        lf = load_frame(f)
         w, h = lf.size
         slots = ",".join(lf.frame.texts) or "-"
         typer.echo(f"{lf.frame.id}\tv{lf.frame.version}\t{lf.frame.status}\t{w}x{h}\t{slots}\t{hex0x(lf.hash())}")
@@ -288,16 +301,15 @@ def sample(
     of template, frame or bio template may be previewed). Prints a JSON summary.
     """
     darkroom = _darkroom_url(darkroom, required=True)
-    try:
-        t = load_template(template)
-        fixed = _parse_vars(var)
-        extra = _parse_texts(text)
-        lf = load_frame(frame) if frame else None
-        bt = load_bio(bio) if bio else None
-    except (TemplateError, FrameError, BioError) as e:
-        raise _fail(str(e)) from e
+    t = load_template(template)
+    fixed = _parse_vars(var)
+    extra = _parse_texts(text)
+    loras = _parse_loras(lora)
+    lf = load_frame(frame) if frame else None
+    bt = load_bio(bio) if bio else None
     if extra and lf is None:
         raise typer.BadParameter("display text needs a --frame to draw it on", param_hint="--text")
+    check_texts(extra, lf)
     bio_writer = _writer(writer, priority="batch") if bt else None
     unknown = fixed.keys() - t.variables.keys()
     if unknown:
@@ -314,9 +326,7 @@ def sample(
     for i, values in enumerate(picks, 1):
         entry: dict[str, Any] = {"n": i, "variables": values}
         try:
-            r = render_for_review(client, t, values, seed + i, model, _parse_loras(lora))
-        except DarkroomError as e:
-            raise _fail(str(e)) from e
+            r = render_for_review(client, t, values, (seed + i) % 2**32, model, loras)
         except RenderError as e:
             entry |= {"error": str(e), "attempts": [a.to_json() for a in e.attempts]}
             results.append(entry)
@@ -334,21 +344,14 @@ def sample(
         b = None
         try:
             b = write_bio(bio_writer, client, bt, values, t, name, review=True) if bt and bio_writer else None
-        except DarkroomError as e:
-            raise _fail(str(e)) from e
         except BioFailed as e:  # the framed preview is drawn without a bio
             entry |= {"error": str(e), "bio_attempts": bio_attempts(e.attempts)}
             typer.echo(f"{i}: {e}", err=True)
-        except BioError as e:
-            raise _fail(str(e)) from e
         if b is not None:
             entry |= {"bio": b.text, "bio_attempts": bio_attempts(b.attempts)}
         if lf is not None:
             framed = out / f"{i:02d}-{r.seed}-framed.png"
-            try:
-                framed.write_bytes(compose(lf, r.image, card_texts(lf, name, b.text if b else None, extra)))
-            except FrameError as e:
-                raise _fail(str(e)) from e
+            framed.write_bytes(compose(lf, r.image, card_texts(lf, name, b.text if b else None, extra)))
             entry["framed"] = str(framed)
         results.append(entry)
         typer.echo(f"{i}: {entry.get('framed', art)}", err=True)
@@ -370,7 +373,9 @@ def draft(
     asset_id: Annotated[str | None, typer.Option(help="0x 32-byte asset id")] = None,
     asset: Annotated[str | None, typer.Option(help="Asset key; asset id = keccak256(utf8 key)")] = None,
     description: Annotated[str, typer.Option(help="Metadata description (default: the bio, if one is written)")] = "",
-    consumer: Annotated[str, typer.Option(help="Consumer name recorded in provenance")] = "argus-mint",
+    consumer: Annotated[
+        str, typer.Option(envvar="ARGUS_MINT_CONSUMER", help="Consumer name recorded in provenance")
+    ] = "argus-mint",
     external_url: Annotated[str | None, typer.Option()] = None,
     frame: Annotated[Path | None, typer.Option(help="Frame YAML to composite on top (must be approved)")] = None,
     bio: BioOpt = None,
@@ -407,11 +412,8 @@ def draft(
         raise _fail("give --darkroom (render), --library/--entry, --image or --placeholder", 2)
     lib_entry, lib_image = None, None
     if library is not None and entry is not None:
-        try:
-            lib = Library(library)
-            lib_entry, lib_image = lib.entry(entry), lib.image(entry)
-        except LibraryError as e:
-            raise _fail(str(e)) from e
+        lib = Library(library)
+        lib_entry, lib_image = lib.entry(entry), lib.image(entry)
         # The entry brings its variables and checkpoint: refuse others rather than ignore them.
         if var and _parse_vars(var) != lib_entry.variables:
             raise _fail(f"library entry {lib_entry.id} shows {lib_entry.variables}; leave --var out or match it", 2)
@@ -456,8 +458,6 @@ def draft(
         for a in e.attempts:
             typer.echo(f"  bio attempt {a.outcome} {a.detail}: {a.text}", err=True)
         raise _fail(str(e)) from e
-    except (TemplateError, FrameError, LibraryError, DarkroomError, BioError) as e:
-        raise _fail(str(e)) from e
     except RenderError as e:
         for a in e.attempts:
             typer.echo(f"  attempt seed={a.seed} {a.outcome} {a.ref} {a.detail}", err=True)
@@ -498,13 +498,10 @@ def review_cmd(
     """
     if role not in REVIEWERS:
         raise typer.BadParameter(f"must be one of {', '.join(REVIEWERS)}", param_hint="--as")
-    try:
-        d, _art, image = load_draft(draft_dir)
-        if sha256_hex(image) != d.image_sha256:
-            raise DraftError("the card image on disk differs from the one rendered for this draft")
-        d = review(d, role=role, approve=approve, by=by, note=note)  # type: ignore[arg-type]
-    except DraftError as e:
-        raise _fail(str(e)) from e
+    d, _art, image = load_draft(draft_dir)
+    if sha256_hex(image) != d.image_sha256:
+        raise _fail("the card image on disk differs from the one rendered for this draft")
+    d = review(d, role=role, approve=approve, by=by, note=note)  # type: ignore[arg-type]
     save_draft(draft_dir, d)
     typer.echo(json.dumps({"draft": str(draft_dir), "status": d.status, "awaiting": d.awaiting()}, indent=2))
 
@@ -512,11 +509,15 @@ def review_cmd(
 @app.command()
 def publish(
     draft_dir: Annotated[Path, typer.Argument(help="Approved draft directory")],
-    card: Annotated[str, typer.Option(help="Card contract address (EIP-712 verifyingContract)")],
-    network: Annotated[str, typer.Option(help="base | base-sepolia | anvil (sets the chain id)")] = "base-sepolia",
+    card: Annotated[
+        str, typer.Option(envvar="ARGUS_MINT_CARD", help="Card contract address (EIP-712 verifyingContract)")
+    ],
+    network: Annotated[
+        str, typer.Option(envvar="ARGUS_MINT_NETWORK", help="base | base-sepolia | anvil (sets the chain id)")
+    ] = "base-sepolia",
     chain_id: Annotated[int | None, typer.Option(help="Chain id override (default: from --network)")] = None,
     price: Annotated[int, typer.Option(help="Mint price in wei")] = 0,
-    ttl: Annotated[int, typer.Option(help="Voucher lifetime in seconds")] = 3600,
+    ttl: Annotated[int, typer.Option(envvar="ARGUS_MINT_VOUCHER_TTL", help="Voucher lifetime in seconds")] = 3600,
     deadline: Annotated[int | None, typer.Option(help="Voucher deadline (unix seconds); overrides --ttl")] = None,
     ipfs_api: IpfsOpt = None,
     account: AccountOpt = None,
@@ -528,24 +529,22 @@ def publish(
 
     Refuses a draft the moderator and the owner haven't both approved, or whose files changed
     since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or
-    $ARGUS_MINT_SIGNER_KEY. A dry run signs with a throwaway key, so its voucher can't mint.
+    $ARGUS_MINT_SIGNER_KEY, once per draft: the result is kept in the draft's publish.json, as
+    the server keeps it. A dry run signs with a throwaway key, so its voucher can't mint.
     Send a live result on-chain with `argus-mint submit`.
     """
     try:
         resolved_chain_id = chain_id if chain_id is not None else networks.get(network).chain_id
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--network") from e
-    try:
-        d, art, image = load_draft(draft_dir)
-        check_publishable(d, art, image)
-    except DraftError as e:
-        raise _fail(str(e)) from e
+    d, art, image = load_draft(draft_dir)
+    check_publishable(d, art, image)
+    record = draft_dir / PUBLISHED_FILE
+    if not dry_run and record.exists():
+        raise _fail(f"this draft is already published: its voucher is in {record}")
     # A dry run never touches the real key: its local pins and maybe placeholder art must not
     # come out as a voucher the Card contract would accept.
-    try:
-        key = None if dry_run else load_signer(account)
-    except KeyLoadError as e:
-        raise _fail(str(e)) from e
+    key = None if dry_run else load_signer(account)
     if not dry_run:
         if d.renderer == "placeholder":
             raise _fail("this draft has placeholder art; only a dry run can publish it", 2)
@@ -554,13 +553,12 @@ def publish(
             raise _fail(f"a live publish needs {', '.join(missing)} (or use --dry-run)", 2)
     signer = key or Account.create()
     pinner: Pinner = KuboPinner(ipfs_api) if (ipfs_api and not dry_run) else LocalPinner()
-    try:
-        result = publish_draft(
-            d, art, image, pinner=pinner, signer=signer, chain_id=resolved_chain_id, card=card,
-            price=price, deadline=deadline, ttl=ttl,
-        )  # fmt: skip
-    except PinError as e:
-        raise _fail(str(e)) from e
+    result = publish_draft(
+        d, art, image, pinner=pinner, signer=signer, chain_id=resolved_chain_id, card=card,
+        price=price, deadline=deadline, ttl=ttl,
+    )  # fmt: skip
+    if not dry_run:
+        write_atomic(record, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     out = {"dry_run": dry_run, "draft": str(draft_dir), "signer_is_ephemeral": key is None, **result}
     typer.echo(json.dumps(out, indent=2, ensure_ascii=False))
 
@@ -586,10 +584,7 @@ def _chain(network: str, rpc_url: str | None) -> tuple[Any, networks.Network, An
 
 
 def _sender(account: str | None) -> Any:
-    try:
-        sender = load_signer(account)
-    except KeyLoadError as e:
-        raise _fail(str(e)) from e
+    sender = load_signer(account)
     if sender is None:
         raise _fail(f"needs a sending account: --account (Foundry keystore) or ${KEY_ENV}", 2)
     return sender
@@ -642,22 +637,22 @@ def submit(
     try:
         data = json.loads(_read_input(mint_json))
         voucher = MintVoucher.model_validate(data["voucher"])
-        sig = bytes.fromhex(data["signature"].removeprefix("0x"))
         dom = data["typed_data"]["domain"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        domain = Domain(chain_id=dom["chainId"], verifying_contract=dom["verifyingContract"])
+        sig = bytes.fromhex(data["signature"].removeprefix("0x"))
+        signer = recover(voucher, domain, sig)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, BadSignature, EthValidationError) as e:
         raise _fail(f"not a `publish` output: {e}") from e
     if data.get("dry_run"):
         raise _fail("this voucher is from a dry run (local pins, maybe placeholder art); publish it live first")
-    if not isinstance(dom.get("verifyingContract"), str) or dom["verifyingContract"].lower() != card.lower():
-        raise _fail(f"the voucher is for contract {dom.get('verifyingContract')}, not the Card {card}", 2)
+    if domain.verifying_contract.lower() != card.lower():
+        raise _fail(f"the voucher is for contract {domain.verifying_contract}, not the Card {card}", 2)
     chain, net, w3 = _chain(network, rpc_url)
-    if dom["chainId"] != net.chain_id:
-        raise _fail(f"the voucher is for chain {dom['chainId']}, but {net.name} is chain {net.chain_id}")
-    card = chain.contract(w3, "Card", dom["verifyingContract"])
-    domain = Domain(chain_id=dom["chainId"], verifying_contract=dom["verifyingContract"])
+    if domain.chain_id != net.chain_id:
+        raise _fail(f"the voucher is for chain {domain.chain_id}, but {net.name} is chain {net.chain_id}")
+    card = chain.contract(w3, "Card", domain.verifying_contract)
 
     # Check what the contract would refuse first, so the error says why (and costs no gas).
-    signer = recover(voucher, domain, sig)
     if not card.functions.hasRole(card.functions.SIGNER_ROLE().call(), signer).call():
         raise _fail(f"the voucher's signer {signer} does not hold SIGNER_ROLE on {card.address}")
     if existing := card.functions.tokenOfAsset(voucher.asset_id).call():
@@ -802,6 +797,7 @@ def serve(
     WRITER_KEY, IPFS_API, ACCOUNT (+ KEYSTORE_PASSWORD_FILE, KEYSTORE_DIR) or SIGNER_KEY,
     NETWORK, CARD, CONSUMER, VOUCHER_TTL, MODERATOR_TOKEN, POSTER_TOKEN, SIWE_DOMAIN, SIWE_URI,
     CORS_ORIGINS, READ_ONLY, AUTO_MODERATE, BLOCKLIST, PROJECTS_DIR, SPOILERS, CONSENT_DIR, BACKGROUNDS_DIR,
+    TRAINING_DIR, TRAINING_EXPORTS_DIR, LORAS_DIR,
     LENS_TOKEN (else LENS_API_TOKEN, else the suite-wide ARGUS_LENS_API_TOKEN), PROOF_API_TOKEN (else the
     suite-wide ARGUS_PROOF_API_TOKEN).
     The URLs of other Argus services (DARKROOM, CURATOR, LENS, FORGE, PROOF) fall back to the suite-wide
@@ -879,7 +875,6 @@ def teasers_pose(
     person), with their frame and where they came from. The file is a draft: review it like any
     other project file before a teaser may name it. Nothing is read but SOURCE; no image is.
     """
-    from argus_mint.cards import write_atomic
     from argus_mint.projects import Pose, ProjectError, load_project, pose_from_puppet
 
     try:
@@ -927,11 +922,8 @@ def teasers_anchor(
     from argus_mint.posting import AnchorError, AnchorRecord, AnchorStore, anchor_leaves, leaf_value, teaser_drafts
 
     store = AnchorStore(anchors)
-    try:
-        done = store.load(project)
-        leaves = anchor_leaves(teaser_drafts(DraftStore(drafts), project), done)
-    except (AnchorError, DraftError) as e:
-        raise _fail(str(e)) from e
+    done = store.load(project)
+    leaves = anchor_leaves(teaser_drafts(DraftStore(drafts), project), done)
     if not leaves:
         raise _fail(f"project {project} has no posted teaser that isn't anchored already")
     tree = merkle.build([leaf_value(x) for x in leaves])
@@ -977,15 +969,12 @@ def export_cmd(
     """
     from argus_mint.backgrounds import BackgroundStore
     from argus_mint.cards import DraftStore
-    from argus_mint.posting import AnchorError, AnchorStore, export_teasers, teaser_drafts
+    from argus_mint.posting import AnchorStore, export_teasers, teaser_drafts
 
-    try:
-        summary = export_teasers(
-            teaser_drafts(DraftStore(drafts), project), AnchorStore(anchors).load(project), out,
-            BackgroundStore(backgrounds) if backgrounds else None,
-        )  # fmt: skip
-    except (AnchorError, DraftError) as e:
-        raise _fail(str(e)) from e
+    summary = export_teasers(
+        teaser_drafts(DraftStore(drafts), project), AnchorStore(anchors).load(project), out,
+        BackgroundStore(backgrounds) if backgrounds else None,
+    )  # fmt: skip
     typer.echo(json.dumps({"project": project, "out": str(out), "teasers": summary}, indent=2))
 
 
@@ -1011,14 +1000,12 @@ def library_build(
     through darkroom's safety check, with the usual retries.
     """
     darkroom = _darkroom_url(darkroom, required=True)
+    t = load_template(template)
     try:
-        t = load_template(template)
         lib = build_library(
             DarkroomClient(darkroom, policy=policy, priority="batch"), t, out, models=model or None, count=count, seed=seed,
             progress=lambda m: typer.echo(m, err=True),
         )  # fmt: skip
-    except (TemplateError, LibraryError) as e:
-        raise _fail(str(e)) from e
     except DarkroomError as e:
         raise _fail(f"{e} (the library so far is kept; run again to resume)") from e
     typer.echo(json.dumps(describe_library(lib), indent=2))
@@ -1027,7 +1014,4 @@ def library_build(
 @library_app.command("list")
 def library_list(directory: Annotated[Path, typer.Argument(help="Library directory")] = Path("library")) -> None:
     """Summarise a library: template, checkpoints, entries."""
-    try:
-        typer.echo(json.dumps(describe_library(Library(directory)), indent=2))
-    except LibraryError as e:
-        raise _fail(str(e)) from e
+    typer.echo(json.dumps(describe_library(Library(directory)), indent=2))

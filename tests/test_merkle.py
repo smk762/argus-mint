@@ -36,9 +36,20 @@ def test_load_round_trips_and_checks(merkle_fixtures):
     tree = merkle.load(case["dump"])
     assert tree.root == b(case["root"])
     assert tree.proof(3) == [b(p) for p in case["proofs"]["3"]]
-    tampered = {**case["dump"], "tree": [case["dump"]["tree"][1], *case["dump"]["tree"][1:]]}
-    with pytest.raises(ValueError):
-        merkle.load(tampered)
+    nodes, entries = case["dump"]["tree"], case["dump"]["values"]
+    other = {**entries[0], "value": ["0x" + "ee" * 32]}
+    twice = {**entries[0], "treeIndex": entries[1]["treeIndex"]}
+    for change, message in (
+        ({"tree": [nodes[1], *nodes[1:]]}, "inner node 0"),
+        ({"tree": nodes[1:]}, "tree size"),
+        ({"values": [twice, *entries[1:]]}, "exactly once"),
+        ({"values": [other, *entries[1:]]}, "doesn't match its value"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            merkle.load({**case["dump"], **change})
+    for not_a_dump in ([], None, {}):
+        with pytest.raises(ValueError, match="standard-v1"):
+            merkle.load(not_a_dump)
 
 
 def test_verify_rejects_wrong_value_and_proof():
