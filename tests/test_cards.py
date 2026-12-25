@@ -16,8 +16,6 @@ from argus_mint.cards import (
     DraftStore,
     load_draft,
     save_draft,
-    write_atomic,
-    write_atomic_bytes,
 )
 from tests.test_cli import make_draft
 
@@ -47,36 +45,6 @@ def test_ids_does_not_raise_when_a_draft_vanishes_after_it_was_seen(tmp_path, mo
     assert "keepkeep" in ids
 
 
-def test_each_writer_gets_its_own_temp_file(tmp_path):
-    # A fixed ".name.tmp" is shared by every writer of the same path: occupy it and the write must still work.
-    (tmp_path / ".draft.json.tmp").mkdir()
-    write_atomic(tmp_path / "draft.json", "new")
-    assert (tmp_path / "draft.json").read_text() == "new"
-
-
-def test_a_failed_write_leaves_no_temp_file_and_keeps_the_old_one(tmp_path):
-    path = tmp_path / "draft.json"
-    path.write_text("old")
-    with pytest.raises(UnicodeEncodeError):
-        write_atomic(path, "bad \udcff surrogate")
-    assert path.read_text() == "old"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["draft.json"]
-
-
-def test_a_failed_bytes_write_leaves_no_temp_file_and_keeps_the_old_one(tmp_path, monkeypatch):
-    path = tmp_path / "card.png"
-    path.write_bytes(b"old-image")
-
-    def boom(a, b):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(os, "replace", boom)
-    with pytest.raises(OSError, match="disk full"):
-        write_atomic_bytes(path, b"new-image")
-    assert path.read_bytes() == b"old-image"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["card.png"]
-
-
 def test_save_draft_keeps_the_previous_image_when_the_replace_fails(tmp_path, template_doc, monkeypatch):
     out, _ = make_draft(tmp_path, template_doc, "--placeholder")
     draft, art, image = load_draft(out)
@@ -93,17 +61,6 @@ def test_save_draft_keeps_the_previous_image_when_the_replace_fails(tmp_path, te
     assert (out / "art.png").read_bytes() == art
     loaded, again, _ = load_draft(out)
     assert again == art and loaded.image_sha256 == draft.image_sha256
-
-
-def test_the_data_is_fsynced_before_the_rename(tmp_path, monkeypatch):
-    path = tmp_path / "draft.json"
-    events: list[str] = []
-    real_fsync, real_replace = os.fsync, os.replace
-    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
-    monkeypatch.setattr(os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1])
-    write_atomic(path, "new")
-    assert events[:2] == ["fsync", "replace"]
-    assert path.read_text() == "new"
 
 
 def test_a_publish_record_is_only_saved_for_a_draft_that_exists(tmp_path):

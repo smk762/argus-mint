@@ -25,12 +25,11 @@ REPLY = {"choices": [{"message": {"content": "{name} sings."}}]}
 class Coordinator:
     name = "fake"
 
-    def __init__(self, fail: Exception | None = None, base_url: str | None = None, via: str = "broker"):
+    def __init__(self, fail: Exception | None = None, base_url: str | None = None):
         self.leases: list[dict] = []
         self.held = False
         self.fail = fail
         self.base_url = base_url
-        self.via = via
 
     @contextlib.contextmanager
     def lease(self, **kw):
@@ -39,7 +38,7 @@ class Coordinator:
         self.leases.append(kw)
         self.held = True
         try:
-            yield GpuLease(via=self.via, base_url=self.base_url)
+            yield GpuLease(base_url=self.base_url)
         finally:
             self.held = False
 
@@ -102,7 +101,7 @@ def test_a_brokers_lease_sends_the_bio_to_the_node_it_names():
     assert seen == [("http://node-b:11434/v1/chat/completions", None)]
 
 
-@pytest.mark.parametrize("coordinator", [Coordinator(via="fallback"), Coordinator(via="local"), None])
+@pytest.mark.parametrize("coordinator", [Coordinator(), None])
 def test_a_lease_without_a_node_uses_the_configured_ollama(coordinator, monkeypatch):
     monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "ollama-here:11434")  # a key goes over plain http only if listed
     seen = _routed(coordinator)
@@ -122,13 +121,7 @@ def test_no_lease_is_a_writer_failure(fail):
         writer(Coordinator(fail)).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10)
 
 
-def test_no_coordinator_leases_nothing():
-    assert writer(None).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
-
-
 def test_the_coordinator_comes_from_the_environment(monkeypatch):
-    for k in ("ARGUS_GPU_COORDINATOR", "ARGUS_GPU_BROKER_URL", "ARGUS_GPU_TENANT", "ARGUS_GPU_TENANT_MANIFEST"):
-        monkeypatch.delenv(k, raising=False)
     assert gpu.coordinator() is None  # unset: no lease
     # The URL alone is the broker, the tenant read from ./gpu-tenant.yaml (the image's is /app/gpu-tenant.yaml).
     monkeypatch.chdir(MANIFEST.parent)

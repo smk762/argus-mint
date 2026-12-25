@@ -78,27 +78,7 @@ __all__ = [
     "TextCheck",
 ]
 
-# 1.1 samples, previews, catalogue; 1.2 auto-moderation; 1.3 owner edits, style; 1.4 checkpoints, library;
-# 1.5 LoRA choices, sampling per checkpoint family; 1.6 provenance records variables, checkpoint, LoRAs;
-# 1.7 templates checked against darkroom's workflows; 1.8 sampling per checkpoint;
-# 1.9 drafts record what made them (made_with); 1.10 slot texts are bounded (SlotTexts);
-# 1.11 teaser projects (authoring, checks, review); 1.12 backgrounds, teaser drafts (CardDraft.kind), the tracker;
-# 1.13 posting (POST /drafts/{id}/posted, GET /posts/ready, the poster token), teasers publish, tracker posted/minted
-# 1.14 identity training (curator, lens, forge, proof), Identity.proof_export/check_metric/min_score/training
-# 1.15 the identity check on a teaser (AutoCheck.identity, POST /drafts/{id}/identity-check, identity_check)
-# 1.16 a project's own frames (ids <project>/<name>; FrameInfo.project); 1.17 frame effects (Frame.effects)
-# 1.18 GET /health is also argus-cortex's ServiceHealth (Health.service_version, status, started_at, wire, checks,
-# build, peer)
-# 1.19 teaser poses: project file kind "pose" (ProjectKind), TeaserLink.pose, RenderRequest.pose, TeaserRecord.pose
-# (each left out of the document when unset)
-# 1.20 URL fields carry an http(s) or ipfs scheme in the schema
-# 1.21 CreateDraft.asset_id is 0x + 64 hex; ReviewRequest requires moderator ``by``;
-# SaveProjectFile.doc refuses server-owned review keys
-# 1.22 SaveProjectFile.doc refuses those keys at runtime; PoseUse.area has a non-negative
-# origin and positive size; Tint.strength and SlotBackground.opacity are 0..1 in the schema;
-# CreateDraft.library leaves loras empty
-# 1.23 ReviewRequest.image_sha256 (the image the reviewer saw); TextEdit.name isn't empty; SaveProjectFile.doc is
-# typed as an object again
+# What each version added is in CHANGELOG.md.
 WIRE_VERSION = "1.23"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
@@ -682,7 +662,7 @@ class TeaserStages(_Wire):
     """The stages a teaser has reached, as argus-mint works them out (a client never does)."""
 
     quote_final: bool  # its line is approved
-    concept_chosen: bool  # its identity and scene are approved
+    concept_chosen: bool  # its identity, its scene and, when it names one, its pose are approved
     image_made: bool  # a draft made from the current line, identity and scene is approved or published
     posted: bool = False  # a draft of this teaser has a post recorded
     minted: bool = False  # a draft of this teaser is published (pinned, metadata, signed voucher)
@@ -736,13 +716,6 @@ class PostRequest(_Wire):
     )  # http(s); none when the platform gives none
     at: AwareDatetime  # when it was posted, with its time zone
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-    @field_validator("url")
-    @classmethod
-    def _http(cls, v: str | None) -> str | None:
-        if v is not None and not v.startswith(("https://", "http://")):
-            raise ValueError("a post's url is an http(s) URL")
-        return v
 
 
 class DraftPosts(_Wire):

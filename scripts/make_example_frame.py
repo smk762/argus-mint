@@ -26,7 +26,6 @@ def main() -> None:
     d.rectangle((WINDOW[0] - 6, WINDOW[1] - 6, WINDOW[2] + 5, WINDOW[3] + 5), outline=INK, width=6)
     d.rectangle(NAME_BAR, outline=INK, width=3)
     out = Path(__file__).resolve().parents[1] / "frames" / "example-plain-v1.png"
-    out.parent.mkdir(exist_ok=True)
     im.save(out, format="PNG", optimize=True)
     print(out)
 

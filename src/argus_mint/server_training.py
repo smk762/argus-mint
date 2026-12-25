@@ -23,6 +23,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -30,12 +31,10 @@ import structlog
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 
-import argus_mint
 from argus_mint.darkroom import DarkroomError
-from argus_mint.projects import Identity, ProjectBundle, ProjectError, file_strings, fresh_verdicts, load_bundle
+from argus_mint.projects import Identity, ProjectBundle, file_strings, fresh_verdicts
 from argus_mint.references import ConsentStore
-from argus_mint.render import Rendered
-from argus_mint.server_projects import is_id
+from argus_mint.server_projects import project_bundle
 from argus_mint.spoilers import SpoilerList
 from argus_mint.training import (
     STEPS,
@@ -166,13 +165,7 @@ def add_training_routes(
     runner = TrainingRunner(store)
     starting = threading.Lock()
 
-    def bundle(pid: str) -> ProjectBundle:
-        if not is_id(pid) or not (projects_dir / pid / "project.yaml").is_file():
-            raise HTTPException(404, f"no project {pid!r}")
-        try:
-            return load_bundle(projects_dir / pid)
-        except ProjectError as e:
-            raise HTTPException(422, str(e)) from e
+    bundle = partial(project_bundle, projects_dir)
 
     def identity_of(b: ProjectBundle, iid: str, version: int) -> tuple[Identity, Path]:
         found = b.identities.get((iid, version))
@@ -198,12 +191,6 @@ def add_training_routes(
             next=nxt,
             record=r,  # type: ignore[arg-type]
         )
-
-    def made_with(rendered: Rendered) -> dict[str, str]:
-        out = {"argus-mint": argus_mint.__version__}
-        if rendered.renderer_version:
-            out["darkroom"] = rendered.renderer_version
-        return out
 
     def vouch(pid: str, identity: Identity) -> str | None:
         return vouches([r for r in store.all() if r.project == pid], pid, identity)
@@ -279,7 +266,7 @@ def add_training_routes(
         def save_identity(doc: dict[str, Any]) -> int:
             nb = bundle(pid)
             v = max(ver for (i, ver) in nb.identities if i == iid) + 1
-            save_file(pid, "identity", iid, v, doc)
+            save_file(pid, "identity", iid, v, doc, create=True)
             return v
 
         assert clients.exports_dir is not None and clients.loras_dir is not None
@@ -288,7 +275,7 @@ def add_training_routes(
             exports_dir=clients.exports_dir, loras_dir=clients.loras_dir,
             renderer=darkroom.batch() if hasattr(darkroom, "batch") else darkroom,
             curator=clients.curator, lens=clients.lens, forge=clients.forge, proof=clients.proof,
-            save_identity=save_identity, made_with=made_with, poll_seconds=clients.poll_seconds,
+            save_identity=save_identity, poll_seconds=clients.poll_seconds,
             consent=ConsentStore(consent_dir) if consent_dir is not None else None,
             **({"sleep": clients.sleep} if clients.sleep is not None else {}),
         )  # fmt: skip

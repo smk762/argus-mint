@@ -48,5 +48,13 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ipfs
 
 # wait for the daemon's API (not just the CLI) before using it
-until [[ -f $IPFS_PATH/api ]] && ipfs id >/dev/null 2>&1; do sleep 1; done
+for ((i = 0; i < 60; i++)); do
+  [[ -f $IPFS_PATH/api ]] && ipfs id >/dev/null 2>&1 && break
+  sleep 1
+done
+if ((i == 60)); then
+  echo "the ipfs service didn't answer within 60 tries (are ports 4001, 5001 and $GATEWAY_PORT free?):" >&2
+  sudo journalctl -u ipfs -n 20 --no-pager >&2
+  exit 1
+fi
 ipfs id -f '<id>\n'

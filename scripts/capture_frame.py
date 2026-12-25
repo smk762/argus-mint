@@ -67,10 +67,11 @@ class CaptureError(RuntimeError):
 
 @dataclass
 class Rendered:
-    """What a renderer returns: the PNG, the local files the page loaded, and what rendered it."""
+    """What a renderer returns: the PNG, the sha256 of each local file as the page got it (the page itself
+    included), and what rendered it."""
 
     png: bytes
-    loaded: list[Path] = field(default_factory=list)
+    loaded: dict[Path, str] = field(default_factory=dict)
     versions: dict[str, str] = field(default_factory=dict)  # e.g. {"playwright": "1.65.1", "chromium": "158…"}
 
 
@@ -98,12 +99,9 @@ PAGE_ASSETS = {
 def _open_nofollow(path: Path) -> int:
     """A descriptor for the absolute ``path``, opened one component at a time from the directory before
     it, none of them followed if it is a symlink: ``O_NOFOLLOW`` alone guards only the last one, so a
-    directory on the way swapped for a symlink after the check would otherwise still be followed. Where
-    ``os.open`` takes no ``dir_fd``, only the last component is guarded. Directories are opened with
-    ``O_PATH`` where there is one, which needs only the search permission walking a path needs."""
+    directory on the way swapped for a symlink after the check would otherwise still be followed. Directories
+    are opened with ``O_PATH`` where there is one, which needs only the search permission walking a path needs."""
     nofollow, nonblock = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_NONBLOCK", 0)
-    if os.open not in os.supports_dir_fd:
-        return os.open(path, os.O_RDONLY | nofollow | nonblock)
     walk = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
     *dirs, name = Path(path).parts
     dfd = os.open(dirs[0], walk)
@@ -131,13 +129,13 @@ def _read_checked(path: Path) -> bytes | None:
         return f.read()
 
 
-def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> Callable[[Any], None]:
+def _router(allowed: Sequence[Path], loaded: dict[Path, str], refused: list[str]) -> Callable[[Any], None]:
     """The Playwright route handler: a ``file://`` request for a page asset (``PAGE_ASSETS``) inside
     ``allowed`` is answered with that file.
 
     The path is resolved once; that one path is checked, read once (without following a symlink at any
     component, so a file or directory swapped for one after the check is refused, not followed),
-    recorded in ``loaded``, and its bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
+    recorded in ``loaded`` with its sha256, and its bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
     reopens the file by name. Anything else is recorded in ``refused`` and aborted.
     """
 
@@ -155,7 +153,7 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
                     if data is None:  # missing: it fails to load, as it would have from disk
                         r.abort()
                     else:
-                        loaded.append(path)
+                        loaded[path] = sha256_hex(data)
                         r.fulfill(status=200, body=data, content_type=PAGE_ASSETS[path.suffix.lower()])
                     return
         refused.append(url)
@@ -177,7 +175,7 @@ def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path]
         from playwright.sync_api import sync_playwright
     except ImportError:
         raise CaptureError(INSTALL) from None
-    loaded: list[Path] = []
+    loaded: dict[Path, str] = {}
     refused: list[str] = []
     allowed = [html.resolve().parent, *(Path(r).resolve() for r in roots)]
     route = _router(allowed, loaded, refused)
@@ -190,6 +188,8 @@ def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path]
         try:
             ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
             ctx.route("**/*", route)
+            # Playwright's route() never sees a WebSocket.
+            ctx.route_web_socket("**/*", lambda ws: (refused.append(ws.url), ws.close()))
             page = ctx.new_page()
             page.goto(html.resolve().as_uri(), wait_until="load")
             page.evaluate("document.fonts.ready")
@@ -218,11 +218,13 @@ def _clean_png(png: bytes, width: int, height: int) -> bytes:
     return out.getvalue()
 
 
+def _rel(yaml_path: Path, p: Path) -> str:
+    return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
+
+
 def _header(spec_path: Path, yaml_path: Path, html: Path, sources: dict[str, str], kit: dict | None,
             versions: dict[str, str]) -> str:  # fmt: skip
-    def rel(p: Path) -> str:
-        return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
-
+    rel = partial(_rel, yaml_path)
     lines = [
         "# Captured by scripts/capture_frame.py; to rebuild the overlay:",
         f"#   uv run --with playwright python scripts/capture_frame.py {rel(spec_path)}",
@@ -380,16 +382,13 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     out = (renderer or partial(playwright_render, roots=roots))(html, width, height)
     png = _clean_png(out.png, width, height)
 
-    def rel(p: Path) -> str:
-        return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
-
-    sources = {rel(html): sha256_hex(html.read_bytes())}
-    for f in out.loaded:
+    rel = partial(_rel, yaml_path)
+    sources: dict[str, str] = {}
+    for f, digest in out.loaded.items():
         f = f.resolve()
         if not _inside(f, roots):
             raise CaptureError(f"the page loaded {f}, outside {sorted(map(str, roots))}; nothing was written")
-        if f.is_file():
-            sources[rel(f)] = sha256_hex(f.read_bytes())
+        sources[rel(f)] = digest
     header = _header(spec_path, yaml_path, html, sources, spec.get("kit"), out.versions)
     text = _frame_yaml(header, spec["frame"], png_path.name)
 

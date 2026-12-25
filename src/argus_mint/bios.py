@@ -29,14 +29,14 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
-import yaml
 from argus_cortex.backends import BackendError, RemoteBackend
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from argus_mint._codec import canonical, keccak256
+from argus_mint._files import read_model
 from argus_mint.gpu import BIO_KIND, BIO_MODEL_MB, BIO_VRAM_MB
 from argus_mint.metadata import BioRef
-from argus_mint.templates import Template, placeholders
+from argus_mint.templates import ID_PATTERN, Template, placeholders
 
 __all__ = [
     "NAME_TOKEN",
@@ -55,7 +55,6 @@ __all__ = [
 
 WRITER_KEY_ENV = "ARGUS_MINT_WRITER_KEY"  # bearer token for the bio writer, if it needs one
 NAME_TOKEN = re.compile(r"\{\s*name\s*\}", re.IGNORECASE)
-_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 _DIGIT = re.compile(r"\d")  # any script's digits: a bio holds no numbers (hard rule 4)
 
@@ -77,7 +76,7 @@ class BioTemplate(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    id: str = Field(pattern=_ID_PATTERN)
+    id: str = Field(pattern=ID_PATTERN)
     version: int = Field(ge=1)
     status: Literal["draft", "approved", "retired"]
     approved_by: str | None = None
@@ -125,16 +124,7 @@ class BioTemplate(BaseModel):
 
 def load_bio(path: Path) -> BioTemplate:
     """Load and validate one bio template YAML file."""
-    try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
-        raise BioError(f"{path}: {e}") from e
-    if not isinstance(raw, dict):
-        raise BioError(f"{path}: expected a mapping at the top level")
-    try:
-        return BioTemplate.model_validate(raw)
-    except ValidationError as e:
-        raise BioError(f"{path}: {e}") from e
+    return read_model(path, BioTemplate, BioError)
 
 
 class Writer(Protocol):
@@ -211,36 +201,25 @@ class ChatWriter(RemoteBackend):
                 lease = stack.enter_context(self._lease(model))
             except (TimeoutError, RuntimeError) as e:  # cortex's GpuLeaseTimeout, GpuLeaseRefused, BrokerError
                 raise BioError(f"no GPU lease for the bio writer's {model}: {e}") from e
-            return self._write(
-                model=model,
-                system=system,
-                prompt=prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                node_url=getattr(lease, "base_url", None),
-            )
-
-    def _write(
-        self, *, model: str, system: str, prompt: str, temperature: float, max_tokens: int, node_url: str | None = None
-    ) -> str:
-        body = {
-            "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        }
-        host = _host(node_url) if node_url else self.host
-        try:
-            reply = self.post_json(self.PATH, body, idempotent=False, base_url=node_url)
-            content = reply["choices"][0]["message"]["content"]
-        except BackendError as e:  # cortex's messages name the method, path and status, never the URL
-            raise BioError(f"the bio writer at {host} failed: {e}") from e
-        except (KeyError, IndexError, TypeError) as e:
-            raise BioError(f"the bio writer at {host} sent no reply text: {e!r}") from e
-        if not isinstance(content, str) or not content.strip():
-            raise BioError("the bio writer returned no text")
-        return content
+            node_url = getattr(lease, "base_url", None)
+            body = {
+                "model": model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": False,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            }
+            host = _host(node_url) if node_url else self.host
+            try:
+                reply = self.post_json(self.PATH, body, idempotent=False, base_url=node_url)
+                content = reply["choices"][0]["message"]["content"]
+            except BackendError as e:  # cortex's messages name the method, path and status, never the URL
+                raise BioError(f"the bio writer at {host} failed: {e}") from e
+            except (KeyError, IndexError, TypeError) as e:
+                raise BioError(f"the bio writer at {host} sent no reply text: {e!r}") from e
+            if not isinstance(content, str) or not content.strip():
+                raise BioError("the bio writer returned no text")
+            return content
 
 
 def _host(url: str | None) -> str:

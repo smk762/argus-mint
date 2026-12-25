@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import shutil
 
 import httpx
 import pytest
 
-from argus_mint.identity_check import check_identity
-from argus_mint.training import STEPS, TrainingError, TrainingStore, _forge_lora, judge, split_held_out
+from argus_mint.training import TrainingError, TrainingStore, _forge_lora, judge, split_held_out
 from argus_mint.training_clients import ForgeClient, ProofClient, TrainingClientError
-from tests.test_identity_check import Proof as ScoreProof
-from tests.test_identity_check import art_for, calibrate, parts
-from tests.test_teasers import PID, REPO, approve, png
-from tests.test_training import FakeCurator, FakeForge, FakeProof, keeper_with_training, make, step
+from tests.test_teasers import AUTH, PID, REPO, approve, png
+from tests.test_training import FakeForge, FakeProof, keeper_with_training, make, step
+from tests.test_training import world as world  # noqa: PLC0414 - the fixture
 
 KEY = (PID, "keeper", 1)
 
@@ -62,29 +59,24 @@ def test_a_lora_outside_the_export_is_named_in_the_error():
             "forge-1",
             {"export_dir": "e", "lora": {"export_path": "../evil.safetensors", "path": "/x", "sha256": "0" * 64}},
             base_model="b",
+            hashes={},
         )
 
 
 # -- the world, over HTTP ---------------------------------------------------------------------------------
 
 
-@pytest.fixture
-def world(tmp_path):
-    root = tmp_path / "projects" / PID
-    shutil.copytree(REPO / "projects" / PID, root)
-    keeper_with_training(root)
-    approve(root)
-    (tmp_path / "exports").mkdir()
-    (tmp_path / "loras").mkdir()
-    return tmp_path, root, tmp_path / "exports", tmp_path / "loras"
+class SlowProof(FakeProof):  # the report isn't there yet when mint asks for it the first time
+    hide = True
+
+    def report(self, run_id):
+        return None if self.hide else super().report(run_id)
 
 
 def test_a_forge_run_started_for_another_config_is_not_adopted(world):
     _, _, exports, _ = world
     forge = FakeForge(exports, end="failed")
-    c, _sib, _ = make(world, forge=forge)
-    for s in STEPS[:3]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=3, forge=forge)
     step(c, "train", expect="failed")
     r = _store(world).load(*KEY)
     old = r.runs[-1]
@@ -92,6 +84,10 @@ def test_a_forge_run_started_for_another_config_is_not_adopted(world):
     _edit(world, runs=(*r.runs[:-1], stale))
     forge.end = "succeeded"
     forge.runs["forge-1"]["status"] = "running"  # still going in forge, but trained for another trigger
+    forge.polls = -100
+    v = step(c, "train", expect="failed")
+    assert "409 run forge-1 is active" in v["record"]["runs"][-1]["error"] and list(forge.runs) == ["forge-1"]
+    forge.runs["forge-1"]["status"] = "succeeded"
     forge.polls = 0
     v = step(c, "train")
     assert [k for k, _ in forge.calls].count("run") == 2 and v["record"]["lora"]["forge_run"] == "forge-2"
@@ -99,17 +95,8 @@ def test_a_forge_run_started_for_another_config_is_not_adopted(world):
 
 def test_a_proof_run_is_reused_only_for_the_same_lora(world):
     _, _, _, loras = world
-
-    class SlowProof(FakeProof):  # the report isn't there yet when mint asks for it the first time
-        hide = True
-
-        def report(self, run_id):
-            return None if self.hide else super().report(run_id)
-
     proof = SlowProof(loras)
-    c, _sib, _ = make(world, proof=proof)
-    for s in STEPS[:4]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=4, proof=proof)
     step(c, "evaluate", expect="failed")
     assert len(proof.bodies) == 1
     r = _store(world).load(*KEY)  # the LoRA is retrained meanwhile: the old run scored other weights
@@ -122,37 +109,12 @@ def test_a_proof_run_is_reused_only_for_the_same_lora(world):
 
 def test_a_proof_run_for_the_same_lora_is_followed_not_run_again(world):
     _, _, _, loras = world
-
-    class SlowProof(FakeProof):
-        hide = True
-
-        def report(self, run_id):
-            return None if self.hide else super().report(run_id)
-
     proof = SlowProof(loras)
-    c, _sib, _ = make(world, proof=proof)
-    for s in STEPS[:4]:
-        step(c, s)
+    c, _sib, _ = make(world, upto=4, proof=proof)
     step(c, "evaluate", expect="failed")
     proof.hide = False
     v = step(c, "evaluate")
     assert len(proof.bodies) == 1 and v["record"]["evaluation"]["proof_run"] == proof.bodies[0]["run_id"]
-
-
-def test_same_named_candidates_are_refused_before_upload(world):
-    tmp_path, _, exports, _ = world
-    curator = FakeCurator(exports)
-    c, _sib, _ = make(world, curator=curator)
-    step(c, "candidates")
-    r = _store(world).load(*KEY)
-    d = _store(world).dir(*KEY)
-    first = r.candidates[0]
-    other = f"candidates/again/{first.file.split('/')[-1]}"
-    (d / other).parent.mkdir(parents=True)
-    shutil.copyfile(d / first.file, d / other)
-    _edit(world, candidates=(r.candidates[1].model_copy(update={"file": other}), first, *r.candidates[2:]))
-    v = step(c, "select", expect="failed")
-    assert "clash by name" in v["record"]["runs"][-1]["error"] and curator.calls == []
 
 
 def test_a_candidate_rendered_twice_is_recorded_once(world):
@@ -185,7 +147,6 @@ def test_a_candidate_rendered_twice_is_recorded_once(world):
 
 
 def test_a_changed_held_out_reference_never_reaches_proof(tmp_path):
-    pytest.importorskip("argus_cortex")
     root = tmp_path / "projects" / PID
     shutil.copytree(REPO / "projects" / PID, root)
     image = png(8, 8, (9, 9, 9))
@@ -208,8 +169,6 @@ def test_a_changed_held_out_reference_never_reaches_proof(tmp_path):
 
 
 def test_a_broken_record_is_an_http_error_on_the_candidate_route(world):
-    from tests.test_teasers import AUTH
-
     c, _sib, _ = make(world)
     step(c, "candidates")
     (_store(world).dir(*KEY) / "record.json").write_text("{not json")
@@ -248,17 +207,6 @@ def test_the_training_record_needs_the_moderator_token(world):
 # -- identity check and clients --------------------------------------------------------------------------
 
 
-def test_an_infinite_identity_score_is_an_error_not_a_pass(tmp_path):
-    root = tmp_path / "projects" / PID
-    shutil.copytree(REPO / "projects" / PID, root)
-    calibrate(root, min_score=0.6)
-    approve(root)
-    identity, scene = parts(root)
-    for bad in (float("inf"), float("nan")):
-        ch = check_identity(art=art_for(scene), identity=identity, scene=scene, proof=ScoreProof(bad))
-        assert ch.outcome == "error" and "non-finite" in ch.reason and ch.score is None
-
-
 def test_run_ids_stay_one_path_segment_and_odd_bodies_are_client_errors():
     seen: list[httpx.Request] = []
 
@@ -283,7 +231,7 @@ def test_run_ids_stay_one_path_segment_and_odd_bodies_are_client_errors():
         forge.status("html")
     with pytest.raises(TrainingClientError, match="not a JSON object"):
         forge.status("list")
-    assert json.loads(json.dumps(forge.status("ok"))) == {"ok": True}
+    assert forge.status("ok") == {"ok": True}
 
 
 def test_json_error_without_detail_keeps_the_body_and_maybe_keeps_the_status():

@@ -48,19 +48,19 @@ def keystore_path(account: str, env: Mapping[str, str] = os.environ) -> Path:
     p = Path(account).expanduser()
     if os.sep in account or p.is_file():
         return p
-    directory = Path(env.get(KEYSTORE_DIR_ENV) or Path.home() / ".foundry" / "keystores").expanduser()
+    directory = Path(env.get(KEYSTORE_DIR_ENV, "").strip() or Path.home() / ".foundry" / "keystores").expanduser()
     return directory / account
 
 
 def load_keystore(path: Path, password: str) -> LocalAccount:
     try:
         keyfile = json.loads(path.read_text())
-    except FileNotFoundError as e:
-        raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {path.name}`)") from e
     except (OSError, ValueError) as e:
         raise KeyLoadError(f"cannot read keystore {path}: {e}") from e
     try:
         return Account.from_key(Account.decrypt(keyfile, password))
+    except (KeyError, TypeError, NotImplementedError) as e:
+        raise KeyLoadError(f"{path} is not a v3 keystore") from e
     except ValueError as e:  # eth-account reports a wrong password as "MAC mismatch"
         raise KeyLoadError(f"cannot decrypt keystore {path}: wrong password?") from e
 
@@ -75,15 +75,17 @@ def load_signer(
     Returns None when neither is set. ``prompt`` asks for the keystore password when no
     password file is configured (``getpass`` writes to the terminal, not stdout).
     """
-    if account:
+    if account and account.strip():
         path = keystore_path(account, env)
         if not path.is_file():
             raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
-        if pw_file := env.get(PASSWORD_FILE_ENV):
+        if pw_file := env.get(PASSWORD_FILE_ENV, "").strip():
             try:
                 password = Path(pw_file).expanduser().read_text().rstrip("\r\n")
             except OSError as e:
                 raise KeyLoadError(f"cannot read ${PASSWORD_FILE_ENV}: {e}") from e
+            except UnicodeDecodeError:  # its message quotes a byte of the password
+                raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text") from None
         else:
             password = prompt(f"password for keystore {path.name}: ")
         return load_keystore(path, password)

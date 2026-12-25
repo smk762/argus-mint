@@ -7,13 +7,17 @@ import sys
 import tomllib
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from eth_account import Account
 from typer.testing import CliRunner
 
+from argus_mint import cli
 from argus_mint.cli import app
+from argus_mint.darkroom import DarkroomClient
 from argus_mint.metadata import content_hash
+from argus_mint.pin import KuboPinner
 from argus_mint.vouchers import Domain, MintVoucher, recover
 
 runner = CliRunner()
@@ -22,6 +26,12 @@ KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
 
 
 OWNER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+
+
+def use_darkroom(monkeypatch, handler):
+    """Every darkroom client the CLI makes talks to ``handler``."""
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(cli, "DarkroomClient", lambda url, **kw: DarkroomClient(url, client=http, **kw))
 
 
 def draft_args(path, out, *extra):
@@ -115,6 +125,70 @@ def test_publish_refuses_a_changed_image(tmp_path, template_doc):
     assert result.exit_code == 1 and "differs" in result.output
 
 
+@pytest.mark.parametrize("changed", ["art.png", "card.png"])
+def test_publish_refuses_a_changed_file_of_a_framed_card(tmp_path, template_doc, changed):
+    """An unframed card's art is its image; a framed one has two files, each checked against its own hash."""
+    from .test_frames import ART, _frame
+
+    (tmp_path / "art.png").write_bytes(ART)
+    out, _ = make_draft(tmp_path, template_doc, "--image", str(tmp_path / "art.png"), "--frame", str(_frame(tmp_path)))
+    approve(out)
+    (out / changed).write_bytes((out / changed).read_bytes() + b"x")
+    result = runner.invoke(app, publish_args(out, "--dry-run"))
+    assert result.exit_code == 1 and "differs" in result.output
+
+
+@pytest.mark.parametrize("bad", [["--card", "nope"], ["--price=-1"], [f"--price={2**256}"], ["--deadline", "1"]])
+def test_publish_refuses_a_bad_option_before_pinning(tmp_path, template_doc, monkeypatch, bad):
+    image = tmp_path / "art.png"
+    image.write_bytes(b"supplied art")
+    out, _ = make_draft(tmp_path, template_doc, "--image", str(image))
+    approve(out)
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", KEY)
+    monkeypatch.setattr(cli, "KuboPinner", lambda url: None)  # any pin is an AttributeError
+    result = runner.invoke(app, publish_args(out, "--ipfs-api", "http://ipfs:5001", *bad))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "error:" in result.output and not (out / "publish.json").exists()
+
+
+@pytest.mark.parametrize("bad", [["--to", "0x12"], ["--name", ""]])
+def test_draft_refuses_a_bad_option_before_rendering(tmp_path, template_doc, monkeypatch, bad):
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump(template_doc))
+    use_darkroom(monkeypatch, lambda request: pytest.fail("darkroom was called"))
+    result = runner.invoke(app, draft_args(path, tmp_path / "d", "--darkroom", "http://darkroom:8106", *bad))
+    assert result.exit_code == 1 and "error:" in result.output and isinstance(result.exception, SystemExit)
+
+
+def test_draft_refuses_a_projects_frame(tmp_path, template_doc):
+    from .test_frames import _frame
+
+    frames = tmp_path / "proj" / "frames"
+    frames.mkdir(parents=True)
+    (tmp_path / "proj" / "project.yaml").write_text("id: proj\n")  # its presence makes frames/ a project's
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump(template_doc))
+    frame = _frame(frames, id="proj/test-frame")
+    result = runner.invoke(app, draft_args(path, tmp_path / "d", "--placeholder", "--frame", str(frame)))
+    assert result.exit_code == 1 and "for its teasers only" in result.output
+
+
+def test_an_expected_failure_is_one_error_line_not_a_traceback(tmp_path, template_doc):
+    out, _ = make_draft(tmp_path, template_doc, "--placeholder")
+    template = str(tmp_path / "t.yaml")
+    for args in (
+        ["review", str(out), "--as", "owner", "--by", "", "--approve"],
+        ["sample", template, "--out", str(tmp_path / "s"), "--lora", "bogus", "--darkroom", "http://127.0.0.1:9"],
+        ["sample", str(tmp_path / "no.yaml"), "--out", str(tmp_path / "s"), "--darkroom", "http://127.0.0.1:9"],
+        draft_args(template, tmp_path / "d2", "--image", str(tmp_path / "missing.png")),
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 1 and isinstance(result.exception, SystemExit), (args, result.exception)
+        assert result.stderr.startswith("error: ") and not result.stdout
+    for command in ("templates", "frames"):  # a mistyped directory is not an empty one
+        assert runner.invoke(app, [command, str(tmp_path / "missing")]).exit_code == 2
+
+
 def test_draft_refuses_draft_template(tmp_path, template_doc):
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({**template_doc, "status": "draft"}))
@@ -161,12 +235,6 @@ def test_templates_lists_registry(tmp_path, template_doc):
 
 
 def test_live_mint_through_darkroom_and_kubo(tmp_path, template_doc, monkeypatch):
-    import httpx
-
-    from argus_mint import cli
-    from argus_mint.darkroom import DarkroomClient
-    from argus_mint.pin import KuboPinner
-
     from .test_darkroom import FakeDarkroom
 
     doc = {**template_doc, "sampling": {"sampler": "euler", "scheduler": "normal", "steps": 20, "cfg": 5.0}}
@@ -179,11 +247,7 @@ def test_live_mint_through_darkroom_and_kubo(tmp_path, template_doc, monkeypatch
         pinned.append(request)
         return httpx.Response(200, json={"Hash": f"bafkrei{'a' * 52}"})
 
-    monkeypatch.setattr(
-        cli,
-        "DarkroomClient",
-        lambda url, **kw: DarkroomClient(url, client=httpx.Client(transport=httpx.MockTransport(fake)), **kw),
-    )
+    use_darkroom(monkeypatch, fake)
     monkeypatch.setattr(
         cli, "KuboPinner", lambda url: KuboPinner(url, client=httpx.Client(transport=httpx.MockTransport(kubo)))
     )
@@ -203,14 +267,27 @@ def test_live_mint_through_darkroom_and_kubo(tmp_path, template_doc, monkeypatch
     assert out["metadata"]["provenance"]["seed"] == fake.bodies[1]["seed"]
     assert len(pinned) == 2  # image + metadata
     assert all(b["enforcing_policy"] == "default" and b["expand"] is False for b in fake.bodies)
+    # A draft publishes once, by route or by CLI: the record is the server's.
+    assert json.loads((tmp_path / "d" / "publish.json").read_text())["signature"] == out["signature"]
+    again = runner.invoke(app, publish_args(tmp_path / "d", "--ipfs-api", "http://ipfs:5001", "--price", "7"))
+    assert again.exit_code == 1 and "already published" in again.output and len(pinned) == 2
+    # Once its voucher has expired it can be signed again, but only for the contract that would refuse a second mint.
+    record = tmp_path / "d" / "publish.json"
+    old = json.loads(record.read_text())
+    old["voucher"]["deadline"] = 1
+    record.write_text(json.dumps(old))
+    live = publish_args(tmp_path / "d", "--ipfs-api", "http://ipfs:5001")
+    other = runner.invoke(app, [*live, "--chain-id", "8453"])
+    assert other.exit_code == 1 and "on chain 31337" in other.output and json.loads(record.read_text()) == old
+    renewed = runner.invoke(app, live)
+    assert renewed.exit_code == 0, renewed.output
+    assert json.loads(record.read_text())["voucher"]["deadline"] > 1
+    record.write_text("{")
+    damaged = runner.invoke(app, live)
+    assert damaged.exit_code == 1 and "can't be read" in damaged.output and record.read_text() == "{"
 
 
 def test_sample_renders_drafts_to_local_files(tmp_path, template_doc, monkeypatch):
-    import httpx
-
-    from argus_mint import cli
-    from argus_mint.darkroom import DarkroomClient
-
     from .test_darkroom import FakeDarkroom
 
     doc = {**template_doc, "status": "draft", "approved_by": None, "approved_at": None}
@@ -218,11 +295,7 @@ def test_sample_renders_drafts_to_local_files(tmp_path, template_doc, monkeypatc
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump(doc))
     fake = FakeDarkroom("passed", "passed", "deleted", "passed")
-    monkeypatch.setattr(
-        cli,
-        "DarkroomClient",
-        lambda url, **kw: DarkroomClient(url, client=httpx.Client(transport=httpx.MockTransport(fake)), **kw),
-    )
+    use_darkroom(monkeypatch, fake)
     args = ["sample", str(path), "--out", str(tmp_path / "s"), "--count", "3", "--var", "role=ranger"]
     result = runner.invoke(app, [*args, "--darkroom", "http://darkroom:8106"])
     assert result.exit_code == 0, result.output
@@ -234,12 +307,42 @@ def test_sample_renders_drafts_to_local_files(tmp_path, template_doc, monkeypatc
     assert len(list((tmp_path / "s").glob("*.png"))) == 3
 
 
+def test_a_sample_keeps_its_art_when_the_writer_is_down(tmp_path, template_doc, monkeypatch):
+    from argus_mint.bios import BioError
+
+    from .test_darkroom import FakeDarkroom
+
+    class Down:
+        def write(self, **kw):
+            raise BioError("the writer is down")
+
+    doc = {**template_doc, "sampling": {"sampler": "euler", "scheduler": "normal", "steps": 20, "cfg": 5.0}}
+    (tmp_path / "t.yaml").write_text(yaml.safe_dump(doc))
+    bio = {"id": "b", "version": 1, "status": "draft", "model": "m", "system": "s", "prompt": "{role}", "max_chars": 90}
+    (tmp_path / "bio.yaml").write_text(yaml.safe_dump(bio))
+    use_darkroom(monkeypatch, FakeDarkroom("passed"))
+    monkeypatch.setattr(cli, "ChatWriter", lambda url, **kw: Down())
+    result = runner.invoke(
+        app,
+        ["sample", str(tmp_path / "t.yaml"), "--out", str(tmp_path / "s"), "--count", "2", "--darkroom", "http://d",
+         "--bio", str(tmp_path / "bio.yaml"), "--writer", "http://w"],
+    )  # fmt: skip
+    assert result.exit_code == 1 and "the writer is down" in result.output
+    assert len(list((tmp_path / "s").glob("01-*.png"))) == 1
+
+
+def test_sample_refuses_an_unknown_text_slot_before_rendering(tmp_path, template_doc, monkeypatch):
+    from .test_frames import _frame
+
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump(template_doc))
+    use_darkroom(monkeypatch, lambda request: pytest.fail("darkroom was called"))
+    args = ["sample", str(path), "--out", str(tmp_path / "s"), "--darkroom", "http://darkroom:8106"]
+    result = runner.invoke(app, [*args, "--frame", str(_frame(tmp_path)), "--text", "typo=x"])
+    assert result.exit_code == 1 and "no text slot ['typo']" in result.output
+
+
 def test_preflight_command(tmp_path, template_doc, monkeypatch):
-    import httpx
-
-    from argus_mint import cli
-    from argus_mint.darkroom import DarkroomClient
-
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({**template_doc, "status": "draft", "approved_by": None, "approved_at": None}))
     seen = []
@@ -252,25 +355,23 @@ def test_preflight_command(tmp_path, template_doc, monkeypatch):
         seen.append(body)
         refused = "infantry" in body["user_prompt"] and "crimson" in body["user_prompt"]
         return httpx.Response(
-            200, json={"outcome": "refused" if refused else "ok", "refusal": "default:X" if refused else None}
+            200,
+            json={"outcome": "refused", "refusal": {"policy": "default", "reason": "B. Crimes", "rule": "B2"}}
+            if refused
+            else {"outcome": "ok", "refusal": None},
         )
 
-    monkeypatch.setattr(
-        cli,
-        "DarkroomClient",
-        lambda url, **kw: DarkroomClient(url, client=httpx.Client(transport=httpx.MockTransport(handler)), **kw),
-    )
+    use_darkroom(monkeypatch, handler)
     result = runner.invoke(app, ["preflight", str(path), "--darkroom", "http://darkroom:8106"])
     assert result.exit_code == 1  # one combination is refused
     assert len(seen) == 8  # 2 x 2 x 2 combinations, drafts included
-    assert result.stdout.count("REFUSED") == 2
+    refusals = [line.split("\t") for line in result.stdout.splitlines() if line.startswith("REFUSED")]
+    assert [r[2] for r in refusals] == ["B2", "B2"]
     assert "PROBLEM" in result.stdout  # this template has no sampling: darkroom couldn't render it
     assert all(b["sampling"] is None and b["expand"] is False for b in seen)
 
 
 def test_darkroom_falls_back_to_the_suite_wide_url(tmp_path, template_doc, monkeypatch):
-    from argus_mint import cli
-
     path = tmp_path / "t.yaml"
     path.write_text(yaml.safe_dump({**template_doc, "status": "draft", "approved_by": None, "approved_at": None}))
     urls = []
@@ -283,22 +384,32 @@ def test_darkroom_falls_back_to_the_suite_wide_url(tmp_path, template_doc, monke
             return ["stop here"]
 
     monkeypatch.setattr(cli, "DarkroomClient", Seen)
-    assert runner.invoke(app, ["preflight", str(path)]).exit_code == 1 and urls == []  # nothing names a darkroom
+
+    def preflight(*extra):
+        result = runner.invoke(app, ["preflight", str(path), "--no-text", *extra])
+        assert isinstance(result.exception, SystemExit), result.exception
+        return result
+
+    assert preflight().exit_code == 1 and urls == []  # nothing names a darkroom
     monkeypatch.setenv("ARGUS_DARKROOM_URL", "http://suite.test:1")
-    runner.invoke(app, ["preflight", str(path)])
+    preflight()
+    monkeypatch.setenv("ARGUS_MINT_DARKROOM_URL", " ")  # blank: as if unset
+    preflight()
     monkeypatch.setenv("ARGUS_MINT_DARKROOM_URL", "http://own.test:2")  # mint's own variable wins
-    runner.invoke(app, ["preflight", str(path)])
-    runner.invoke(app, ["preflight", str(path), "--darkroom", "http://flag.test:3"])  # and the flag over both
-    assert list(dict.fromkeys(urls)) == ["http://suite.test:1", "http://own.test:2", "http://flag.test:3"]
-    monkeypatch.delenv("ARGUS_MINT_DARKROOM_URL")
-    monkeypatch.setenv("ARGUS_DARKROOM_URL", "/api/made-up-prefix")  # not a URL: an error, never "not configured"
-    refused = runner.invoke(app, ["preflight", str(path)])
-    assert refused.exit_code == 2 and "ARGUS_DARKROOM_URL" in refused.output and "made-up" not in refused.output
+    preflight()
+    preflight("--darkroom", "http://flag.test:3")  # and the flag over both
+    assert urls == ["http://suite.test:1", "http://suite.test:1", "http://own.test:2", "http://flag.test:3"]
+    monkeypatch.setenv("ARGUS_MINT_DARKROOM_URL", "off")
+    assert "is required" in preflight().output
+    for name in ("ARGUS_MINT_DARKROOM_URL", "ARGUS_DARKROOM_URL"):
+        monkeypatch.setenv(name, "/api/made-up-prefix")  # not a URL: an error, never "not configured"
+        refused = preflight()
+        assert refused.exit_code == 2 and name in refused.output and "made-up" not in refused.output
+        monkeypatch.delenv(name)
+    assert len(urls) == 4
 
 
 def test_every_pin_of_a_card_is_named_by_its_template_version_and_seed(tmp_path, template_doc):
-    from eth_account import Account
-
     from argus_mint.cards import load_draft
     from argus_mint.pin import LocalPinner
     from argus_mint.workflow import publish
@@ -328,14 +439,27 @@ def test_submit_refuses_a_voucher_for_another_contract(tmp_path, template_doc):
 
 
 @pytest.mark.parametrize(
+    "change",
+    [{"signature": 5}, {"signature": "0x00"}, {"signature": "0x" + "00" * 65}, {"signature": "0x" + "11" * 64 + "09"},
+     {"typed_data": {"domain": "x"}}, {"typed_data": {"domain": {"verifyingContract": CARD}}}],
+)  # fmt: skip
+def test_submit_refuses_a_malformed_voucher_file(tmp_path, template_doc, change):
+    out, _ = make_draft(tmp_path, template_doc, "--placeholder")
+    approve(out)
+    pub = json.loads(runner.invoke(app, publish_args(out, "--dry-run")).stdout) | {"dry_run": False} | change
+    voucher = tmp_path / "v.json"
+    voucher.write_text(json.dumps(pub))
+    result = runner.invoke(app, ["submit", str(voucher), "--card", CARD, "--network", "anvil"])
+    assert result.exit_code == 1 and "not a `publish` output" in result.output
+
+
+@pytest.mark.parametrize(
     "uri",
     ["", "   ", "IPFS://bafkreif3iky42eg7i5ipwrs47kxqvk5l4gfq5ucyxja4pmsddchc2mu7dm",
      "/ipfs/bafkreif3iky42eg7i5ipwrs47kxqvk5l4gfq5ucyxja4pmsddchc2mu7dm",
      "https://gateway.example/ipfs/bafkreif3iky42eg7i5ipwrs47kxqvk5l4gfq5ucyxja4pmsddchc2mu7dm", "ipfs://not-a-cid"],
 )  # fmt: skip
 def test_freeze_refuses_anything_but_a_cid_before_connecting(uri, monkeypatch):
-    from argus_mint import cli
-
     monkeypatch.setattr(cli, "_chain", lambda *a: pytest.fail("connected for a bad URI"))
     result = runner.invoke(app, ["freeze", "--card", CARD, "--token-id", "1", "--uri", uri, "--network", "anvil"])
     assert result.exit_code == 2 and "CID" in result.output

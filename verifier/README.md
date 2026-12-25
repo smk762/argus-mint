@@ -4,7 +4,7 @@ A small ES module (browser or Node ≥ 20) that lets anyone check argus-mint rec
 
 ```js
 import {
-  verifyAnchoredRecord, verifyEpochSecret, verifyDrandBeacon, verifyMerkleProof,
+  QUICKNET, verifyAnchoredRecord, verifyEpochSecret, verifyDrandBeacon, verifyMerkleProof,
 } from "argus-mint-verifier";
 
 // Is this record in the tree the consumer anchored for epoch 20400?

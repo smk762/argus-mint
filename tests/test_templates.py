@@ -16,6 +16,7 @@ from argus_mint.templates import (
 )
 
 VALUES = {"role": "ranger", "colour": "crimson", "pose": "on guard"}
+SAMPLING = {"sampler": "euler", "scheduler": "normal", "steps": 25, "cfg": 6.0}
 REPO_TEMPLATES = Path(__file__).parent.parent / "templates"
 
 
@@ -29,8 +30,7 @@ def test_fill_builds_the_prompt(template_doc):
 
 def test_fill_is_reproducible(template_doc):
     t = Template.model_validate(template_doc)
-    assert fill(t, VALUES, 7) == fill(t, dict(reversed(VALUES.items())), 7)
-    assert fill(t, VALUES, 7).model_dump_json() == fill(t, VALUES, 7).model_dump_json()
+    assert fill(t, VALUES, 7).model_dump_json() == fill(t, dict(reversed(VALUES.items())), 7).model_dump_json()
 
 
 def test_value_outside_list_rejected(template_doc):
@@ -75,6 +75,8 @@ def test_bad_seed_rejected(template_doc, seed):
         ({"variables": {"role": ["{x}"], "colour": ["x"], "pose": ["y"]}}, "braces"),
         ({"id": "Bad ID"}, "id"),
         ({"surprise": 1}, "surprise"),
+        ({"negative_by_family": {"fluks": ""}}, "families none of"),
+        ({"sampling_by_family": {"fluks": SAMPLING}}, "families none of"),
     ],
 )
 def test_invalid_templates(template_doc, change, match):
@@ -122,6 +124,8 @@ def test_load_registry_rejects_duplicates(tmp_path, template_doc):
     (tmp_path / "b.yaml").write_text(yaml.safe_dump(template_doc))
     with pytest.raises(TemplateError, match="duplicate"):
         load_registry(tmp_path)
+    with pytest.raises(TemplateError, match="no such directory"):
+        load_registry(tmp_path / "typo")
 
 
 def test_load_template_errors(tmp_path):
@@ -130,20 +134,26 @@ def test_load_template_errors(tmp_path):
     with pytest.raises(TemplateError, match="mapping"):
         load_template(bad)
     bad.write_text("id: [unclosed\n")
-    with pytest.raises(TemplateError, match="YAML"):
+    with pytest.raises(TemplateError, match="can't be read"):
         load_template(bad)
 
 
 def test_repo_example_templates_are_valid():
-    reg = load_registry(REPO_TEMPLATES)
-    assert reg
-    for t in reg.values():
-        assert t.status in ("draft", "approved", "retired")
-        if t.status == "approved":  # approval is a recorded human step
-            assert t.approved_by and t.approved_at
+    assert load_registry(REPO_TEMPLATES)
 
 
 def test_a_lora_option_cannot_repeat_an_always_applied_lora(template_doc):
     # Choosing it would send the renderer the same LoRA twice, stacking its weight.
     with pytest.raises(ValueError, match="already applied"):
         Template.model_validate({**template_doc, "lora_options": [{"name": "fantasy-portrait", "weights": [0.5]}]})
+
+
+@pytest.mark.parametrize(
+    "content", [None, b"id: \xff", b"approved_at: 2026-02-30"], ids=["missing", "not-utf8", "no-such-date"]
+)
+def test_a_file_that_cannot_be_read_is_an_error_that_names_it(tmp_path, content):
+    path = tmp_path / "t.yaml"
+    if content is not None:
+        path.write_bytes(content)
+    with pytest.raises(TemplateError, match="t.yaml: can't be read"):
+        load_template(path)

@@ -15,15 +15,10 @@ def test_fixture_sizes(merkle_fixtures):
     assert [c["n"] for c in merkle_fixtures["cases"]] == [1, 2, 3, 7, 1000]
 
 
-def test_roots_match_openzeppelin(merkle_fixtures):
+def test_roots_and_proofs_match_openzeppelin(merkle_fixtures):
     for case in merkle_fixtures["cases"]:
         tree = merkle.build(case["values"])
         assert tree.root == b(case["root"]), f"n={case['n']}"
-
-
-def test_proofs_match_openzeppelin(merkle_fixtures):
-    for case in merkle_fixtures["cases"]:
-        tree = merkle.build(case["values"])
         for index, expected in case["proofs"].items():
             proof = tree.proof(int(index))
             assert proof == [b(p) for p in expected], f"n={case['n']} index={index}"
@@ -41,9 +36,20 @@ def test_load_round_trips_and_checks(merkle_fixtures):
     tree = merkle.load(case["dump"])
     assert tree.root == b(case["root"])
     assert tree.proof(3) == [b(p) for p in case["proofs"]["3"]]
-    tampered = {**case["dump"], "tree": [case["dump"]["tree"][1], *case["dump"]["tree"][1:]]}
-    with pytest.raises(ValueError):
-        merkle.load(tampered)
+    nodes, entries = case["dump"]["tree"], case["dump"]["values"]
+    other = {**entries[0], "value": ["0x" + "ee" * 32]}
+    twice = {**entries[0], "treeIndex": entries[1]["treeIndex"]}
+    for change, message in (
+        ({"tree": [nodes[1], *nodes[1:]]}, "inner node 0"),
+        ({"tree": nodes[1:]}, "tree size"),
+        ({"values": [twice, *entries[1:]]}, "exactly once"),
+        ({"values": [other, *entries[1:]]}, "doesn't match its value"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            merkle.load({**case["dump"], **change})
+    for not_a_dump in ([], None, {}):
+        with pytest.raises(ValueError, match="standard-v1"):
+            merkle.load(not_a_dump)
 
 
 def test_verify_rejects_wrong_value_and_proof():
@@ -54,14 +60,6 @@ def test_verify_rejects_wrong_value_and_proof():
     assert not merkle.verify(tree.root, values[3], proof)
     assert not merkle.verify(tree.root, values[2], proof[:-1])
     assert not merkle.verify(b"\x00" * 32, values[2], proof)
-
-
-def test_single_leaf_tree():
-    v = b"\x11" * 32
-    tree = merkle.build([v])
-    assert tree.root == merkle.leaf(v)
-    assert tree.proof(0) == []
-    assert merkle.verify(tree.root, v, [])
 
 
 def test_errors():

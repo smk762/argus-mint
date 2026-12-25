@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 import yaml
 
-from argus_mint.catalogue import CatalogueError, record_decision
+from argus_mint.catalogue import CatalogueError, record_decision, record_guard
 from argus_mint.templates import load_template
 
 
@@ -18,18 +18,34 @@ def _draft(tmp_path, template_doc):
     return path
 
 
-def test_the_original_is_never_written_in_place(tmp_path, template_doc, monkeypatch):
+def test_the_original_is_never_written_in_place(tmp_path, template_doc):
     path = _draft(tmp_path, template_doc)
     original = path.read_text()
-    written: list[str] = []
-    real = type(path).write_text
-    monkeypatch.setattr(
-        type(path), "write_text", lambda self, *a, **k: (written.append(self.name), real(self, *a, **k))[1]
-    )
-    assert record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template) == "approved"
-    assert "t.yaml" not in written  # replaced by rename, never truncated and rewritten
+    with path.open() as before:
+        new = record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template)
+        assert before.read() == original  # replaced by rename: a reader who had it open still sees the old file
+    assert new == "approved"
     assert path.read_text() != original and "approved_by" in path.read_text()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["t.yaml"]
+
+
+@pytest.mark.parametrize("last", ["status: draft", "approved_by: null", "approved_at: null"])
+def test_a_review_key_on_an_unterminated_last_line_is_edited(tmp_path, template_doc, last):
+    path = _draft(tmp_path, template_doc)
+    text = path.read_text()
+    if last == "status: draft":
+        text = text.replace("status: draft\n", "")
+    path.write_text(text + last)  # no newline at the end
+    record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template)
+    t = load_template(path)
+    assert (t.status, t.approved_by, t.approved_at) == ("approved", "mod", date(2026, 11, 17))
+
+
+def test_an_unterminated_guard_block_is_replaced_whole(tmp_path):
+    path = tmp_path / "line.yaml"
+    path.write_text("id: tide\nguard:\n- field: text\n  passed: false")
+    record_guard(path, [{"field": "text", "passed": True}], validate=lambda p: yaml.safe_load(p.read_text()))
+    assert yaml.safe_load(path.read_text()) == {"id": "tide", "guard": [{"field": "text", "passed": True}]}
 
 
 def test_a_failed_validation_leaves_the_file_untouched(tmp_path, template_doc):

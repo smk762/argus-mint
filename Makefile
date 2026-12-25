@@ -4,7 +4,7 @@ FORGE ?= $(shell command -v forge 2>/dev/null || echo $(HOME)/.foundry/bin/forge
 NPM ?= npm
 RUFF := $(UV)x ruff@0.15.16
 
-.PHONY: help install lock lint format test build clean forge-build forge-test forge-fmt abi fixtures fixtures-rpc verifier-install verifier-test deploy check ipfs ipfs-down serve serve-up schema cli-docs
+.PHONY: help install lock lint format test build clean forge-build forge-test abi fixtures fixtures-rpc verifier-install verifier-test deploy check ipfs ipfs-down serve serve-up schema cli-docs
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -37,8 +37,11 @@ build:  ## Build sdist + wheel
 forge-build:  ## Compile the contracts
 	cd contracts && $(FORGE) build
 
+# Deploy.s.sol reads these from the environment: a shell that exports them would change what its test sees.
+DEPLOY_ENV := ADMIN SIGNER METADATA_OPERATOR MINTER COMMITTER CARD_NAME CARD_SYMBOL CARD_BASE_URI \
+	DEED_NAME DEED_SYMBOL ROYALTY_RECEIVER ROYALTY_BPS
 forge-test:  ## Run the forge tests (incl. fuzz)
-	cd contracts && $(FORGE) test
+	cd contracts && env $(addprefix -u ,$(DEPLOY_ENV)) $(FORGE) test
 
 abi: forge-build  ## Copy contract ABIs into src/argus_mint/abi (committed)
 	$(UV) run --no-sync python scripts/export_abi.py

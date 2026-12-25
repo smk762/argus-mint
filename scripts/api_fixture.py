@@ -33,6 +33,7 @@ import yaml
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
+from httpx import Response
 from PIL import Image
 
 from argus_mint.library import MANIFEST, Library
@@ -123,10 +124,10 @@ def approved(src: Path, dst: Path, extra: dict | None = None) -> None:
 
 
 def pickers(template: Path) -> dict:
-    """What the fixture's template adds for the LoRA picker (and Flux, if the template lacks it)."""
+    """What the fixture's template adds for the LoRA picker."""
     doc = yaml.safe_load(template.read_text())
     sdxl = [m for m in doc["models"] if m.startswith("sdxl/")]
-    extra = {
+    return {
         "lora_options": [
             {"name": "sdxl/sfw/aesthetic/dnd_cover_xl/dnd_cover.safetensors", "weights": [0.8, 0.5], "models": sdxl},
             {"name": "sdxl/sfw/detail/extremely_detailed_xl/extremely_detailed.safetensors", "weights": [0.6],
@@ -135,15 +136,6 @@ def pickers(template: Path) -> dict:
         ],
         "max_loras": 2,
     }  # fmt: skip
-    if FLUX not in doc["models"]:
-        extra |= {
-            "models": [*doc["models"], FLUX],
-            "sampling_by_family": {
-                "flux": {"sampler": "euler", "scheduler": "simple", "steps": 20, "cfg": 1.0, "guidance": 3.5}
-            },
-            "negative_by_family": {"flux": ""},
-        }
-    return extra
 
 
 def library_subset(src: Path, dst: Path, groups: int) -> Library:
@@ -217,6 +209,12 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
             cfg, darkroom=Darkroom(), writer=Writer(), pinner=LocalPinner(), signer=SIGNER, probe_fn=lambda u: True
         )
         c = TestClient(app)
+
+        def get(path: str) -> Response:
+            r = c.get(path)
+            r.raise_for_status()
+            return r
+
         owner = Account.create()
         for i, (name, values, texts, fate) in enumerate(CARDS):
             state["n"] = i
@@ -275,23 +273,22 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
         sample.raise_for_status()
         job_id = sample.json()["id"]
         for _ in range(500):
-            status = c.get(f"/samples/{job_id}").json()["status"]
+            sampled = get(f"/samples/{job_id}").json()
+            status = sampled["status"]
             if status in ("done", "failed"):
                 break
             time.sleep(0.02)
         else:
             raise TimeoutError(f"sample job {job_id} is still {status}; no fixtures written")
-        if status != "done":
-            raise RuntimeError(
-                f"sample job {job_id} {status}: {c.get(f'/samples/{job_id}').json()}; no fixtures written"
-            )
+        if status != "done" or not all(i["art"] and i["framed"] and i["bio"] for i in sampled["items"]):
+            raise RuntimeError(f"sample job {job_id} {status}, with an item missing: {sampled}; no fixtures written")
 
         if OUT.exists():
             shutil.rmtree(OUT)
         (OUT / "drafts").mkdir(parents=True)
 
         def dump(rel: str, path: str) -> object:
-            data = c.get(path).json()
+            data = get(path).json()
             (OUT / rel).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
             return data
 
@@ -301,15 +298,15 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
         dump("bios.json", "/bios")
         listing = dump("drafts.json", "/drafts")
         for item in listing["items"]:  # type: ignore[index]
-            dump(f"drafts/{item['id']}.json", f"/drafts/{item['id']}")
+            d = dump(f"drafts/{item['id']}.json", f"/drafts/{item['id']}")["draft"]  # type: ignore[index]
             (OUT / "drafts" / item["id"]).mkdir()
             for which in ("image", "art"):
-                png = preview(c.get(f"/drafts/{item['id']}/{which}").content)
+                png = preview(get(f"/drafts/{item['id']}/{which}").content)
                 (OUT / "drafts" / item["id"] / f"{which}.png").write_bytes(png)
-            d = c.get(f"/drafts/{item['id']}").json()["draft"]
             if d["frame"]:  # where the card's text sits, for the style editor's preview
                 texts = {"name": d["name"], **({"bio": d["bio"]["text"]} if d["bio"] else {}), **d["texts"]}
                 lay = c.post(f"/frames/{d['frame']['id']}/{d['frame']['version']}/layout", json={"texts": texts})
+                lay.raise_for_status()
                 (OUT / "drafts" / item["id"] / "layout.json").write_text(json.dumps(lay.json(), indent=1) + "\n")
         jobs = dump("samples.json", "/samples")
         (OUT / "samples").mkdir()
@@ -318,23 +315,21 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
             (OUT / "samples" / job["id"]).mkdir()
             for item in job["items"]:
                 for which in ("art", "framed"):
-                    if item[which]:
-                        png = preview(c.get(f"/samples/{job['id']}/{item['n']}/{which}").content)
-                        (OUT / "samples" / job["id"] / f"{item['n']}-{which}.png").write_bytes(png)
+                    png = preview(get(f"/samples/{job['id']}/{item['n']}/{which}").content)
+                    (OUT / "samples" / job["id"] / f"{item['n']}-{which}.png").write_bytes(png)
         listing = dump("library.json", "/library")
         (OUT / "library").mkdir()
         for item in listing["items"]:  # type: ignore[index]
-            thumb = c.get(f"/library/{item['id']}/image", params={"thumb": THUMB})
-            thumb.raise_for_status()
+            thumb = get(f"/library/{item['id']}/image?thumb={THUMB}")
             (OUT / "library" / f"{item['id']}.jpg").write_bytes(thumb.content)
         for f in frames:  # type: ignore[union-attr]
             fid, ver = f["frame"]["id"], f["frame"]["version"]
             (OUT / "frames" / fid / str(ver)).mkdir(parents=True)
-            (OUT / "frames" / fid / str(ver) / "overlay.png").write_bytes(c.get(f"/frames/{fid}/{ver}/overlay").content)
+            (OUT / "frames" / fid / str(ver) / "overlay.png").write_bytes(get(f"/frames/{fid}/{ver}/overlay").content)
             for font in sorted({s["font"] for s in f["frame"]["texts"].values() if s.get("font")}):
                 dest = OUT / "frames" / fid / str(ver) / "fonts" / font
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(c.get(f"/frames/{fid}/{ver}/fonts/{font}").content)
+                dest.write_bytes(get(f"/frames/{fid}/{ver}/fonts/{font}").content)
     (OUT / "README.md").write_text(README)
     print(OUT)
 

@@ -28,16 +28,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-import yaml
 from argus_cortex.fs import PathRefused, safe_join
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from argus_cortex.hashing import sha256_hex
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from argus_mint._codec import canonical, keccak256
+from argus_mint._files import read_model
 from argus_mint.frame_effects import MAX_EFFECTS, Effect, apply_effects, check_window
 from argus_mint.metadata import CardStyle, FrameRef, SlotStyle, Tint
 
@@ -61,7 +63,6 @@ __all__ = [
     "require_approved",
 ]
 
-_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _NAME = r"[a-z0-9][a-z0-9-]{0,63}"
 # A global frame's id, or a project's frame: ``<project>/<name>``.
 FRAME_ID_PATTERN = rf"^(?:{_NAME}/)?{_NAME}$"
@@ -153,7 +154,6 @@ class Frame(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Frame:
-        import re
 
         for slot in self.texts:
             if not re.fullmatch(_SLOT_PATTERN, slot):
@@ -186,8 +186,8 @@ class LoadedFrame:
             "frame": self.frame.model_dump(
                 mode="json", exclude={"status"} | ({"effects"} if not self.frame.effects else set())
             ),
-            "overlay_sha256": hashlib.sha256(self.overlay).hexdigest(),
-            "fonts_sha256": {p: hashlib.sha256(b).hexdigest() for p, b in sorted(self.fonts.items())},
+            "overlay_sha256": sha256_hex(self.overlay),
+            "fonts_sha256": {p: sha256_hex(b) for p, b in sorted(self.fonts.items())},
         }
         return keccak256(canonical(doc))
 
@@ -237,16 +237,7 @@ def load_frame(path: Path) -> LoadedFrame:
     project; any other frame must not be scoped (:func:`frame_scope`).
     """
     path = Path(path)
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as e:
-        raise FrameError(f"{path}: not valid YAML: {e}") from e
-    if not isinstance(raw, dict):
-        raise FrameError(f"{path}: expected a mapping at the top level")
-    try:
-        frame = Frame.model_validate(raw)
-    except ValidationError as e:
-        raise FrameError(f"{path}: {e}") from e
+    frame = read_model(path, Frame, FrameError)
     scope = frame_scope(path)
     if scope is None and frame.project is not None:
         raise FrameError(f"{path}: {frame.id} is a project's frame: it lives in <projects>/{frame.project}/frames/")
@@ -273,7 +264,10 @@ def load_frame(path: Path) -> LoadedFrame:
             if im.format != "PNG":
                 raise FrameError(f"{path}: overlay must be a PNG, got {im.format}")
             size = im.size
-    except OSError as e:
+            im.load()
+    except FrameError:
+        raise
+    except (OSError, ValueError, SyntaxError, image_mod.DecompressionBombError) as e:
         raise FrameError(f"{path}: overlay is not a readable image: {e}") from e
     for rel, data in fonts.items():
         try:
@@ -302,15 +296,13 @@ def require_approved(f: LoadedFrame) -> LoadedFrame:
 LUMA = (0.299, 0.587, 0.114)
 
 
-def tint_matrix(tint: Tint | None) -> tuple[float, ...]:
+def tint_matrix(tint: Tint) -> tuple[float, ...]:
     """The 3x4 colour matrix of ``tint`` (row-major, offsets zero), as Pillow's ``convert`` takes it.
 
     Each channel moves toward ``colour`` scaled by the pixel's luma, by ``strength``: the
     texture survives, the hue changes. The browser applies the same numbers as an SVG
     ``feColorMatrix`` (with ``color-interpolation-filters="sRGB"``), so its preview matches.
     """
-    if tint is None:
-        return (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
     s = tint.strength
     target = [int(tint.colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
     rows: list[float] = []
@@ -347,14 +339,13 @@ def layout(f: LoadedFrame, texts: dict[str, str]) -> dict[str, dict[str, Any]]:
     Per slot: the font file (or None for Pillow's built-in one), its size, ascent and descent,
     the effect sizes, and each line with its left ``x`` and top ``y`` (in overlay pixels).
     """
-    _, draw_mod, font_mod = _pil()
-    probe = draw_mod.Draw(_pil()[0].new("RGBA", (1, 1)))
+    _, _, font_mod = _pil()
     out: dict[str, dict[str, Any]] = {}
     for slot_name, text in sorted(texts.items()):
         if not text:
             continue
         slot = f.frame.texts[slot_name]
-        font, lines = _place(f, font_mod, probe, slot, text)
+        font, lines = _place(f, font_mod, slot, text)
         ascent, descent = font.getmetrics()
         out[slot_name] = {
             "font": slot.font,
@@ -367,9 +358,7 @@ def layout(f: LoadedFrame, texts: dict[str, str]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _place(
-    f: LoadedFrame, font_mod: Any, draw: Any, slot: TextSlot, text: str
-) -> tuple[Any, list[tuple[str, int, int]]]:
+def _place(f: LoadedFrame, font_mod: Any, slot: TextSlot, text: str) -> tuple[Any, list[tuple[str, int, int]]]:
     """The fitted font and each line's text with its top-left position."""
     font_bytes = f.fonts.get(slot.font) if slot.font else None
 
@@ -411,12 +400,15 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
     check_style(f, style)
     style = style or CardStyle()
     image_mod, draw_mod, font_mod = _pil()
-    filter_mod = _filters()
+    from PIL import ImageFilter
+
     try:
         src = image_mod.open(io.BytesIO(art))
         if src.width * src.height > MAX_ART_PIXELS:
             raise FrameError(f"the render is {src.width}x{src.height}: larger than any template renders")
         src.load()
+    except FrameError:
+        raise
     except (OSError, ValueError, SyntaxError, image_mod.DecompressionBombError) as e:
         raise FrameError(f"the render is not a readable image: {e}") from e
 
@@ -460,7 +452,7 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
         slot = f.frame.texts[slot_name]
         slot_style = style.slots.get(slot_name, SlotStyle())
         colour = slot_style.colour or slot.colour
-        font, lines = _place(f, font_mod, draw, slot, text)
+        font, lines = _place(f, font_mod, slot, text)
         sizes = effect_sizes(font.size)
         if slot_style.effect == "glow":
             glow = image_mod.new("RGBA", f.size, (0, 0, 0, 0))
@@ -468,7 +460,7 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
             for line, x, y in lines:
                 glow_draw.text((x, y), line, font=font, fill=slot_style.effect_colour, anchor="la",
                                stroke_width=sizes["outline"], stroke_fill=slot_style.effect_colour)  # fmt: skip
-            card = image_mod.alpha_composite(card, glow.filter(filter_mod.GaussianBlur(sizes["glow"])))
+            card = image_mod.alpha_composite(card, glow.filter(ImageFilter.GaussianBlur(sizes["glow"])))
             draw = draw_mod.Draw(card)
         for line, x, y in lines:
             if slot_style.effect == "shadow":
@@ -489,12 +481,6 @@ def _rgba(hex_colour: str, opacity: float) -> tuple[int, int, int, int]:
     return (*(int(hex_colour[i : i + 2], 16) for i in (1, 3, 5)), round(opacity * 255))  # type: ignore[return-value]
 
 
-def _filters() -> Any:
-    from PIL import ImageFilter
-
-    return ImageFilter
-
-
 def fit_text(load: Any, text: str, slot: TextSlot) -> tuple[Any, list[str]]:
     """The font and lines for ``text`` in ``slot``: the largest size that fits, else clipped at ``min_size``.
 
@@ -506,14 +492,12 @@ def fit_text(load: Any, text: str, slot: TextSlot) -> tuple[Any, list[str]]:
         lines = _wrap(font, text, slot.width) if slot.wrap else [text]
         if _fits(font, lines, slot):
             return font, lines
-    font = load(slot.min_size)
-    lines = _wrap(font, text, slot.width) if slot.wrap else [text]
     ascent, descent = font.getmetrics()
     line_h = round((ascent + descent) * slot.line_spacing)
     max_lines = max(1, 1 + (slot.height - ascent - descent) // line_h) if slot.wrap else 1
     kept = lines[:max_lines]
-    kept[-1] = _ellipsize(font, " ".join([kept[-1], *lines[max_lines:]]), slot.width)
-    return font, kept
+    kept[-1] = " ".join([kept[-1], *lines[max_lines:]])
+    return font, [_ellipsize(font, line, slot.width) for line in kept]
 
 
 def _fits(font: Any, lines: list[str], slot: TextSlot) -> bool:

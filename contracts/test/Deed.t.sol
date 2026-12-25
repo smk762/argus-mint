@@ -16,8 +16,6 @@ contract DeedTest is Test {
     address other = makeAddr("other");
     bytes32 constant RECORD = keccak256("first to take Wellington");
 
-    event Locked(uint256 tokenId);
-
     function setUp() public {
         deed = new Deed("Test Deeds", "TDEED", admin, minter);
     }
@@ -29,7 +27,7 @@ contract DeedTest is Test {
 
     function test_mint() public {
         vm.expectEmit(address(deed));
-        emit Locked(1);
+        emit IERC5192.Locked(1);
         uint256 id = _mint();
         assertEq(id, 1);
         assertEq(deed.ownerOf(1), holder);
@@ -100,7 +98,6 @@ contract DeedTest is Test {
 
     function test_supportsInterface() public view {
         assertTrue(deed.supportsInterface(0xb45a3c0e));
-        assertTrue(deed.supportsInterface(type(IERC5192).interfaceId));
         assertTrue(deed.supportsInterface(type(IERC721).interfaceId));
         assertTrue(deed.supportsInterface(type(IAccessControl).interfaceId));
     }

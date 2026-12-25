@@ -36,14 +36,11 @@ SUITE_PEER_TOKEN_VARS = tuple(v.replace("_URL", "_API_TOKEN") for v in SUITE_PEE
 
 @pytest.fixture(autouse=True)
 def _no_suite_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests never read a developer's suite file (argus-cortex ``settings``) or the suite-wide peer URLs a shell may
-    export: either would configure a backend the test did not ask for. Nor the peers' service tokens."""
+    """Tests never read a developer's suite file (argus-cortex ``settings``), or mint's own settings and the
+    suite-wide peer URLs and tokens a shell may export: each would configure something the test did not ask for."""
     monkeypatch.setenv("ARGUS_ENV_FILE", "off")
-    for name in SUITE_PEER_VARS:
-        monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.replace("ARGUS_", "ARGUS_MINT_"), raising=False)
-    own = ("LENS_API_TOKEN", "ARGUS_MINT_LENS_TOKEN", "ARGUS_MINT_PROOF_API_TOKEN")
-    for name in (*own, "ARGUS_PLAIN_HTTP_KEY_HOSTS", *SUITE_PEER_TOKEN_VARS):
+    own = [n for n in os.environ if n.startswith("ARGUS_MINT_") and n != "ARGUS_MINT_REQUIRE_ANVIL"]
+    for name in (*own, "LENS_API_TOKEN", "ARGUS_PLAIN_HTTP_KEY_HOSTS", *SUITE_PEER_VARS, *SUITE_PEER_TOKEN_VARS):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -93,9 +90,7 @@ def _require_or_skip(reason: str) -> None:
 
 
 def _anvil_bin() -> str | None:
-    return shutil.which("anvil") or next(
-        (p for p in [str(Path.home() / ".foundry" / "bin" / "anvil")] if Path(p).exists()), None
-    )
+    return shutil.which("anvil") or shutil.which("anvil", path=Path.home() / ".foundry" / "bin")
 
 
 @pytest.fixture(scope="session")

@@ -39,9 +39,6 @@ class SpoilerList:
         """
         return [n for n, rule in enumerate(self.rules, start=1) if any(rule.search(t) for t in texts)]
 
-    def __len__(self) -> int:
-        return len(self.rules)
-
 
 EMPTY = SpoilerList(())
 
@@ -75,3 +72,5 @@ def load_spoilers(path: Path | None) -> SpoilerList:
         return parse(Path(path).read_text(encoding="utf-8"))
     except OSError as e:
         raise SpoilerError(f"the spoiler file can't be read ({e.strerror})") from None
+    except UnicodeDecodeError:  # not chained: the exception holds the file's text
+        raise SpoilerError("the spoiler file can't be read (it isn't UTF-8)") from None
