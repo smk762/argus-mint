@@ -46,6 +46,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --all-extras --python ${{ matrix.python-version }}
       - run: uv run --no-sync pytest --tb=short -q -n 4  # one per runner core
+      - name: .env.example is what the declared settings render
+        run: uv run --no-sync python -m argus_cortex.settings --env-example argus_mint.declared:SETTINGS --check
 
   contracts:
     runs-on: ubuntu-latest

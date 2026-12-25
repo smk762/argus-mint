@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from argus_mint._codec import canonical, keccak256
 from argus_mint._files import read_model
+from argus_mint.declared import WRITER_KEY
 from argus_mint.gpu import BIO_KIND, BIO_MODEL_MB, BIO_VRAM_MB
 from argus_mint.metadata import BioRef
 from argus_mint.templates import ID_PATTERN, Template, placeholders
@@ -53,7 +54,7 @@ __all__ = [
     "write_bio",
 ]
 
-WRITER_KEY_ENV = "ARGUS_MINT_WRITER_KEY"  # bearer token for the bio writer, if it needs one
+WRITER_KEY_ENV = WRITER_KEY.name  # bearer token for the bio writer, if it needs one
 NAME_TOKEN = re.compile(r"\{\s*name\s*\}", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 _DIGIT = re.compile(r"\d")  # any script's digits: a bio holds no numbers (hard rule 4)

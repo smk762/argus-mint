@@ -82,8 +82,9 @@ Also unchecked: library thumbnails are previews only, never a card's image.
 Set up with `uv sync --locked --all-extras` (plain pip test environment: `pip install -r requirements-test.txt`).
 `make help` lists the targets. `make check` (lint, test, forge-test, verifier-test) must be green at the end of every
 milestone. After a change, regenerate and commit what it touches in the same commit: `make cli-docs` (CLI), `make abi`
-(contracts), `make schema` (wire), `make lock` (dependencies; the same pins go in `requirements-test.txt`),
-`scripts/py_fixtures.py` (forge fixtures), `scripts/api_fixture.py` (`fixtures/api/`, when responses change shape).
+(contracts), `make schema` (wire), `make env-example` (a setting in `src/argus_mint/declared.py`), `make lock`
+(dependencies; the same pins go in `requirements-test.txt`), `scripts/py_fixtures.py` (forge fixtures),
+`scripts/api_fixture.py` (`fixtures/api/`, when responses change shape).
 Foundry lives in `~/.foundry/bin` (the Makefile finds it there); Node in `~/.local/bin`.
 
 ## Branches

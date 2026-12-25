@@ -48,6 +48,7 @@ from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
 from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
+from argus_cortex.settings import Setting
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -55,7 +56,7 @@ from fastapi.responses import Response
 from starlette.convertors import PathConvertor, register_url_convertor
 
 import argus_mint
-from argus_mint import gpu, networks, siwe
+from argus_mint import declared, gpu, networks, siwe
 from argus_mint._codec import UINT64_MAX, UINT256_MAX, canonical, hex0x, keccak256, to_bytes32
 from argus_mint.bios import BioError, BioFailed, BioTemplate, ChatWriter, load_bio
 from argus_mint.cards import (
@@ -70,7 +71,7 @@ from argus_mint.cards import (
 from argus_mint.catalogue import CatalogueError, record_decision
 from argus_mint.darkroom import DarkroomClient, DarkroomError
 from argus_mint.frames import FrameError, LoadedFrame, compose, layout, load_frame, project_frame_files
-from argus_mint.keys import KEY_ENV, KeyLoadError, keystore_path, load_signer
+from argus_mint.keys import KeyLoadError, keystore_path, load_signer
 from argus_mint.library import Library, LibraryError
 from argus_mint.moderation import WordFilter, auto_review
 from argus_mint.pin import KuboPinner, PinError
@@ -130,7 +131,6 @@ class _FrameIdConvertor(PathConvertor):
 
 register_url_convertor("frame_id", _FrameIdConvertor())
 
-PREFIX = "ARGUS_MINT_"
 LOCAL_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3108", "http://127.0.0.1:3108")
 READ_ONLY_REFUSAL = "argus-mint is read-only: drafts, reviews and publishing are disabled"
 CHALLENGE_TTL = timedelta(minutes=10)
@@ -139,7 +139,7 @@ PROBE_TIMEOUT = 2.0
 
 @dataclass(frozen=True)
 class Settings:
-    """Server configuration, normally from ``ARGUS_MINT_*`` environment variables."""
+    """Server configuration, normally from the ``ARGUS_MINT_*`` settings (``declared.py``)."""
 
     drafts_dir: Path = Path("drafts")
     library_dir: Path = Path("library")  # pre-rendered portraits (argus-mint library build)
@@ -179,18 +179,17 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
-        from_process = env is None
-        env = dict(os.environ if env is None else env)
+        """The settings from the environment and the suite file, or with ``env`` from that mapping alone."""
 
-        def get(name: str) -> str:
+        def get(setting: Setting) -> str:
             # Set but empty (compose's ${VAR:-}) counts as unset: the default applies.
-            return env.get(PREFIX + name, "").strip()
+            return declared.read(setting, env)
 
-        def flag(name: str) -> bool:
+        def flag(setting: Setting) -> bool:
             # As argus_cortex.server.env_flag: a typo stops startup rather than leaving read-only off.
-            value = get(name).lower()
+            value = get(setting).lower()
             if value not in TRUTHY | FALSY:
-                raise ValueError(f"{PREFIX}{name} is {value!r}: use 1 or 0 (true/false, yes/no, on/off)")
+                raise ValueError(f"{setting.name} is {value!r}: use 1 or 0 (true/false, yes/no, on/off)")
             return value in TRUTHY
 
         def peer(name: str) -> str:
@@ -198,21 +197,22 @@ class Settings:
             # from the process environment and then the suite file (argus_cortex.peers). "off" leaves it unset; a
             # value that is not an http(s) URL raises PeerRefused, so a typo stops startup. A mapping passed in is
             # read as given: only its own variable.
-            var = f"{name.upper()}_URL"
-            return (peer_url(name, PREFIX + var) or "") if from_process else get(var)
+            setting = getattr(declared, f"{name.upper()}_URL")
+            return (peer_url(name, setting.name) or "") if env is None else get(setting)
 
-        # Each field is read from ARGUS_MINT_<FIELD>, by its type; an unset one keeps the default above.
-        read: dict[Any, Callable[[str], Any]] = {
+        # Each field is read from the setting of its name, by its type; one with no value keeps the default above.
+        read: dict[Any, Callable[[Setting], Any]] = {
             "str": get,
-            "int": lambda name: int(get(name)),
+            "int": lambda setting: int(get(setting)),
             "bool": flag,
-            "Path": lambda name: Path(get(name)),
-            "Path | None": lambda name: Path(get(name)),
-            "tuple[str, ...]": lambda name: (
-                tuple(o.strip() for o in get(name).split(",") if o.strip()) or LOCAL_ORIGINS
+            "Path": lambda setting: Path(get(setting)),
+            "Path | None": lambda setting: Path(get(setting)),
+            "tuple[str, ...]": lambda setting: (
+                tuple(o.strip() for o in get(setting).split(",") if o.strip()) or LOCAL_ORIGINS
             ),
         }
-        given = {f.name: read[f.type](f.name.upper()) for f in fields(cls) if get(f.name.upper())}
+        own = {f: getattr(declared, f.name.upper()) for f in fields(cls)}
+        given = {f.name: read[f.type](setting) for f, setting in own.items() if get(setting)}
         peers = {f"{name}_url": peer(name) for name in ("darkroom", "curator", "lens", "forge", "proof")}
         return cls(**given | peers)
 
@@ -341,7 +341,7 @@ def create_app(
         if signer is not None:
             return True
         if not cfg.account:
-            return bool(os.environ.get(KEY_ENV, "").strip())
+            return bool(declared.read(declared.SIGNER_KEY))
         try:
             return keystore_path(cfg.account).is_file()
         except (OSError, RuntimeError):  # a directory it can't search, or an unknown ~user: no signer
