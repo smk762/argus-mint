@@ -212,8 +212,12 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
     art = art_for(scene)
     for proof, words in [
         (Proof(None), "no likeness score"),
+        (Proof(True), "no likeness score"),  # a bool is an int in Python: it would be a score of 1.0
         (Proof(proof_version="2.0"), "wire '2.0'"),
+        (Proof(proof_version=1), "wire 1"),
         (Proof(images=[]), "one image"),
+        (Proof(images={"a": 1}), "one image"),
+        (Proof(images=["x"]), "one image"),
         (
             Proof(images=[{"crop": AREA, "metrics": [0.9]}]),
             "no likeness score",
@@ -224,11 +228,17 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
             for mf in ({}, {"model_file": None}, {"model_file": "dinov2-base.safetensors"})
         ),
         (Proof(scorers=[]), "pins no weights"),
+        (Proof(scorers=["x"]), "pins no weights"),
+        (Proof(scorers=[{"metric": "likeness", "model_file": {"name": "a", "sha256": "zz"}}]), "aren't a pinned file"),
         (Proof(float("inf")), "non-finite likeness score"),
         (Proof(10**400), "non-finite likeness score"),  # json reads an int this big: past any float
     ]:
         c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
         assert c.outcome == "error" and c.held and words in c.reason, c.reason
+    proof = Proof()
+    proof.score = lambda images, request: []  # any JSON value can come back
+    c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
+    assert c.outcome == "error" and c.held and "isn't a ScoreResult" in c.reason
     # unreadable art is a record too, never an exception (check_identity never raises for proof's sake)
     c = check_identity(art=b"not a png", identity=identity, scene=scene, proof=Proof())
     assert c.outcome == "error" and "can't be read" in c.reason
@@ -260,8 +270,8 @@ def _check(art: bytes, outcome: str, presence: str = "embodied") -> IdentityChec
         ("unavailable", 0.9, 0.5, r"doesn't fit score"),
         ("error", 0.9, None, r"doesn't fit score"),
         ("passed", float("inf"), 0.5, r"finite number"),  # inf passes any threshold
-        ("passed", float("nan"), None, r"finite number"),
-        ("below", 0.1, float("nan"), r"finite number"),  # NaN fails every comparison
+        ("uncalibrated", float("nan"), None, r"finite number"),
+        ("below", 0.1, float("inf"), r"finite number"),
     ],
 )
 def test_an_identity_record_whose_outcome_its_numbers_deny_doesnt_validate(outcome, score, min_score, match):

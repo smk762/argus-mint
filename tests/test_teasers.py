@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import struct
+import threading
 import time
 import zlib
 from datetime import UTC, datetime
@@ -430,12 +431,14 @@ def linked_frame(root: Path, frames: Path, number: str) -> Path:
 FRAME_KEYS = {("example-teaser", 1), ("example-plain", 1), (f"{PID}/harbour-feed", 1)}
 
 
-def _make(root, frames, store, number="T1", *, bg=None, renderer=None, spoilers=EMPTY, frame=None):
+def _make(
+    root, frames, store, number="T1", *, bg=None, renderer=None, spoilers=EMPTY, frame=None, background_image=None
+):
     b = load_bundle(root)
     _s, background = store.find(PID, bg or json.loads((root / LINKS).read_text())["teasers"][number]["background"])
     return make_teaser(
         bundle=b, number=number, frame=frame or load_frame(linked_frame(root, frames, number)), background=background,
-        background_image=store.image(PID, background.id), to=OWNER, renderer=renderer, spoilers=spoilers,
+        background_image=background_image or store.image(PID, background.id), to=OWNER, renderer=renderer, spoilers=spoilers,
         frames=FRAME_KEYS,
     )  # fmt: skip
 
@@ -510,9 +513,23 @@ def test_refusals(world):
         _make(root, frames, store, renderer=None)
     with pytest.raises(TeaserError, match="can't inpaint this teaser: no workflow"):
         _make(root, frames, store, renderer=Stub(inpaint=["no workflow"]))
+    shore, _ = rendered_background(store, root, "shoreline")
+    choose(root, "T1", shore.id)
+    with pytest.raises(TeaserError, match="wasn't rendered from scene lamp-room v1"):
+        _make(root, frames, store, renderer=Stub())
+    choose(root, "T1", bg.id)
+    with pytest.raises(TeaserError, match="on disk differs from the one approved"):
+        _make(root, frames, store, renderer=Stub(), background_image=b"another image")
     stub = Stub()
     _make(root, frames, store, renderer=stub)
     assert len(stub.calls) == 1
+
+    scene = root / "scenes" / "lamp-room-v1.yaml"  # edited in place after its background was approved
+    kept = scene.read_text()
+    scene.write_text(re.sub(r"^backgrounds: 3$", "backgrounds: 4", kept, flags=re.MULTILINE))
+    with pytest.raises(TeaserError, match="rendered from another file than scene lamp-room"):
+        _make(root, frames, store, renderer=Stub())
+    scene.write_text(kept)
 
     line = root / "lines" / "keep-it-lit-v1.yaml"
     line.write_text(line.read_text().replace("status: approved", "status: draft"))
@@ -591,6 +608,54 @@ def app(tmp_path, world):
         return TestClient(create_app(cfg, darkroom=darkroom, probe_fn=lambda url: False))
 
     return build, stub, root
+
+
+def test_a_job_that_ends_during_a_read_is_not_an_interrupted_one(app, tmp_path, monkeypatch):
+    """The job may end between the read of its set and the answer: it isn't failed, and isn't started again."""
+    build, stub, _root = app
+    gate = threading.Event()
+    generate, load = stub.generate, BackgroundStore.load
+    monkeypatch.setattr(stub, "generate", lambda *a: gate.wait(5) and generate(*a))
+    c = build()
+    url = f"/projects/{PID}/scenes/lamp-room/1/backgrounds"
+
+    def slow_load(store, project, scene, version):
+        s = load(store, project, scene, version)
+        if threading.current_thread().name != "argus-mint-backgrounds" and s is not None:
+            gate.set()
+            while load(store, project, scene, version).job.status in ("queued", "running"):
+                time.sleep(0.01)
+            time.sleep(0.05)  # and it leaves ``live``
+        return s
+
+    for ask in (lambda: c.get(url), lambda: c.get(f"/projects/{PID}/backgrounds"), lambda: c.post(url, headers=AUTH)):
+        gate.clear()
+        shutil.rmtree(tmp_path / "backgrounds", ignore_errors=True)
+        assert c.post(url, headers=AUTH).status_code == 202
+        with monkeypatch.context() as m:
+            m.setattr(BackgroundStore, "load", slow_load)
+            r = ask()
+        if r.request.method == "POST":
+            assert r.status_code == 409 and "already rendering" in r.json()["detail"]
+        else:
+            assert (r.json()["sets"][0] if "sets" in r.json() else r.json())["job"]["status"] in ("queued", "running")
+
+
+def test_a_damaged_background_is_a_server_error_not_a_missing_one(app, tmp_path):
+    build, _stub, root = app
+    c = build()
+    rendered_background(BackgroundStore(tmp_path / "backgrounds"), root, "lamp-room", approved=False)
+    (tmp_path / "backgrounds" / PID / "lamp-room-v1" / "manifest.json").write_text("{bad")
+    bg = f"/projects/{PID}/backgrounds/lamp-room-v1-01"
+    review = {"decision": "approve", "by": "m"}
+    for r in (
+        c.get(f"{bg}/image"),
+        c.post(f"{bg}/review", json=review, headers=AUTH),
+        c.get(f"/projects/{PID}/scenes/lamp-room/1/backgrounds"),
+        c.post(f"/projects/{PID}/scenes/lamp-room/1/backgrounds", headers=AUTH),
+    ):
+        assert r.status_code == 500 and "manifest.json" in r.json()["detail"], r.request.url
+    assert c.get(f"/projects/{PID}/backgrounds/nope-v1-01/image").status_code == 404
 
 
 def _wait(c, path):
@@ -704,9 +769,9 @@ def test_an_interrupted_job_reads_as_failed(world, tmp_path):
 
     store.set_job(PID, scene, BackgroundJob(id="ab" * 8, status="running", created_at=datetime.now(UTC), numbers=(1,)))
     runner = BackgroundRunner(store, root.parent)
-    shown = runner.shown(store.load(PID, "lamp-room", 1))  # type: ignore[arg-type]
+    shown = runner.shown(store.load(PID, "lamp-room", 1), set())  # type: ignore[arg-type]
     assert shown.job.status == "failed" and "interrupted" in shown.job.error  # type: ignore[union-attr,operator]
-    assert not runner.busy(shown)
+    assert not runner.busy(shown, set())
 
 
 def test_background_model_keeps_status_and_review_together(world):

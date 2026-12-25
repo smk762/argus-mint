@@ -44,8 +44,10 @@ import argus_mint
 from argus_mint._codec import hex0x
 from argus_mint.backgrounds import (
     Background,
+    BackgroundDamaged,
     BackgroundError,
     BackgroundJob,
+    BackgroundNotFound,
     BackgroundSet,
     BackgroundStore,
     background_loras,
@@ -106,17 +108,20 @@ class BackgroundRunner:
     lock: threading.Lock = field(default_factory=threading.Lock)
     live: set[str] = field(default_factory=set)
 
-    def shown(self, s: BackgroundSet) -> BackgroundSet:
+    # ``shown`` and ``busy`` take ``live`` as it was before ``s`` was read: a job saves its end before it leaves
+    # ``live``, so one that ended between a read and a later look at ``live`` would pass for an interrupted one.
+
+    def shown(self, s: BackgroundSet, live: set[str]) -> BackgroundSet:
         """``s`` as a client should see it: an interrupted job reads as failed."""
         j = s.job
-        if j is not None and j.status in ("queued", "running") and j.id not in self.live:
+        if j is not None and j.status in ("queued", "running") and j.id not in live:
             return s.model_copy(
                 update={"job": j.model_copy(update={"status": "failed", "error": "interrupted: the server stopped"})}
             )
         return s
 
-    def busy(self, s: BackgroundSet) -> bool:
-        return s.job is not None and s.job.status in ("queued", "running") and s.job.id in self.live
+    def busy(self, s: BackgroundSet, live: set[str]) -> bool:
+        return s.job is not None and s.job.status in ("queued", "running") and s.job.id in live
 
     def submit(self, project: str, scene: Scene, numbers: list[int], renderer: Any) -> BackgroundJob:
         job = BackgroundJob(
@@ -178,6 +183,11 @@ class BackgroundRunner:
         self._set(job, status="done", finished_at=datetime.now(UTC))
 
 
+def _http(e: BackgroundError) -> HTTPException:
+    status = 404 if isinstance(e, BackgroundNotFound) else 500 if isinstance(e, BackgroundDamaged) else 409
+    return HTTPException(status, str(e))
+
+
 def add_teaser_routes(
     app: FastAPI,
     *,
@@ -213,13 +223,14 @@ def add_teaser_routes(
         return found[0]
 
     def background_set(pid: str, scene: str, version: int) -> BackgroundSet:
+        live = set(runner.live)
         try:
             s = store.load(pid, scene, version)
         except BackgroundError as e:
-            raise HTTPException(404 if "not a scene" in str(e) else 500, str(e)) from e
+            raise _http(e) from e
         if s is None:
             raise HTTPException(404, f"scene {scene} v{version} of project {pid} has no backgrounds yet")
-        return runner.shown(s)
+        return runner.shown(s, live)
 
     @app.post("/projects/{pid}/scenes/{scene}/{version}/backgrounds", status_code=202)
     def start_backgrounds(
@@ -249,11 +260,12 @@ def add_teaser_routes(
         # Background work: darkroom leases the GPU at batch priority, behind a person.
         renderer = darkroom.batch() if hasattr(darkroom, "batch") else darkroom
         with starting:
+            live = set(runner.live)
             try:
                 s = store.start(pid, sc)
             except BackgroundError as e:
-                raise HTTPException(409, str(e)) from e
-            if runner.busy(s):
+                raise _http(e) from e
+            if runner.busy(s, live):
                 raise HTTPException(409, f"a job is already rendering scene {scene} v{version}")
             numbers = s.missing()
             if not numbers:
@@ -264,10 +276,11 @@ def add_teaser_routes(
     @app.get("/projects/{pid}/backgrounds")
     def list_backgrounds(pid: str) -> BackgroundSetList:
         bundle(pid)
+        live = set(runner.live)
         try:
-            return BackgroundSetList(sets=[runner.shown(s) for s in store.sets(pid)])
+            return BackgroundSetList(sets=[runner.shown(s, live) for s in store.sets(pid)])
         except BackgroundError as e:
-            raise HTTPException(500, str(e)) from e
+            raise _http(e) from e
 
     @app.get("/projects/{pid}/scenes/{scene}/{version}/backgrounds")
     def get_backgrounds(pid: str, scene: str, version: int) -> BackgroundSet:
@@ -280,7 +293,7 @@ def add_teaser_routes(
         try:
             return Response(store.image(pid, bg_id), media_type="image/png")
         except BackgroundError as e:
-            raise HTTPException(404 if "differs" not in str(e) else 500, str(e)) from e
+            raise _http(e) from e
 
     @app.post("/projects/{pid}/backgrounds/{bg_id}/review")
     def review_background(
@@ -291,8 +304,7 @@ def add_teaser_routes(
         try:
             return store.review(pid, bg_id, approve=body.decision == "approve", by=body.by, note=body.note)
         except BackgroundError as e:
-            missing = str(e).startswith(("no background", "not a background"))
-            raise HTTPException(404 if missing else 409, str(e)) from e
+            raise _http(e) from e
 
     @app.post("/projects/{pid}/teasers/{number}/draft", status_code=201)
     def post_teaser_draft(
@@ -399,7 +411,8 @@ def add_teaser_routes(
     def tracker(pid: str) -> ProjectTracker:
         """Per teaser of the newest approved links: which stages it has reached, and its drafts.
 
-        ``quote_final``: its line is approved. ``concept_chosen``: its identity and scene are.
+        ``quote_final``: its line is approved. ``concept_chosen``: its identity and scene
+        are, and its pose when it names one.
         ``image_made``: a draft made from these same files is approved (or published). ``posted``:
         a draft of the teaser has a post recorded. ``minted``: a draft of it is published (pinned,
         with metadata and a signed voucher). Those two count any draft of the number, current or

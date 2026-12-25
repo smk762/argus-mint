@@ -35,8 +35,10 @@ from argus_mint.templates import SEED_MAX, LoraRef, RenderRequest
 
 __all__ = [
     "Background",
+    "BackgroundDamaged",
     "BackgroundError",
     "BackgroundJob",
+    "BackgroundNotFound",
     "BackgroundReview",
     "BackgroundSet",
     "BackgroundStore",
@@ -58,16 +60,24 @@ class BackgroundError(ValueError):
     """A background can't be rendered, found or reviewed as asked."""
 
 
+class BackgroundNotFound(BackgroundError):
+    """No such background or scene, or an id that isn't one."""
+
+
+class BackgroundDamaged(BackgroundError):
+    """A manifest can't be read, or an image differs from its record."""
+
+
 def background_id(scene: Scene, n: int) -> str:
     """``<scene>-v<version>-<nn>``: unique within a project, and names the scene version it came from."""
     return f"{scene.id}-v{scene.version}-{n:02d}"
 
 
 def parse_background_id(bg_id: str) -> tuple[str, int, int]:
-    """(scene id, scene version, number) of a background id; :class:`BackgroundError` if it isn't one."""
+    """(scene id, scene version, number) of a background id; :class:`BackgroundNotFound` if it isn't one."""
     m = _BACKGROUND_ID.fullmatch(bg_id)
     if m is None:
-        raise BackgroundError(f"not a background id: {bg_id!r}")
+        raise BackgroundNotFound(f"not a background id: {bg_id!r}")
     return m["scene"], int(m["version"]), int(m["n"])
 
 
@@ -231,7 +241,7 @@ class BackgroundStore:
 
     def dir(self, project: str, scene: str, version: int) -> Path:
         if not _ID.fullmatch(project) or not _ID.fullmatch(scene) or version < 1:
-            raise BackgroundError(f"not a scene: {project}/{scene} v{version}")
+            raise BackgroundNotFound(f"not a scene: {project}/{scene} v{version}")
         return self.root / project / f"{scene}-v{version}"
 
     def load(self, project: str, scene: str, version: int) -> BackgroundSet | None:
@@ -241,7 +251,7 @@ class BackgroundStore:
         try:
             return BackgroundSet.model_validate(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError, ValidationError) as e:
-            raise BackgroundError(f"{f}: {e}") from e
+            raise BackgroundDamaged(f"{f}: {e}") from e
 
     def save(self, s: BackgroundSet) -> None:
         d = self.dir(s.project, s.scene, s.scene_version)
@@ -276,7 +286,7 @@ class BackgroundStore:
         s = self.load(project, scene, version)
         b = s.get(bg_id) if s is not None else None
         if s is None or b is None:
-            raise BackgroundError(f"no background {bg_id} in project {project}")
+            raise BackgroundNotFound(f"no background {bg_id} in project {project}")
         return s, b
 
     def image(self, project: str, bg_id: str) -> bytes:
@@ -284,7 +294,7 @@ class BackgroundStore:
         s, b = self.find(project, bg_id)
         data = (self.dir(project, s.scene, s.scene_version) / b.file).read_bytes()
         if hashlib.sha256(data).hexdigest() != b.sha256:
-            raise BackgroundError(f"background {bg_id} on disk differs from the one rendered")
+            raise BackgroundDamaged(f"background {bg_id} on disk differs from the one rendered")
         return data
 
     def add(self, project: str, scene: Scene, n: int, rendered: Rendered, made_with: dict[str, str]) -> Background:

@@ -531,7 +531,23 @@ def test_export_writes_the_reviewed_png_and_its_record(mint):
     assert rec["background"]["id"] == d["draft"]["teaser"]["background"]["id"] and rec["background"]["checkpoint"]
     assert [p["where"] for p in rec["posts"]] == ["bluesky"] and len(rec["reviews"]) == 2
     (a,) = rec["anchors"]
+    assert "leaves" not in a
     assert a["epoch"] == 3 and merkle.verify(bytes.fromhex(a["root"][2:]), bytes.fromhex(sha), a["proof"])
+
+
+def test_a_teaser_that_cant_be_read_in_full_is_named_not_dropped_in_silence(mint):
+    build, root, store, tmp = mint
+    c = build()
+    first, second = teaser(c, root, store), teaser(c, root, store, "T2", scene="shoreline")
+    drafts = tmp / "drafts"
+    args = ["export", PID, "--out", str(tmp / "x"), "--drafts", str(drafts), "--anchors", str(tmp / "anchors")]
+    r = CliRunner().invoke(cli.app, [*args, "--backgrounds", str(tmp / "nowhere")])
+    assert r.exit_code == 1 and "background: no background lamp-room-v1-01" in r.output
+
+    (drafts / first["id"] / "draft.json").write_text("{bad")
+    r = CliRunner().invoke(cli.app, args)
+    assert r.exit_code == 0 and [t["draft"] for t in json.loads(r.stdout)["teasers"]] == [second["id"]]
+    assert "teaser_draft_unreadable" in r.stderr and first["id"] in r.stderr
 
 
 def test_export_cli_and_the_anchor_command_refuse_when_nothing_is_posted(mint):

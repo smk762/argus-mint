@@ -28,10 +28,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import structlog
 from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint import merkle
+from argus_mint.backgrounds import BackgroundError
 from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord, write_atomic
 from argus_mint.frames import LoadedFrame
 from argus_mint.projects import ProjectBundle, file_strings
@@ -51,6 +53,8 @@ __all__ = [
     "is_postable",
     "teaser_drafts",
 ]
+
+log = structlog.get_logger(__name__)
 
 ANCHORS_FILE = "anchors.json"
 ANCHORS_LOCK = ".anchors.lock"
@@ -78,7 +82,8 @@ class TeaserDraft:
 
 
 def teaser_drafts(store: DraftStore, project: str | None = None) -> list[TeaserDraft]:
-    """Every readable teaser draft (of ``project``, when given), newest first by ``created_at``."""
+    """Every readable teaser draft (of ``project``, when given), newest first by ``created_at``. One that can't
+    be read is left out, with a warning in the log."""
     out = []
     for draft_id in store.ids():
         try:
@@ -87,8 +92,8 @@ def teaser_drafts(store: DraftStore, project: str | None = None) -> list[TeaserD
                 continue
             status = "published" if store.published(draft_id) else d.status
             out.append(TeaserDraft(draft_id, d, status, store.posts(draft_id), image))
-        except DraftError:
-            continue
+        except DraftError as e:
+            log.warning("teaser_draft_unreadable", draft=draft_id, error=str(e))
     return sorted(out, key=lambda t: (t.draft.created_at, t.id), reverse=True)
 
 
@@ -305,7 +310,8 @@ def export_teasers(
     """Write ``T<n>.png`` (the reviewed bytes) and ``T<n>.json`` for each approved teaser number.
 
     ``backgrounds`` (a :class:`argus_mint.backgrounds.BackgroundStore`, optional) adds each
-    background's seeds and checkpoint to the record. Returns a summary per teaser.
+    background's seeds and checkpoint to the record; one it can't read is a :class:`DraftError`, not a
+    record without them. Returns a summary per teaser.
     """
     by_number: dict[str, list[TeaserDraft]] = {}
     for t in drafts:
@@ -321,8 +327,8 @@ def export_teasers(
         if backgrounds is not None:
             try:
                 _s, bg = backgrounds.find(t.teaser.project.id, t.teaser.background.id)
-            except ValueError:
-                bg = None
+            except BackgroundError as e:
+                raise DraftError(f"draft {t.id}'s background: {e}") from e
         record = export_record(t, anchors, bg)
         (out / f"{number}.png").write_bytes(t.image)
         (out / f"{number}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
