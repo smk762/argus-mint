@@ -153,36 +153,46 @@ def test_only_an_approved_teaser_is_posted(mint):
 
 
 def test_the_poster_token_does_nothing_but_post(mint):
-    """Must never: the poster token doing anything but post. Every other write answers it as it
-    answers no token at all, and the moderator's routes refuse it outright."""
+    """Must never: the poster token doing anything but post. Every other write that wants a token refuses
+    it (401), and the rest answer it as they answer none. A new POST route has to be put in a list."""
     build, root, store, _ = mint
     c = build()
     d = teaser(c, root, store, approve=False)
     did = d["id"]
-    for path, body in [
-        (f"/drafts/{did}/review", {"role": "moderator", "approve": True, "by": "herald"}),
-        (f"/drafts/{did}/publish", {}),
-        (f"/projects/{PID}/teasers/T1/draft", {"to": OWNER}),
-        (f"/projects/{PID}/scenes/lamp-room/1/backgrounds", None),
-        (f"/projects/{PID}/backgrounds/lamp-room-v1-01/review", {"decision": "approve", "by": "herald"}),
-        ("/templates/example-portrait/3/review", {"decision": "approve", "by": "herald"}),
-        (f"/projects/{PID}/files/line/new-line/1", {"doc": {"text": "x"}}),
-        ("/samples", {"template": {"id": "example-portrait", "version": 3}}),
-    ]:
-        r = c.post(path, json=body, headers=POSTER_AUTH)
-        assert r.status_code == 401, (path, r.status_code, r.text)
-    assert c.get(f"/drafts/{did}").json()["awaiting"] == ["moderator", "owner"]
+    decision = {"decision": "approve", "by": "herald"}
+    guarded = {  # every write that wants a token, with a body it would take: a refusal is the token's, not a 422
+        "/drafts": {"template": {"id": "example-portrait", "version": 3}, "to": OWNER, "name": "x"},
+        "/drafts/{draft_id}/review": {"role": "moderator", "approve": True, "by": "herald"},
+        "/drafts/{draft_id}/publish": {},
+        "/drafts/{draft_id}/identity-check": None,
+        "/templates/{item_id}/{version}/review": decision,
+        "/frames/{item_id}/{version}/review": decision,
+        "/bios/{item_id}/{version}/review": decision,
+        "/samples": {"template": {"id": "example-portrait", "version": 3}},
+        "/projects/{pid}/files/{kind}/{item_id}/{version}": {"doc": {"text": "x"}},
+        "/projects/{pid}/files/{kind}/{item_id}/{version}/review": decision,
+        "/projects/{pid}/identities/{iid}/{version}/training/{step}": {},
+        "/projects/{pid}/scenes/{scene}/{version}/backgrounds": None,
+        "/projects/{pid}/backgrounds/{bg_id}/review": decision,
+        "/projects/{pid}/teasers/{number}/draft": {"to": OWNER},
+    }
+    unguarded = {  # they take no token: an edit is the owner's signature, the others change nothing
+        "/drafts/{draft_id}/challenge", "/drafts/{draft_id}/edit",
+        "/frames/{frame_id}/{version}/preview", "/frames/{frame_id}/{version}/layout",
+    }  # fmt: skip
+    routes = {r.path_format for r in c.app.routes if "POST" in getattr(r, "methods", ())}  # type: ignore[attr-defined]
+    assert routes == guarded.keys() | unguarded | {"/drafts/{draft_id}/posted"}
 
     params = {"draft_id": did, "pid": PID, "item_id": "x", "version": "1", "scene": "lamp-room", "bg_id": "x",
-              "number": "T1", "kind": "line", "item": "x", "frame_id": "x", "job_id": "x", "iid": "keeper",
-              "step": "candidates"}  # fmt: skip
-    posting = {"/drafts/{draft_id}/posted"}
-    for route in c.app.routes:  # type: ignore[attr-defined]
-        if "POST" not in getattr(route, "methods", set()) or route.path in posting:
-            continue
-        path = route.path_format.format(**params)  # convertors (`{frame_id:frame_id}`) left out
-        with_poster, without = c.post(path, json={}, headers=POSTER_AUTH), c.post(path, json={})
-        assert with_poster.status_code == without.status_code, route.path
+              "number": "T1", "kind": "line", "frame_id": "x", "iid": "keeper", "step": "candidates"}  # fmt: skip
+    for route, body in guarded.items():
+        for headers in (POSTER_AUTH, {}):
+            r = c.post(route.format(**params), json=body, headers=headers)
+            assert r.status_code == 401, (route, r.status_code, r.text)
+    for route in unguarded:
+        path = route.format(**params)
+        assert c.post(path, json={}, headers=POSTER_AUTH).status_code == c.post(path, json={}).status_code, route
+    assert c.get(f"/drafts/{did}").json()["awaiting"] == ["moderator", "owner"]
 
 
 def test_the_poster_token_must_differ_and_alone_makes_post_capable(mint, tmp_path):

@@ -55,7 +55,6 @@ from argus_mint.teasers import (
     INPAINT_DENOISE,
     MAX_LORAS,
     TeaserError,
-    TeaserNotFound,
     bake_png,
     inpaint_request,
     make_teaser,
@@ -360,21 +359,23 @@ def test_an_embodied_render_takes_the_identity_lora_and_the_style_lora_and_no_mo
 
 
 class InpaintingDarkroom(FakeDarkroom):
-    """FakeDarkroom that records the input image and mask as darkroom does (``request.init_image``)."""
+    """FakeDarkroom that records the input image and mask as darkroom does (``request.init_image``), with
+    ``wrong`` over what it was sent."""
 
-    def __init__(self, *outcomes, wrong_mask: bool = False):
+    def __init__(self, *outcomes, wrong: dict | None = None):
         super().__init__(*outcomes)
-        self.wrong_mask = wrong_mask
+        self.wrong_init = wrong or {}
 
     def _stream(self, body, outcome):
         resp = super()._stream(body, outcome)
         init = body.get("init_image")
-        if init is None:
+        if init is None and not self.wrong_init:
             return resp
+        init = init or {"data_base64": "", "mask_base64": "", "denoise": 1.0}
         sha = lambda b64: hashlib.sha256(base64.b64decode(b64)).hexdigest()  # noqa: E731
-        mask = "00" * 32 if self.wrong_mask else sha(init["mask_base64"])
         record_init = {"source_sha256": sha(init["data_base64"]), "denoise": init["denoise"],
-                       "mask": {"source_sha256": mask, "masked_fraction": 0.3}}  # fmt: skip
+                       "mask": {"source_sha256": sha(init["mask_base64"]), "masked_fraction": 0.3},
+                       } | self.wrong_init  # fmt: skip
         text = resp.text.replace('"workflow_sha256"', f'"init_image": {json.dumps(record_init)}, "workflow_sha256"')
         return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
 
@@ -398,15 +399,26 @@ def test_darkroom_gets_the_input_image_and_mask_the_request_records():
         request_body(req, init=InitImage(b"other", init.mask, INPAINT_DENOISE))
 
 
-@pytest.mark.parametrize(("wrong_mask", "ok"), [(False, True), (True, False)])
-def test_darkroom_client_checks_the_record_names_what_was_sent(wrong_mask, ok):
+@pytest.mark.parametrize(
+    ("sent", "wrong", "detail"),
+    [
+        (True, {}, None),
+        (True, {"source_sha256": "00" * 32}, "a different input image"),
+        (True, {"mask": {"source_sha256": "00" * 32}}, "a different mask"),
+        (True, {"denoise": 0.5}, "used denoise 0.5, not 1.0"),
+        (False, {"denoise": 0.5}, "an input image nobody sent"),
+    ],
+)
+def test_darkroom_client_checks_the_record_names_what_was_sent(sent, wrong, detail):
     req, init = _inpaint_parts()
-    fake = InpaintingDarkroom("passed", wrong_mask=wrong_mask)
+    if not sent:
+        req, init = req.model_copy(update={"init_image": None}), None
+    fake = InpaintingDarkroom("passed", wrong=wrong)
     dr = DarkroomClient("http://darkroom:8106", client=httpx.Client(transport=httpx.MockTransport(fake)))
     result = dr.generate(req, init=init)
-    assert (result.outcome == "ok") is ok
-    if not ok:
-        assert "different mask" in result.detail
+    assert (result.outcome == "ok") is (detail is None)
+    if detail is not None:
+        assert detail in result.detail
 
 
 def test_check_inpaint_reads_darkrooms_inpainting_workflows():
@@ -497,7 +509,7 @@ def test_refusals(world):
     root, frames, store = world
     bg, _ = rendered_background(store, root, "lamp-room")
     pending, _ = rendered_background(store, root, "lamp-room", 2, approved=False)
-    with pytest.raises(TeaserNotFound):
+    with pytest.raises(TeaserError, match="has no teaser T9"):
         _make(root, frames, store, "T9", bg=bg.id, renderer=Stub(), frame=load_frame(frames / "example-teaser-v1.yaml"))
     with pytest.raises(TeaserError, match="no background chosen"):
         _make(root, frames, store, bg=bg.id, renderer=Stub())
