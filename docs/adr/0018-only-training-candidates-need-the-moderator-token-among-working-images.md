@@ -7,7 +7,7 @@ superseded-by: []
 tags: [training, teasers, samples, access, privacy]
 ---
 
-# 0018. Training candidate images need the moderator token; background and sample images stay open
+# 0018. Training images and records need the moderator token; background and sample images stay open
 
 ## Context and problem
 
@@ -28,11 +28,14 @@ with a plain `<img src>`, which can't send one, so that had to change first (smk
 
 ## Considered options
 
-1. **Token for candidate images only.** Chosen.
-2. **Token for all three.** Rejected: while drafts and templates are open it hides only unused settings and the trial
-   images. It would also need the token on the background and sample lists and on `POST /frames/{id}/{version}/preview`
-   (which draws a frame on any sample's art), and new image loading in argus-assay.
+1. **Token for candidate images and the training record that describes them.** Chosen.
+2. **Token for all three kinds of image.** Rejected: while drafts and templates are open it hides only unused settings
+   and the trial images. It would also need the token on the background and sample lists and on
+   `POST /frames/{id}/{version}/preview` (which draws a frame on any sample's art), and new image loading in
+   argus-assay.
 3. **Leave all three open.** Rejected for candidates, for the first driver above.
+4. **Token for candidate images, with the record open but for its captions and errors.** Rejected: a field added to the
+   record later would be public until someone remembered to hide it.
 
 ## Decision
 
