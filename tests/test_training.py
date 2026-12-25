@@ -211,7 +211,7 @@ class FakeForge:
         self.runs[run_id] = {
             "run_id": run_id,
             "status": "running",
-            "export_dir": body["export_dir"],
+            "export_dir": f"/data/out/{body['export_dir']}",  # forge resolves it
             "_export_dir": body["export_dir"],
             "_output": out_name,
         }
@@ -944,6 +944,13 @@ def test_caption_refuses_an_export_with_an_image_missing(world):
     next(f for f in export.iterdir() if f.suffix == ".png").unlink()
     v = step(c, "caption", expect="failed")
     assert "the training export has" in v["record"]["runs"][-1]["error"] and sib["lens"].calls == []
+
+
+@pytest.mark.parametrize("ran", ["/data/out/mint-y", "/data/out/mint-x/forge", "", None])
+def test_a_forge_run_of_another_export_is_refused(tmp_path, ran):
+    config = {"export_dir": "mint-x", "output_name": "x", "trigger": "t"}
+    with pytest.raises(TrainingError, match="trained export"):
+        training._forge_lora(_ctx(tmp_path), config, "forge-1", {"export_dir": ran}, base_model="b", hashes={})
 
 
 def test_refusals_before_anything_runs(world):

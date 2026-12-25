@@ -65,7 +65,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Protocol
 
 import structlog
@@ -836,8 +836,9 @@ def _forge_lora(
     (the forged config, read back, still ties the file to the run's ``output_name``).
     """
     train_export, output_name = config["export_dir"], config["output_name"]
-    ran = state.get("export_dir")  # always on forge's RunState: a run that doesn't say isn't checked, so refused
-    if ran != train_export:
+    # Always on forge's RunState, resolved to a full path there: a run that doesn't say isn't checked, so refused.
+    ran = state.get("export_dir")
+    if not isinstance(ran, str) or PurePosixPath(ran).name != train_export:
         raise TrainingError(f"forge run {run_id} trained export {ran!r}, not {train_export!r}")
     want = f"{output_name}.safetensors"
     if "lora" not in state:
