@@ -99,7 +99,7 @@ An approved or retired file never changes, except the server-written `guard` blo
 | `GET /projects/{id}/tracker` | | `{project, links_version, teasers}`: each teaser's stages and drafts |
 | `GET /projects/{id}/identities/{identity}/{version}/training` | | the training record and each step's status |
 | `POST /projects/{id}/identities/{identity}/{version}/training/{step}` | moderator | start one training step (202) |
-| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | | a candidate's PNG |
+| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | moderator | a candidate's PNG |
 | `GET /posts/ready` | poster or moderator | approved teaser drafts to post ([below](#posting)) |
 | `POST /drafts/{id}/posted` | poster or moderator | `{where, url, at, sha256}`: record a post |
 
