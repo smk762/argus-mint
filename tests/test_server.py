@@ -559,11 +559,25 @@ def test_get_drafts_skips_stray_file_matching_draft_id(setup, owner, tmp_path):
     assert [item["id"] for item in listed.json()["items"]] == [draft_id]
 
 
-def test_frame_font_rejects_traversal_and_is_documented(setup):
+def test_frame_font_rejects_traversal_and_is_documented(setup, tmp_path):
     c = setup()
-    for bad in ("../f.yaml", "..%2Ff.yaml", "fonts/../../f.yaml"):
-        assert c.get(f"/frames/test-frame/1/fonts/{bad}").status_code == 404
-    api_doc = (Path(__file__).resolve().parents[1] / "docs" / "api.md").read_text(encoding="utf-8")
+    repo_root = Path(__file__).resolve().parents[1]
+    font_bytes = (repo_root / "frames" / "fonts" / "CrimsonText-Regular.ttf").read_bytes()
+    font_dir = tmp_path / "frames" / "fonts"
+    font_dir.mkdir(exist_ok=True)
+    (font_dir / "CrimsonText-Regular.ttf").write_bytes(font_bytes)
+    frame_yaml = tmp_path / "frames" / "f.yaml"
+    doc = yaml.safe_load(frame_yaml.read_text(encoding="utf-8"))
+    doc["texts"]["name"]["font"] = "fonts/CrimsonText-Regular.ttf"
+    frame_yaml.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+    ok = c.get("/frames/test-frame/1/fonts/fonts/CrimsonText-Regular.ttf")
+    assert ok.status_code == 200 and ok.content == font_bytes
+    for raw, decoded in (("%2e%2e%2ff.yaml", "../f.yaml"), ("fonts/%2e%2e/%2e%2e/f.yaml", "fonts/../../f.yaml")):
+        r = c.get(f"/frames/test-frame/1/fonts/{raw}")
+        assert r.status_code == 404
+        assert r.json()["detail"] == f"frame test-frame v1 names no font {decoded!r}"
+    api_doc = (repo_root / "docs" / "api.md").read_text(encoding="utf-8")
     assert "GET /frames/{id}/{version}/fonts/{font}" in api_doc
     assert "loaded font map rather than the filesystem" in api_doc
 
