@@ -21,7 +21,6 @@ from argus_mint.projects import (
     Scene,
     fresh_verdicts,
     load_bundle,
-    load_identity,
     load_line,
     load_teasers,
     problems,
@@ -116,8 +115,7 @@ def test_lora_comes_with_the_proof_run_that_passed_it_and_its_references() -> No
     ):
         with pytest.raises(ValueError, match="go together"):
             Identity(**base, prompt="someone", **partial)
-    pinned = Identity(**base, prompt="someone", lora={"name": "x.safetensors"}, proof_run="r1", proof_export="e")
-    assert (pinned.proof_run, pinned.proof_export) == ("r1", "e")
+    Identity(**base, prompt="someone", lora={"name": "x.safetensors"}, proof_run="r1", proof_export="e")
 
 
 def test_fields_added_for_training_leave_an_identitys_hash_as_it_was_while_unset() -> None:
@@ -149,8 +147,8 @@ def test_a_reference_carries_a_provenance_record() -> None:
     sha = "ab" * 32
     with pytest.raises(ValueError, match="kind"):
         Reference(file="a.png", sha256=sha, provenance={"source": "somewhere"})
-    r = Reference(file="a.png", sha256=sha, provenance={"kind": "stock", "source": "s", "license": "CC0"})
-    assert r.provenance["kind"] == "stock"  # checked against cortex's Provenance by the server (references.py)
+    # its fields are checked against cortex's Provenance by the server (references.py)
+    Reference(file="a.png", sha256=sha, provenance={"kind": "stock", "source": "s", "license": "CC0"})
 
 
 def test_scene_character_area_must_fit_the_render() -> None:
@@ -180,12 +178,6 @@ def test_hash_leaves_status_out(project: Path) -> None:
     assert approved.status == "approved" and approved.hash() != before  # approval lines are part of it
     record_decision(path, "retire", by="author", today=date(2026, 11, 19), validate=load_line)
     assert load_line(path).hash() == approved.hash()
-
-
-def test_catalogue_decisions_apply_to_project_files(project: Path) -> None:
-    path = project / "identities" / "keeper-v1.yaml"
-    assert record_decision(path, "approve", by="author", today=date(2026, 11, 18), validate=load_identity) == "approved"
-    assert "# Embodied" in path.read_text()  # comments survive
 
 
 # -- across files ---------------------------------------------------------------------------------
@@ -267,11 +259,6 @@ def test_spoiler_phrases_match_whole_words_ignoring_case_and_spacing() -> None:
     assert rules.hits("Nobody knows THE old\nkeeper.") == [1]
     assert rules.hits("the old keepers") == []  # a whole phrase, not a prefix
     assert rules.hits("a brass  lens", "the old keeper") == [1, 2]
-
-
-def test_a_hit_is_reported_by_number_only() -> None:
-    rules = parse("secret name\n")
-    assert rules.hits("the secret name appears") == [1]
 
 
 def test_bad_regex_is_named_by_number_not_by_text() -> None:

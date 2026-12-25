@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import httpx
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from argus_mint import cli
 from argus_mint.bios import BioError, BioFailed, BioTemplate, ChatWriter, clean, load_bio, write_bio
 from argus_mint.darkroom import DarkroomClient
-from argus_mint.templates import Template
+from argus_mint.templates import Template, load_template
 
 runner = CliRunner()
 VALUES = {"role": "ranger", "colour": "none", "pose": "standing"}
@@ -132,8 +134,9 @@ def test_chat_writer_and_darkroom_text_check(monkeypatch):
         seen.append((request.url.path, request.headers.get("authorization"), json.loads(request.content)))
         return httpx.Response(200, json={"choices": [{"message": {"content": "{name} sings."}}]})
 
-    w = ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat)))
-    assert w.write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
+    assert (
+        _chat_writer(chat).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10) == "{name} sings."
+    )
     path, auth, body = seen[0]
     assert (
         path == "/v1/chat/completions"
@@ -141,9 +144,7 @@ def test_chat_writer_and_darkroom_text_check(monkeypatch):
         and body["messages"][1] == {"role": "user", "content": "p"}
     )
     monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "")
-    ChatWriter("http://writer/", api_key="k", client=httpx.Client(transport=httpx.MockTransport(chat))).write(
-        model="m", system="s", prompt="p", temperature=0.5, max_tokens=10
-    )
+    _chat_writer(chat).write(model="m", system="s", prompt="p", temperature=0.5, max_tokens=10)
     assert seen[-1][1] is None  # an unlisted plain-http writer is not sent the key
 
     def preflight(request):
@@ -203,8 +204,6 @@ def test_chat_writer_resends_a_bio_request_only_when_it_never_reached_the_writer
 
 
 def test_draft_with_bio_frame_and_display_text(tmp_path, template_doc, bio_doc, monkeypatch):
-    from argus_mint import cli
-
     from .test_cli import approve, draft_args, publish_args
     from .test_frames import ART, _frame
 
@@ -240,8 +239,6 @@ def test_draft_with_bio_frame_and_display_text(tmp_path, template_doc, bio_doc, 
 
 
 def test_draft_text_needs_a_frame(tmp_path, template_doc):
-    from argus_mint import cli
-
     from .test_cli import draft_args
 
     (tmp_path / "t.yaml").write_text(yaml.safe_dump(template_doc))
@@ -254,10 +251,6 @@ def test_draft_text_needs_a_frame(tmp_path, template_doc):
 
 
 def test_repo_example_bios_are_valid():
-    from pathlib import Path
-
-    from argus_mint.templates import load_template
-
     root = Path(__file__).resolve().parents[1]
     t = load_template(root / "templates" / "example-portrait-v2.yaml")
     bios = sorted([*(root / "bios").glob("*.yaml"), *(root / "bios").glob("*.yml")])
@@ -268,9 +261,6 @@ def test_repo_example_bios_are_valid():
 
 
 def test_a_sample_keeps_its_art_when_the_bio_fails(tmp_path, template_doc, bio_doc, monkeypatch):
-    from argus_mint import cli
-    from argus_mint.darkroom import DarkroomClient
-
     from . import test_darkroom
     from .test_darkroom import FakeDarkroom
     from .test_frames import ART, _frame

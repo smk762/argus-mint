@@ -140,17 +140,11 @@ def test_invalid_file_is_refused_and_nothing_is_written(make):
 def test_approved_files_never_change(make):
     c, _, _ = make()
     assert _save(c, "line", "tide", 1, LINE).status_code == 200
-    assert _approve(c, "line", "tide", 1).status_code == 200
+    r = _approve(c, "line", "tide", 1)
+    assert r.status_code == 200 and r.json()["doc"]["approved_by"] == "author"
     r = _save(c, "line", "tide", 1, {**LINE, "text": "Changed."})
     assert r.status_code == 409 and "new version" in r.json()["detail"]
     assert _save(c, "line", "tide", 2, {**LINE, "text": "Changed."}).status_code == 200
-
-
-def test_approval_records_the_reviewer(make):
-    c, _, root = make()
-    _save(c, "line", "tide", 1, LINE)
-    f = _approve(c, "line", "tide", 1).json()
-    assert f["status"] == "approved" and f["doc"]["approved_by"] == "author"
 
 
 def test_spoiler_holds_approval_by_rule_number(make):

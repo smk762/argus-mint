@@ -56,8 +56,7 @@ def record_decision(path: Path, decision: Decision, *, by: str, today: date, val
     """Write ``decision`` into the file at ``path``; return its new status.
 
     ``validate`` loads the file (``load_template``, ``load_frame``, ``load_bio``) and raises
-    if it is invalid; on failure the original text is put back and :class:`CatalogueError`
-    raised.
+    if it is invalid; the file is then left unchanged and :class:`CatalogueError` raised.
     """
     path = Path(path)
     original = path.read_text(encoding="utf-8")
