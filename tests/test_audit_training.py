@@ -240,6 +240,8 @@ def test_the_training_record_needs_the_moderator_token(world):
     for headers in ({}, {"Authorization": "Bearer wrong"}):
         r = c.get(url, headers=headers)
         assert r.status_code == 401 and set(r.json()) == {"detail"}
+        missing = c.get(url.replace("/keeper/", "/nobody/"), headers=headers)
+        assert missing.status_code == 401  # nor which identities exist: the token comes before the lookup
     assert c.get(url, headers=AUTH).json()["record"]["candidates"]
 
 
