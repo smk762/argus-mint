@@ -3,8 +3,8 @@ safety check rejects the image, and record every attempt.
 
 Hard rule 3: retry, don't loosen. A rejection is retried with the next deterministic
 seed, up to the template's ``max_attempts``; the prompt is never changed and the check
-is never turned off. darklight's wire API is not settled yet, so the client is the
-:class:`Darklight` protocol; the real HTTP client will implement it.
+is never turned off. The client is the :class:`Darklight` protocol;
+:class:`argus_mint.darkroom.DarkroomClient` implements it.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 import structlog
+from argus_cortex.hashing import sha256_hex
 
 from argus_mint._codec import Bytes32, canonical
 from argus_mint.metadata import Provenance
@@ -100,13 +101,13 @@ class InitImage:
         """sha256 of the keypoints' canonical JSON (``RenderRequest.pose.keypoints_sha256``); None without a pose."""
         if self.pose is None:
             return None
-        return hashlib.sha256(canonical([list(p) for p in self.pose])).hexdigest()
+        return sha256_hex(canonical([list(p) for p in self.pose]))
 
     def ref(self) -> InitImageRef:
         """What the request records about these bytes."""
         return InitImageRef(
-            sha256=hashlib.sha256(self.image).hexdigest(),
-            mask_sha256=hashlib.sha256(self.mask).hexdigest() if self.mask is not None else None,
+            sha256=sha256_hex(self.image),
+            mask_sha256=sha256_hex(self.mask) if self.mask is not None else None,
             denoise=self.denoise,
         )
 
@@ -149,7 +150,7 @@ class Rendered:
 
     @property
     def image_sha256(self) -> str:
-        return hashlib.sha256(self.image).hexdigest()
+        return sha256_hex(self.image)
 
     def provenance(self, *, asset_id: Bytes32 | bytes | str, consumer: str) -> Provenance:
         """The card provenance for this render (what the voucher's contentHash covers)."""
@@ -220,18 +221,13 @@ def _render(
     model: str | None = None,
     loras: tuple[LoraChoice, ...] = (),
 ) -> Rendered:
-    try:
-        return render_requests(
-            client,
-            lambda s: fill_fn(t, values, s, model, loras),
-            seed,
-            t.max_attempts,
-            label=f"template {t.id} v{t.version}",
-        )
-    except RenderFailed as e:
-        raise RenderFailed(
-            f"template {t.id} v{t.version}: safety check rejected all {t.max_attempts} attempts", e.attempts
-        ) from None
+    return render_requests(
+        client,
+        lambda s: fill_fn(t, values, s, model, loras),
+        seed,
+        t.max_attempts,
+        label=f"template {t.id} v{t.version}",
+    )
 
 
 def render_requests(

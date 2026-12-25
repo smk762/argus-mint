@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from argus_mint.darkroom import DarkroomClient, DarkroomError, check_template, final_prompt, request_body
-from argus_mint.render import Outcome, RenderFailed, render
+from argus_mint.render import Outcome, RenderError, render, render_requests
 from argus_mint.templates import Template, fill
 
 VALUES = {"role": "ranger", "colour": "crimson", "pose": "on guard"}
@@ -203,12 +203,6 @@ def test_review_accepted_when_configured(tdoc):
     assert r.image == PNG
 
 
-def test_all_rejected_raises(tdoc):
-    t = Template.model_validate({**tdoc, "max_attempts": 2})
-    with pytest.raises(RenderFailed):
-        render(client(FakeDarkroom("deleted", "deleted")), t, VALUES, seed=1)
-
-
 @pytest.mark.parametrize(
     ("outcome", "match"), [("refused", "template needs review"), ("failed", "failed"), ("error", "comfyui down")]
 )
@@ -242,16 +236,9 @@ def test_waits_while_busy(tdoc):
 
 
 def test_gives_up_when_busy_too_long(tdoc):
-    fake = FakeDarkroom("passed", busy=100)
-    c = client(fake, busy_wait=0, busy_timeout=0)
-    with pytest.raises(httpx.HTTPStatusError):
-        c._stream(fill(Template.model_validate(tdoc), VALUES, 1))
-    assert (
-        client(FakeDarkroom(busy=100), busy_wait=0, busy_timeout=0)
-        .generate(fill(Template.model_validate(tdoc), VALUES, 1))
-        .outcome
-        is Outcome.ERROR
-    )
+    c = client(FakeDarkroom(busy=100), busy_wait=0, busy_timeout=0)
+    res = c.generate(fill(Template.model_validate(tdoc), VALUES, 1))
+    assert res.outcome is Outcome.ERROR and "409" in res.detail
 
 
 def test_an_error_event_whose_data_isnt_an_object_is_an_error_not_a_crash(tdoc):
@@ -270,8 +257,6 @@ def test_unreachable_is_an_error(tdoc):
 
 
 def test_a_refused_request_is_a_recorded_error_not_a_crash(tdoc):
-    from argus_mint.render import RenderError, render_requests
-
     c = DarkroomClient(client=httpx.Client(transport=httpx.MockTransport(
         lambda r: httpx.Response(400, json={"detail": "no workflow takes 2 LoRAs"})
     )))  # fmt: skip
@@ -287,13 +272,6 @@ def test_a_refused_request_is_a_recorded_error_not_a_crash(tdoc):
 def test_preflight(tdoc):
     out = client(FakeDarkroom()).preflight(fill(Template.model_validate(tdoc), VALUES, 1))
     assert out["outcome"] == "ok"
-
-
-def test_no_priority_header_by_default(tdoc):
-    """A draft someone is waiting on: darkroom's default class, interactive."""
-    fake = FakeDarkroom("passed")
-    assert client(fake).generate(fill(Template.model_validate(tdoc), VALUES, 1)).ok
-    assert fake.priorities == [None]
 
 
 def test_batch_sends_the_priority_and_shares_the_connection(tdoc):

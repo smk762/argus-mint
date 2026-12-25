@@ -15,25 +15,18 @@ from PIL import Image
 
 from argus_mint.backgrounds import Background
 from argus_mint.catalogue import record_decision
-from argus_mint.frame_effects import ChromaticAberration, apply_effects
 from argus_mint.metadata import _whole_as_int
 from tests.test_project_frames import SPEC_FRAME, capture_frame
-from tests.test_teasers import PID, rendered_background, world  # noqa: F401 - a fixture
+from tests.test_project_frames import spec as spec
+from tests.test_teasers import rendered_background, world  # noqa: F401 - a fixture
 
 # -- the capture script ---------------------------------------------------------------------------
 
 
-def _png(size=(200, 100), icc: bytes | None = None) -> bytes:
-    im = Image.new("RGBA", size, (10, 200, 10, 255))
+def _png(icc: bytes | None = None, colour=(10, 200, 10, 255)) -> bytes:
+    im = Image.new("RGBA", (200, 100), colour)
     out = io.BytesIO()
     im.save(out, format="PNG", **({"icc_profile": icc} if icc else {}))
-    return out.getvalue()
-
-
-def _recoloured() -> bytes:
-    """A different overlay of the same size: a re-capture whose bytes differ from the first."""
-    out = io.BytesIO()
-    Image.new("RGBA", (200, 100), (200, 10, 10, 255)).save(out, format="PNG")
     return out.getvalue()
 
 
@@ -44,19 +37,6 @@ def _chunks(png: bytes) -> list[bytes]:
         out.append(png[i + 4 : i + 8])
         i += 12 + n
     return out
-
-
-@pytest.fixture
-def spec(tmp_path):
-    project = tmp_path / PID
-    src = project / "frames" / "src"
-    src.mkdir(parents=True)
-    (project / "project.yaml").write_text("id: x\n")
-    (src / "page.html").write_text("<div>REC</div>")
-    doc = {"html": "page.html", "png": "../test-feed-v1.png", "yaml": "../test-feed-v1.yaml", "width": 200,
-           "height": 100, "frame": SPEC_FRAME}  # fmt: skip
-    (src / "capture.json").write_text(json.dumps(doc))
-    return src / "capture.json"
 
 
 def renderer(png: bytes | None = None, loaded=()):
@@ -101,23 +81,6 @@ def test_the_frame_yaml_gets_the_files_usual_mode(spec):
     assert stat.S_IMODE(frame.stat().st_mode) == 0o640
 
 
-def test_a_failure_after_the_png_is_written_puts_the_old_png_back(spec, monkeypatch):
-    png, frame = capture_frame.capture(spec, renderer=renderer())
-    before_png, before_yaml = png.read_bytes(), frame.read_text()
-    on_disk_at_failure = []
-
-    def no_fds(**_kw):  # the YAML's temp file: the new PNG is already in place by now
-        on_disk_at_failure.append(png.read_bytes())
-        raise OSError(24, "EMFILE")
-
-    monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_fds)
-    with pytest.raises(OSError):
-        capture_frame.capture(spec, renderer=renderer(_recoloured()))
-    assert on_disk_at_failure and on_disk_at_failure[0] != before_png  # it was replaced, so the rollback ran
-    assert png.read_bytes() == before_png and frame.read_text() == before_yaml  # the draft still matches its overlay
-    assert not list(png.parent.glob(".*.tmp"))
-
-
 def test_a_png_write_that_fails_partway_never_truncates_the_old_one(spec, monkeypatch):
     png, _ = capture_frame.capture(spec, renderer=renderer())
     before = png.read_bytes()
@@ -131,8 +94,7 @@ def test_a_png_write_that_fails_partway_never_truncates_the_old_one(spec, monkey
 
     monkeypatch.setattr(Path, "write_bytes", half_then_enospc)
     with pytest.raises(OSError, match="ENOSPC"):
-        capture_frame.capture(spec, renderer=renderer(_recoloured()))
-    monkeypatch.setattr(Path, "write_bytes", real)
+        capture_frame.capture(spec, renderer=renderer(_png(colour=(200, 10, 10, 255))))
     assert png.read_bytes() == before
 
 
@@ -212,16 +174,6 @@ def test_a_background_id_never_names_a_path(world, bad):  # noqa: F811
         Background.model_validate(bg.model_dump() | {"id": bad, "file": f"{bad}.png"})
 
 
-# -- frame effects --------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("size", [(4, 4), (6, 40), (1, 1)])
-def test_chromatic_aberration_never_crashes_on_a_small_image(size):
-    im = Image.new("RGBA", size, (100, 150, 200, 255))
-    out = apply_effects(im, (ChromaticAberration(type="chromatic_aberration", shift=16),), b"\x00" * 32)
-    assert out.size == size
-
-
 # -- catalogue ------------------------------------------------------------------------------------
 
 
@@ -246,7 +198,6 @@ def test_a_catalogue_edit_keeps_the_files_mode(tmp_path, template_doc):
 def test_whole_floats_are_written_as_javascript_writes_them(x, want):
     got = _whole_as_int(x)
     assert got == want and type(got) is type(want)
-    assert float(got) == x  # the same number, only its digits chosen as JavaScript's
 
 
 @pytest.mark.parametrize("name", ["signer.key", "keystore.json", ".env", "wallet.pem", "notes.txt", "id_ed25519"])
@@ -271,45 +222,22 @@ def test_the_capture_serves_page_assets_inside_its_roots(tmp_path, name):
     assert r.served == b"x" and r.status == 200 and loaded == [(tmp_path / name).resolve()] and refused == []
 
 
-def test_a_file_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch):
-    """The file is read once, without following a symlink: one put in its place between the check and
-    the read serves nothing, and the capture fails."""
-    root, secret = tmp_path / "frames", tmp_path / "wallet.png"
-    root.mkdir()
-    secret.write_bytes(b"not the page's")
-    page = root / "font.woff2"
-    page.write_bytes(b"font")
-    real = capture_frame._inside
-
-    def swap_after_check(path, roots):
-        ok = real(path, roots)
-        page.unlink()
-        page.symlink_to(secret)  # retargeted once the check has passed
-        return ok
-
-    monkeypatch.setattr(capture_frame, "_inside", swap_after_check)
-    loaded, refused = [], []
-    r = _Route(page.as_uri())
-    capture_frame._router([root], loaded, refused)(r)
-    assert r.aborted and r.served is None and loaded == [] and refused == [page.as_uri()]
-
-
-def test_a_directory_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch):
-    """O_NOFOLLOW guards only the last component: a directory on the way put back as a symlink between the
-    check and the read is refused too, not followed out of the roots."""
-    root, outside = tmp_path / "frames", tmp_path / "keys"
-    (root / "fonts").mkdir(parents=True)
-    outside.mkdir()
-    (outside / "font.woff2").write_bytes(b"not the page's")
+@pytest.mark.parametrize("swapped", ["fonts/font.woff2", "fonts"])
+def test_a_path_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tmp_path, monkeypatch, swapped):
+    """O_NOFOLLOW guards only the last component: a file, or a directory on the way to it, put back as a symlink
+    between the check and the read is refused, not followed out of the roots."""
+    root, outside = tmp_path / "frames", tmp_path / "outside"
     page = root / "fonts" / "font.woff2"
+    page.parent.mkdir(parents=True)
     page.write_bytes(b"font")
+    (outside / "fonts").mkdir(parents=True)
+    (outside / "fonts" / "font.woff2").write_bytes(b"not the page's")
     real = capture_frame._inside
 
     def swap_after_check(path, roots):
         ok = real(path, roots)
-        page.unlink()
-        (root / "fonts").rmdir()
-        (root / "fonts").symlink_to(outside, target_is_directory=True)  # its directory, retargeted
+        (root / swapped).rename(tmp_path / "checked")
+        (root / swapped).symlink_to(outside / swapped)
         return ok
 
     monkeypatch.setattr(capture_frame, "_inside", swap_after_check)

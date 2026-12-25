@@ -27,7 +27,6 @@ def main() -> None:
         d.line([(0, y), (W - 1, y)], fill=(0, 0, 0, round(a)))
     d.rounded_rectangle(LABEL_TAB, radius=10, fill=(0, 0, 0, 150))
     out = Path(__file__).resolve().parents[1] / "frames" / "example-teaser-v1.png"
-    out.parent.mkdir(exist_ok=True)
     im.save(out, format="PNG", optimize=True)
     print(out)
 

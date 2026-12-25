@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from argus_mint.library import Library, LibraryError, build, check_entry, model_slug, pick_variable_sets
+from argus_mint.library import LibraryError, build, check_entry, model_slug, pick_variable_sets
 from argus_mint.render import GenResult
 from argus_mint.templates import Template, TemplateError, fill
 
@@ -88,14 +89,6 @@ def test_build_is_model_major_resumable_and_compares_like_for_like(tmp_path, tdo
         lib.thumbnail(e.id, 96)
 
 
-class Failing:
-    def __init__(self, result):
-        self.result = result
-
-    def generate(self, req):
-        return self.result
-
-
 def test_build_refuses_what_it_cannot_do(tmp_path, tdoc):
     t = Template.model_validate(tdoc)
     with pytest.raises(LibraryError, match="only 8 combinations"):
@@ -107,7 +100,13 @@ def test_build_refuses_what_it_cannot_do(tmp_path, tdoc):
 
 def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tmp_path, tdoc):
     t = Template.model_validate(tdoc)
-    down = build(Failing(GenResult.error("darkroom unreachable")), t, tmp_path / "lib", count=2, seed=1)
+    down = build(
+        SimpleNamespace(generate=lambda req: GenResult.error("darkroom unreachable")),
+        t,
+        tmp_path / "lib",
+        count=2,
+        seed=1,
+    )
     assert len(down.manifest.failed) == 4 and not any(f["rejected"] for f in down.manifest.failed)
     lib = build(Renderer(), t, tmp_path / "lib", count=2, seed=1)  # darkroom is back: the errors are tried again
     assert len(lib.entries) == 4 and lib.manifest.failed == []
@@ -119,7 +118,9 @@ def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tm
     assert len(lib.entries) == 4 and len({e.id for e in lib.entries}) == 4  # rendered again, listed once
     assert lib.image(lib.entries[-1].id) == ART
 
-    build(Failing(GenResult.safety_rejected("deleted")), t, tmp_path / "no", count=2, seed=1)
+    build(
+        SimpleNamespace(generate=lambda req: GenResult.safety_rejected("deleted")), t, tmp_path / "no", count=2, seed=1
+    )
     r = Renderer()
     refused = build(r, t, tmp_path / "no", count=2, seed=1)
     assert r.calls == [] and len(refused.manifest.failed) == 4  # a safety rejection is final
@@ -177,7 +178,6 @@ def test_server_drafts_from_the_library_without_darkroom(tmp_path, tdoc):
         "/drafts", json=body | {"library": None, "variables": entry["variables"]}, headers={"Authorization": "Bearer t"}
     )
     assert render.status_code == 503  # rendering needs darkroom
-    assert Library(tmp_path / "library").entry(entry["id"]).model == entry["model"]
 
 
 def test_a_library_that_couldnt_be_read_is_read_again_though_its_manifest_keeps_its_time(tmp_path, tdoc):

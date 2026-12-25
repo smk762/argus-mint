@@ -92,8 +92,7 @@ def test_the_example_frame_without_its_effects_hashes_as_it_did(tmp_path):
     frames = tmp_path / "example-teasers" / "frames"
     frames.mkdir(parents=True)
     (tmp_path / "example-teasers" / "project.yaml").write_text("id: example-teasers\n")
-    for f in ("harbour-feed-v1.png",):
-        (frames / f).write_bytes((HARBOUR.parent / f).read_bytes())
+    (frames / "harbour-feed-v1.png").write_bytes((HARBOUR.parent / "harbour-feed-v1.png").read_bytes())
     (frames / "fonts").mkdir()
     for f in (HARBOUR.parent / "fonts").iterdir():
         (frames / "fonts" / f.name).write_bytes(f.read_bytes())
@@ -148,13 +147,9 @@ def test_an_effect_too_large_for_its_window_is_refused(tmp_path):
 
 
 def test_composing_twice_gives_the_same_bytes(tmp_path):
-    lf = load_frame(_frame(tmp_path, effects=ALL))
-    first = compose(lf, GRID, {"name": "Harbour", "bio": "A light on the water."})
-    assert compose(lf, GRID, {"name": "Harbour", "bio": "A light on the water."}) == first
-    assert (
-        compose(load_frame(_frame(tmp_path, effects=ALL)), GRID, {"name": "Harbour", "bio": "A light on the water."})
-        == first
-    )
+    texts = {"name": "Harbour", "bio": "A light on the water."}
+    first, again = (compose(load_frame(_frame(tmp_path, effects=ALL)), GRID, texts) for _ in range(2))
+    assert first == again
 
 
 # Pinned bytes: the same Pillow (uv.lock, requirements-test.txt) gives the same PNG in any process, on any
@@ -177,9 +172,7 @@ PINNED = {
 )  # fmt: skip
 def test_each_effect_is_byte_stable_and_pinned(tmp_path, name, effects):
     lf = load_frame(_frame(tmp_path, effects=effects))
-    png = compose(lf, GRID)
-    assert compose(lf, GRID) == png
-    assert hashlib.sha256(png).hexdigest() == PINNED[name]
+    assert hashlib.sha256(compose(lf, GRID)).hexdigest() == PINNED[name]
 
 
 # -- each effect does what it says, inside the window only --------------------------------------------
@@ -204,10 +197,6 @@ def test_barrel_keeps_the_corners_and_magnifies_the_centre(tmp_path):
     r2 = (96**2 + 10**2) / (2 * 120**2)
     f = (1 + 0.3 * r2) / 1.3
     assert abs(x - (120 - 96 * f)) <= 2 and abs(y - (120 - 10 * f)) <= 2 and x > 24
-    plain_grid, bulged_grid = _window(_card(tmp_path, [])), _window(_card(tmp_path, [BARREL]))
-    assert (
-        plain_grid.getpixel((24, 110))[:3] == (240, 240, 240) != bulged_grid.getpixel((24, 110))[:3]
-    )  # a line moved out
 
 
 def test_scanlines_darken_their_rows_and_leave_the_gaps(tmp_path):

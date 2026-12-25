@@ -98,12 +98,9 @@ PAGE_ASSETS = {
 def _open_nofollow(path: Path) -> int:
     """A descriptor for the absolute ``path``, opened one component at a time from the directory before
     it, none of them followed if it is a symlink: ``O_NOFOLLOW`` alone guards only the last one, so a
-    directory on the way swapped for a symlink after the check would otherwise still be followed. Where
-    ``os.open`` takes no ``dir_fd``, only the last component is guarded. Directories are opened with
-    ``O_PATH`` where there is one, which needs only the search permission walking a path needs."""
+    directory on the way swapped for a symlink after the check would otherwise still be followed. Directories
+    are opened with ``O_PATH`` where there is one, which needs only the search permission walking a path needs."""
     nofollow, nonblock = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_NONBLOCK", 0)
-    if os.open not in os.supports_dir_fd:
-        return os.open(path, os.O_RDONLY | nofollow | nonblock)
     walk = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
     *dirs, name = Path(path).parts
     dfd = os.open(dirs[0], walk)
@@ -218,11 +215,13 @@ def _clean_png(png: bytes, width: int, height: int) -> bytes:
     return out.getvalue()
 
 
+def _rel(yaml_path: Path, p: Path) -> str:
+    return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
+
+
 def _header(spec_path: Path, yaml_path: Path, html: Path, sources: dict[str, str], kit: dict | None,
             versions: dict[str, str]) -> str:  # fmt: skip
-    def rel(p: Path) -> str:
-        return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
-
+    rel = partial(_rel, yaml_path)
     lines = [
         "# Captured by scripts/capture_frame.py; to rebuild the overlay:",
         f"#   uv run --with playwright python scripts/capture_frame.py {rel(spec_path)}",
@@ -380,9 +379,7 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     out = (renderer or partial(playwright_render, roots=roots))(html, width, height)
     png = _clean_png(out.png, width, height)
 
-    def rel(p: Path) -> str:
-        return Path(os.path.relpath(p, yaml_path.parent)).as_posix()
-
+    rel = partial(_rel, yaml_path)
     sources = {rel(html): sha256_hex(html.read_bytes())}
     for f in out.loaded:
         f = f.resolve()

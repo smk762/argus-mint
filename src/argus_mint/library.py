@@ -16,9 +16,7 @@ Thumbnails are previews only, never a card's image.
 
 from __future__ import annotations
 
-import hashlib
 import io
-import json
 import math
 import os
 import random
@@ -29,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field
 
 from argus_mint.render import Darklight, RenderError, RenderFailed, render_for_review
@@ -152,7 +151,7 @@ class Library:
             data = (self.root / e.file).read_bytes()
         except OSError as err:
             raise LibraryError(f"library image {e.file} can't be read: {err}") from err
-        if hashlib.sha256(data).hexdigest() != e.sha256:
+        if sha256_hex(data) != e.sha256:
             raise LibraryError(f"library image {e.file} differs from the one rendered")
         return data
 
@@ -260,9 +259,8 @@ def build(
     # An entry whose file is gone is rendered again, so it leaves the manifest: no id is listed twice.
     manifest.entries = [e for e in manifest.entries if (root / e.file).is_file()]
     done = {e.id for e in manifest.entries}
-    # Only a safety rejection is final. An error is tried again (as is a failure recorded before
-    # the two were told apart).
-    manifest.failed = [f for f in manifest.failed if f.get("rejected", False)]
+    # Only a safety rejection is final; an error is tried again.
+    manifest.failed = [f for f in manifest.failed if f["rejected"]]
     failed = {(f["group"], f["model"]) for f in manifest.failed}
 
     def save() -> None:
@@ -307,7 +305,7 @@ def build(
                     request=r.request,
                     attempts=tuple(a.to_json() for a in r.attempts),
                     file=file,
-                    sha256=hashlib.sha256(r.image).hexdigest(),
+                    sha256=sha256_hex(r.image),
                 )  # fmt: skip
             )
             save()
@@ -327,7 +325,3 @@ def describe(lib: Library) -> dict[str, Any]:
         "failed": len(m.failed),
         "directory": str(lib.root),
     }
-
-
-def dumps(obj: Any) -> str:
-    return json.dumps(obj, indent=2, ensure_ascii=False)

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import base64
 import copy
-import hashlib
 import json
 import re
 import time
@@ -35,6 +34,7 @@ from typing import Any
 
 import httpx
 import structlog
+from argus_cortex.hashing import sha256_hex
 
 from argus_mint._codec import canonical
 from argus_mint.render import GenResult, InitImage
@@ -235,13 +235,14 @@ def check_template(t: Template, models: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
+def _checkpoint(models: dict[str, Any], name: str) -> dict[str, Any] | None:
+    return next((c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == name), None)
+
+
 def check_render(models: dict[str, Any], model: str, loras: int) -> list[str]:
     """What would make darkroom refuse a text-to-image render on ``model`` with ``loras`` LoRAs, from its
     ``GET /models`` (``lora_counts``: it picks ``<family>.json`` or ``<family>+lora<N>.json``). Pure."""
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     offered = sorted(n for n in c.get("lora_counts") or [] if isinstance(n, int))
@@ -258,10 +259,7 @@ def check_inpaint(models: dict[str, Any], model: str, loras: int) -> list[str]:
     SDXL with 0 or 1 LoRA; two need a ``sdxl+lora2+inpaint.json`` in its workflow directory.
     Pure; an empty list means nothing was found.
     """
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     if "inpaint_lora_counts" not in c:
@@ -286,9 +284,7 @@ def _check_pose(got: Any, req: RenderRequest) -> str | None:
     if len(people) != 1:
         return "darkroom drew a different pose"
     try:
-        sent = hashlib.sha256(
-            canonical([[float(v) for v in point] for point in people[0].get("keypoints")])
-        ).hexdigest()
+        sent = sha256_hex(canonical([[float(v) for v in point] for point in people[0].get("keypoints")]))
     except (TypeError, ValueError):
         return "darkroom's record doesn't say which pose it drew"
     if sent != req.pose.keypoints_sha256:
@@ -321,10 +317,7 @@ def check_inpaint_pose(models: dict[str, Any], model: str, loras: int, controlne
     ``controlnet`` when the pose names one, else darkroom's default. Pure; an empty list means
     nothing was found.
     """
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     if "inpaint_pose_lora_counts" not in c:
@@ -412,7 +405,6 @@ class DarkroomClient:
         return models
 
     def check_template(self, t: Template) -> list[str]:
-        """:func:`check_template` against this darkroom."""
         return check_template(t, self.models())
 
     def preflight(self, req: RenderRequest) -> dict[str, Any]:
@@ -454,15 +446,12 @@ class DarkroomClient:
     # -- generation -----------------------------------------------------------------------------
 
     def check_render(self, model: str, loras: int) -> list[str]:
-        """:func:`check_render` against this darkroom."""
         return check_render(self.models(), model, loras)
 
     def check_inpaint(self, model: str, loras: int) -> list[str]:
-        """:func:`check_inpaint` against this darkroom."""
         return check_inpaint(self.models(), model, loras)
 
     def check_inpaint_pose(self, model: str, loras: int, controlnet: str | None = None) -> list[str]:
-        """:func:`check_inpaint_pose` against this darkroom."""
         return check_inpaint_pose(self.models(), model, loras, controlnet)
 
     def _stream(self, req: RenderRequest, init: InitImage | None = None) -> dict[str, Any] | str:
@@ -554,7 +543,7 @@ class DarkroomClient:
         except httpx.HTTPError as e:
             return GenResult.error(f"could not fetch image {rid}: {e}", ref=rid)
         expected = (record.get("image") or {}).get("sha256")
-        if not expected or hashlib.sha256(img.content).hexdigest() != expected:
+        if not expected or sha256_hex(img.content) != expected:
             return GenResult.error(f"image {rid} does not match the record's sha256", ref=rid)
         r = record.get("request") or {}
         workflow = {"name": r["workflow"], "sha256": r.get("workflow_sha256") or ""} if r.get("workflow") else None

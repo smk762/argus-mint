@@ -4,8 +4,8 @@ Renders go through darkroom, which takes its own leases (mint only tells it the 
 model in Ollama behind the suite's chat API, so the writer takes a lease on ``ollama:<model>`` first. The coordinator
 comes from argus-cortex's environment: ``ARGUS_GPU_BROKER_URL`` (with ``ARGUS_GPU_BROKER_TOKEN``) alone switches the
 argus-iris broker on, and cortex reads the tenant from ``gpu-tenant.yaml`` in the working directory or at
-``/app/gpu-tenant.yaml``, where the image ships it. Without argus-cortex installed (a base or ``cli`` install), or with
-no broker URL (or ``ARGUS_GPU_COORDINATOR=none``), nothing is leased. ``argus-mint serve`` registers the tenant at
+``/app/gpu-tenant.yaml``, where the image ships it. With no broker URL (or
+``ARGUS_GPU_COORDINATOR=none``), nothing is leased. ``argus-mint serve`` registers the tenant at
 startup (:func:`keep_registered`); the CLI registers with its first lease.
 """
 
@@ -14,6 +14,8 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
+
+from argus_cortex.gpu import aregistered, coordinator_from_env
 
 __all__ = ["BIO_KIND", "BIO_MODEL_MB", "BIO_VRAM_MB", "coordinator", "keep_registered"]
 
@@ -25,12 +27,8 @@ BIO_MODEL_MB = 7100
 
 
 def coordinator() -> Any | None:
-    """The GPU coordinator the environment names, or ``None`` (no argus-cortex, no ``ARGUS_GPU_BROKER_URL``, or
+    """The GPU coordinator the environment names, or ``None`` (no ``ARGUS_GPU_BROKER_URL``, or
     ``ARGUS_GPU_COORDINATOR=none``)."""
-    try:
-        from argus_cortex.gpu import coordinator_from_env  # noqa: PLC0415 - optional, in the server extra
-    except ImportError:
-        return None
     c = coordinator_from_env()
     return None if c.name == "none" else c
 
@@ -43,7 +41,5 @@ async def keep_registered(coordinator: Any | None) -> AsyncIterator[None]:
     if coordinator is None:
         yield
         return
-    from argus_cortex.gpu import aregistered  # noqa: PLC0415 - optional, in the server extra
-
     async with aregistered(coordinator):
         yield

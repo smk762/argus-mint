@@ -27,6 +27,7 @@ from tests.test_teasers import (
     REPO,
     Stub,
     _make,
+    _wait,
     app,  # noqa: F401 - a fixture
     choose,
     rendered_background,
@@ -158,10 +159,7 @@ def test_a_teaser_draft_over_http_records_the_projects_frame(app):  # noqa: F811
     c = build()
     r = c.post(f"/projects/{PID}/scenes/shoreline/1/backgrounds", headers=AUTH)
     assert r.status_code == 202
-    for _ in range(200):
-        s = c.get(f"/projects/{PID}/scenes/shoreline/1/backgrounds").json()
-        if s["job"]["status"] in ("done", "failed"):
-            break
+    s = _wait(c, f"/projects/{PID}/scenes/shoreline/1/backgrounds")
     bg = s["backgrounds"][0]["id"]
     c.post(f"/projects/{PID}/backgrounds/{bg}/review", json={"decision": "approve", "by": "m"}, headers=AUTH)
     choose(root, "T2", bg)
@@ -265,20 +263,12 @@ def test_capture_never_overwrites_a_reviewed_frame(spec):
     with pytest.raises(capture_frame.CaptureError, match="never changes; capture a new version"):
         capture_frame.capture(spec, renderer=stub_renderer())
     assert (frame.read_text(), (frame.parent / "test-feed-v1.png").read_bytes()) == before
-    # a spec copied for v2 that still names v1's overlay is refused too: it would move v1's hash
-    doc = json.loads(spec.read_text())
-    doc["yaml"], doc["frame"] = "../test-feed-v2.yaml", {**SPEC_FRAME, "version": 2}
-    spec.write_text(json.dumps(doc))
-    with pytest.raises(capture_frame.CaptureError, match="overlay of test-feed-v1.yaml, which is approved"):
-        capture_frame.capture(spec, renderer=stub_renderer(size=(50, 50)))
-    assert (frame.read_text(), (frame.parent / "test-feed-v1.png").read_bytes()) == before
-    assert not (frame.parent / "test-feed-v2.yaml").exists()
 
 
-@pytest.mark.parametrize("spelling", ["./test-feed-v1.png", "sub/../test-feed-v1.png"])
-def test_a_reviewed_sibling_naming_the_overlay_another_way_stops_the_capture(spec, spelling):
-    """The overlay a sibling names is resolved as the frame loader resolves it, so another spelling of the
-    same PNG is still that approved frame's overlay."""
+@pytest.mark.parametrize("spelling", ["test-feed-v1.png", "./test-feed-v1.png", "sub/../test-feed-v1.png"])
+def test_a_reviewed_sibling_naming_the_overlay_stops_the_capture(spec, spelling):
+    """A spec copied for v2 that still names v1's overlay would move v1's hash. The overlay is resolved as the
+    frame loader resolves it, so another spelling of the same PNG is still that approved frame's."""
     _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())
     (frame.parent / "sub").mkdir()
     frame.write_text(
@@ -340,7 +330,10 @@ def test_capture_rolls_the_png_back_when_it_fails_before_the_yaml_is_written(spe
     png, frame = capture_frame.capture(spec, renderer=stub_renderer())  # a draft to recapture
     before = frame.read_text(), png.read_bytes()
 
-    def no_temp(*_a, **_k):
+    on_disk = []
+
+    def no_temp(*_a, **_k):  # the YAML's temp file: the new PNG is already in place
+        on_disk.append(png.read_bytes())
         raise OSError(28, "No space left on device")
 
     def other_art(html: Path, width: int, height: int):  # same size, other pixels: a new PNG would differ
@@ -352,6 +345,7 @@ def test_capture_rolls_the_png_back_when_it_fails_before_the_yaml_is_written(spe
     monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_temp)
     with pytest.raises(OSError, match="No space left"):
         capture_frame.capture(spec, renderer=other_art)
+    assert on_disk and on_disk[0] != before[1]  # it was replaced, so the rollback ran
     assert (frame.read_text(), png.read_bytes()) == before
     png.unlink()
     frame.unlink()
