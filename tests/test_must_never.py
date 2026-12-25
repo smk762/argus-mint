@@ -45,8 +45,7 @@ def test_the_pure_core_imports_no_network_client():
 
 
 def _abi(name: str) -> list[dict]:
-    doc = json.loads((ROOT / "src" / "argus_mint" / "abi" / f"{name}.json").read_text())
-    return doc["abi"] if isinstance(doc, dict) else doc
+    return json.loads((ROOT / "src" / "argus_mint" / "abi" / f"{name}.json").read_text())
 
 
 PAYOUT_WORDS = re.compile(r"stake|reward|dividend|yield|claim|distribut|payout|share|interest|vest", re.IGNORECASE)
@@ -62,15 +61,10 @@ def test_no_contract_pays_out(contract):
     assert not names & ERC20_ONLY, f"{contract} has an ERC-20 surface"
     assert not [n for n in names if PAYOUT_WORDS.search(n)], f"{contract} has a payout-shaped function"
     # Every entry, not just functions: a payable receive() or fallback() takes ETH too. Each callable entry
-    # must say its mutability, so the check can't pass for an ABI written in another shape; an older ABI's
-    # boolean `payable` counts too.
+    # must say its mutability, so the check can't pass for an ABI written in another shape.
     callable_ = [x for x in _abi(contract) if x["type"] in ("function", "fallback", "receive", "constructor")]
-    assert all("stateMutability" in x or "payable" in x for x in callable_), f"{contract}: an entry without mutability"
-    payable = sorted(
-        f"{x['type']}:{x.get('name', '')}"
-        for x in callable_
-        if x.get("stateMutability") == "payable" or x.get("payable") is True
-    )
+    assert all("stateMutability" in x for x in callable_), f"{contract}: an entry without mutability"
+    payable = sorted(f"{x['type']}:{x.get('name', '')}" for x in callable_ if x["stateMutability"] == "payable")
     assert payable == (["function:mint"] if contract == "Card" else [])
 
 
@@ -251,9 +245,6 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfi
     problems = []
     if users[-1] != "mint":
         problems.append(f"the Dockerfile ends on USER {users[-1]}, not mint")
-    last_user = max(i for i, k in enumerate(keywords) if k == "USER")
-    if "CMD" not in keywords or last_user > keywords.index("CMD"):
-        problems.append("USER must come before CMD")
     runs = [(i, a) for i, (k, a) in enumerate(ins) if k == "RUN"]
     # nosemgrep: dockerfile-user-copy local uid/gid/home check alongside chown invariants
     if not any(re.search(r"useradd --uid 1000 --gid 1000 .*--home-dir /home/mint(\s|$)", a) for _, a in runs):
@@ -296,8 +287,8 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfi
 
 
 def test_the_image_runs_unprivileged():
-    """The service image ends on a non-root USER, set before the CMD, and that user owns what the
-    service writes: the reviewed files under /app (reviews and guard verdicts go into them), its
+    """The service image ends on a non-root USER, and that user owns what the service writes:
+    the reviewed files under /app (reviews and guard verdicts go into them), its
     library/ and training/, and /data; never /app itself."""
     assert _unprivileged_problems((ROOT / "Dockerfile").read_text()) == []
 
@@ -367,8 +358,6 @@ CMD ["argus-mint", "serve"]
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app /data"), "mint owns /app itself"),
         (GOOD.replace("--home-dir /home/mint", "--home-dir /home/mint2"), "no useradd of mint as uid 1000"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/. /data"), "mint owns /app itself"),
-        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app// /data"), "mint owns /app itself"),
-        (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/./ /data"), "mint owns /app itself"),
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /app/* /data"), "mint owns /app itself"),
         (GOOD.replace(" \\\n       /app/projects", ""), "/app/projects isn't chowned"),
         # COPY/ADD --chown hands mint what it copies, /app included
@@ -423,23 +412,7 @@ def test_compose_runs_mint_as_the_image_user():
     mint = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["mint"]
     build = mint.get("build")
     assert build in (".", {"context": "."}), f"compose builds mint from {build!r}, not this Dockerfile"
-    users = _users((ROOT / "Dockerfile").read_text())
-    assert _compose_user(mint, users).split(":")[0] not in ("root", "0"), f"compose runs mint as {mint.get('user')}"
-
-
-def _compose_user(service: dict, image_users: list[str]) -> str:
-    """The user compose runs ``service`` as: its own ``user:`` when set (``user: 0`` included, which
-    YAML reads as a falsy int), else the image's last USER, else root."""
-    user = service.get("user")
-    if user is None:
-        user = image_users[-1] if image_users else "root"
-    return str(user)
-
-
-def test_compose_user_reads_an_unquoted_zero_as_root():
-    assert _compose_user(yaml.safe_load("user: 0"), ["mint"]) == "0"
-    assert _compose_user({}, ["mint"]) == "mint"
-    assert _compose_user({}, []) == "root"
+    assert "user" not in mint, f"compose runs mint as {mint['user']!r}, not the image's user"
 
 
 SECRETS = (

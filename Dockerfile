@@ -41,7 +41,6 @@ ENV ARGUS_MINT_TEMPLATES_DIR=/app/templates \
     ARGUS_MINT_SAMPLES_DIR=/data/samples \
     ARGUS_MINT_BACKGROUNDS_DIR=/data/backgrounds
 # gpu-tenant.yaml is in /app (COPY . .), where argus-cortex looks for the GPU tenant manifest.
-# .dockerignore keeps .git, .env files, keys and keystores out of the build context, so out of the image.
 
 # Run unprivileged: uid/gid 1000, the usual first host user, so bind mounts stay writable without
 # a chown. The service writes reviews and guard verdicts into the reviewed files (templates, frames,

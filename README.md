@@ -116,13 +116,9 @@ argus-mint review drafts/unit-17 --as owner --by <name> --approve
 argus-mint publish drafts/unit-17 --card 0x… --ipfs-api http://127.0.0.1:5001 > unit-17.json   # pins, signs
 ```
 
-**Frames.** Renders are clean, full-bleed art. A frame is a reviewed PNG overlay, transparent inside its art window, with an optional slot for the card's name. It's described in a YAML file next to it, which goes through the same `draft | approved | retired` review as templates ([frames/card-green-v1.yaml](frames/card-green-v1.yaml)). Render at the art window's aspect ratio (the template's `width`/`height`): the art is scaled to cover the window and the overflow is cropped. A framed card's provenance names the frame and its hash, and points to the unframed art on IPFS.
+Frames, card text and bios are described in [docs/catalogue.md](docs/catalogue.md).
 
 **Provenance.** A card's metadata has a `provenance` block, which the mint voucher's `contentHash` covers. It names the template (id, version, hash), the seed and attempt count, and the render's choices: the template `variables`, the checkpoint (`model`) and the `loras` with their weights. Those are enough to rebuild the exact render request: `fill(template, variables, seed, model, chosen)`, where `chosen` is what `loras` lists after the template's own LoRAs (`fill` adds those itself). The variables are values from the template's fixed lists, never free text. Cards minted before 0.2.1 lack these three fields.
-
-**Card text.** A frame has text slots, each with a font, size and box; text shrinks to fit and is clipped with an ellipsis if it still doesn't. argus-mint fills `name` and `bio`. The consumer fills the rest (`--text class=…`, `--text stats=…`) with display text from its own records. That text is shown on the card, never written into the metadata as stats.
-
-**Bios.** A language model writes each card's flavour text from a reviewed bio template ([bios/example-bio-v1.yaml](bios/example-bio-v1.yaml): Mistral NeMo, fruity). It sees only the template's fixed-list values and writes a `{name}` token; argus-mint puts the real name in afterwards, so a player's name never reaches a model. darkroom's text check screens every bio, and flagged ones are rewritten. The moderator and the owner then read it on the card during review. The bio becomes the card's `description`.
 
 On-chain, each step signs with a Foundry keystore account (`--account` / `$ARGUS_MINT_ACCOUNT`) or `$ARGUS_MINT_SIGNER_KEY`:
 
@@ -144,39 +140,13 @@ make serve-up                               # or in docker with Kubo (compose pr
 argus-mint serve --host 127.0.0.1 --port 8108 --cors http://localhost:3108   # directly; --cors overrides ARGUS_MINT_CORS_ORIGINS
 ```
 
-| Endpoint | |
-|---|---|
-| `GET /health` | version, wire version, network, Card, what it can do (`capabilities`), which backends answer; also the suite's `ServiceHealth` (`status`, `started_at`, `wire`, `checks`) |
-| `GET /templates` `/frames` `/bios` | the reviewed files, every status, with hashes; `GET /frames/{id}/{version}/overlay` |
-| `GET /drafts` | newest first, `?status=pending\|approved\|rejected\|published`, paged |
-| `GET /drafts/{id}` | the draft and its reviews; the pins and signed voucher once published |
-| `GET /drafts/{id}/image` `/art` | the card image reviewers approve, and the unframed render |
-| `POST /drafts` | render, write the bio, frame: a new pending draft (moderator token) |
-| `POST /drafts/{id}/challenge` | the sign-in message the owner's wallet signs: `{action: "review", approve}` to approve or reject, or `{action: "edit", edit: {name?, bio?, texts?, style?}}` for an edit. An edit's message covers the sha256 of exactly that edit |
-| `POST /drafts/{id}/review` | moderator by token, owner by signed challenge |
-| `POST /drafts/{id}/publish` | pin and sign an approved draft, a card or a teaser (moderator token) |
-| `GET /posts/ready`, `POST /drafts/{id}/posted` | approved teasers to post, and recording a post (poster or moderator token), [docs/projects.md](docs/projects.md#posting) |
-| `POST /drafts/{id}/edit` | the owner changes the card's text or style, with the signed edit challenge (`message`, `signature`) and the same `name`, `bio`, `texts` and `style` it was issued for; any difference is refused. A rejection closes that image; an edit draws a new image and both reviewers see it afresh, including on a rejected draft. Not on a published one. The moderator only approves or rejects |
-| `POST /frames/{id}/{version}/layout`, `GET /frames/{id}/{version}/fonts/…` | where each line of text goes, and the frame's fonts, so a browser can preview a restyled card as SVG before it is baked |
-| `GET /library`, `GET /library/{id}/image[?thumb=w]` | pre-rendered portraits; `POST /drafts` with `library: <id>` makes a card from one without a GPU |
-| `POST /samples`, `GET /samples[/{id}]` | sample cards of a template, frame and bio (any status) for their reviewer, as background jobs; local only (moderator token) |
-| `GET /samples/{id}/{n}/art`, `/framed` | sample *n*'s unframed render and framed card, as PNGs (`art` / `framed` in the job say which exist) |
-| `POST /frames/{id}/{version}/preview` | a frame (any status) on a draft's art (`art: {draft}`) or a sample's (`art: {sample, n}`), as a PNG |
-| `GET /templates/{id}/{version}/check` | what would make darkroom refuse to render the template, from its model list: missing checkpoints or LoRAs, no workflow for a LoRA count, a negative prompt, `guidance` or `clip_skip` a workflow can't take |
-| `POST /{templates,frames,bios}/{id}/{version}/review` | approve a draft or retire an approved file. This writes `status`, `approved_by` and `approved_at` into the YAML, keeping its comments (moderator token). With a darkroom configured, a template it can't render isn't approved (409, with the problems) |
+Every endpoint, with its auth and shapes, is in [docs/api.md](docs/api.md).
 
 **Who can do what.** The moderator token (`ARGUS_MINT_MODERATOR_TOKEN`) creates drafts, renders samples, approves or retires templates, frames and bio templates, reviews as the moderator, and publishes. The owner reviews by signing an EIP-4361 (Sign-In with Ethereum) message with the wallet the card will be minted to. The message names the draft, the decision and the image's sha256, and works once. Neither role can act as the other.
 
 **Checkpoints, sampling and LoRAs.** A template lists the checkpoints a card may use (`models`, reviewed with it; `model` is the default). `draft --model`, `sample --model` and `POST /drafts` with `model` choose one; anything else is refused.
 
-The template's `sampling` and `negative` apply unless `sampling_by_family` or `negative_by_family` has an entry for the checkpoint's family. The family is its top folder: `sdxl`, `flux`, `flux-klein`, `sd35`. `sampling_by_model`, keyed by a checkpoint the template lists, takes precedence over both, for a checkpoint that needs different sampling from the rest of its family (Flux schnell takes about 4 steps where dev takes 20). Flux sets `guidance`, and its negative is `""`, since darkroom's Flux workflows have no slot for one.
-
-A template can also offer `lora_options`, each with:
-- allowed `weights`
-- `trigger_words`
-- the checkpoints it pairs with
-
-A card may choose up to `max_loras` of them (`--lora NAME[@WEIGHT]`, or `loras` in the API).
+The template also sets the sampling and negative prompt per checkpoint family or checkpoint, and the LoRAs a card may choose (`--lora NAME[@WEIGHT]`, or `loras` in the API): [docs/catalogue.md](docs/catalogue.md).
 
 Rendering other families, and LoRAs, needs argus-darkroom 0.1.3 or later with a workflow directory (its Docker image's default). darkroom picks a workflow by family and LoRA count, and returns a 400 when none fits. `argus-mint preflight` and approval through the API check a template against darkroom's `GET /models` first, so such a mismatch is found at review rather than at render. Each attempt records darkroom's workflow (name and sha256).
 
@@ -184,20 +154,9 @@ Rendering other families, and LoRAs, needs argus-darkroom 0.1.3 or later with a 
 
 An entry can make a card only if the approved template renders exactly the request the entry was rendered from. The draft then records the entry, and its provenance is that of a live render.
 
-**Auto-moderation** (`ARGUS_MINT_AUTO_MODERATE=1`, off by default): the platform gates on safety, the owner on quality.
-- **When it approves:** if darkroom's image guards passed the art, its text check passed the bio, and the name and display text pass a word filter, the moderator's approval is recorded as `auto: platform checks`.
-- **When it holds:** anything else waits for a human moderator, with the reason in `auto_check.held`.
-- **A teaser** of an embodied identity also needs argus-proof to score its figure at least the identity's `min_score` ([the identity check](docs/projects.md#the-identity-check)). Below it, or with proof down, it is held.
-- **The word filter:** better-profanity's list, which catches letter swaps, plus your own terms in `ARGUS_MINT_BLOCKLIST`, one per line.
-- **The owner** always reviews.
+**Auto-moderation** (`ARGUS_MINT_AUTO_MODERATE=1`, off by default): the platform gates on safety, the owner on quality. What it checks, and what it holds for a person, is in [docs/review.md](docs/review.md).
 
-**Editing and styling are the owner's.** The owner can change the name, the bio and the display text. They can also restyle the frame:
-- **Border:** a tint colour and strength.
-- **Each text slot:** colour, an effect (shadow, outline or glow) and a background (colour, opacity, rounded corners).
-
-Any colours are allowed; if the owner wants black on black, so be it. A frame can set `style_locked: true` to refuse restyling.
-
-The browser previews a restyle as SVG from `/layout` and the fonts, using the same tint matrix as the server. argus-mint bakes the PNG when the owner confirms, and that PNG is what gets reviewed and published. Provenance records the style, so the card can be redrawn exactly. Edited text never reaches a model, so an edited bio goes through the word filter rather than darkroom.
+**Editing and styling are the owner's.** The owner can change the name, the bio and the display text. They can also restyle the frame (a border tint, and each text slot's colour, effect and background): [docs/customise.md](docs/customise.md).
 
 **Configuration** is `ARGUS_MINT_*` (see [.env.example](.env.example)):
 - **Files:** `DRAFTS_DIR`, `SAMPLES_DIR`, `LIBRARY_DIR`, `TEMPLATES_DIR`, `FRAMES_DIR`, `BIOS_DIR`, `PROJECTS_DIR` (teaser projects, [docs/projects.md](docs/projects.md)), `BACKGROUNDS_DIR` (their rendered scene backgrounds), `ANCHORS_DIR` (each project's anchors of posted teasers, for `argus-mint teasers anchor` and `export`), `TRAINING_DIR` (identity training records and candidates).

@@ -37,10 +37,6 @@ function compareBytes(a, b) {
   return a.length - b.length;
 }
 
-function equalBytes(a, b) {
-  return a.length === b.length && compareBytes(a, b) === 0;
-}
-
 // --- Merkle --------------------------------------------------------------------------------
 
 /** Leaf hash of a 32-byte value: keccak256(keccak256(abi.encode(bytes32))). */
@@ -56,7 +52,7 @@ function hashPair(a, b) {
 export function verifyMerkleProof(rootHex, valueHex, proofHex) {
   let node = fromHex(merkleLeaf(valueHex));
   for (const p of proofHex) node = hashPair(node, bytes32(p));
-  return equalBytes(node, bytes32(rootHex));
+  return compareBytes(node, bytes32(rootHex)) === 0;
 }
 
 // --- commit / reveal -----------------------------------------------------------------------
@@ -68,7 +64,7 @@ export function commitmentFor(secretHex) {
 
 /** True when `secret` is the preimage of `commitment` (sha256). */
 export function verifyReveal(commitmentHex, secretHex) {
-  return equalBytes(bytes32(commitmentHex), sha256(fromHex(secretHex)));
+  return compareBytes(bytes32(commitmentHex), sha256(fromHex(secretHex))) === 0;
 }
 
 // --- drand quicknet ------------------------------------------------------------------------

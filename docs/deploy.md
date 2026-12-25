@@ -113,6 +113,12 @@ Sourcify is the default. Blockscout (`base-sepolia.blockscout.com`, `base.blocks
 | `make deploy VERIFIER=etherscan` | Basescan | `ETHERSCAN_API_KEY` in `.env` (try a free key first) |
 | `make deploy VERIFIER=none` | skip verification | — |
 
+Basescan also takes an upload without a key, at `https://sepolia.basescan.org/verifyContract?a=<address>` (or `basescan.org`): choose *Solidity (Standard-Json-Input)*, upload the contract's compiler input, and paste its ABI-encoded constructor arguments without the `0x`. Write the input from `contracts/`, at the commit that was deployed:
+
+```bash
+forge verify-contract <address> src/Card.sol:Card --chain 84532 --verifier sourcify --show-standard-json-input > Card.json
+```
+
 ### RPC
 
 `BASE_SEPOLIA_RPC_URL` / `BASE_RPC_URL` in `.env` default to the public endpoints. If one is rate-limiting or down, swap in another from `.env.example`, or a provider URL.

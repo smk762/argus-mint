@@ -4,8 +4,6 @@ A teaser is an image with a quote on it, made to show an upcoming story before t
 
 A teaser is drawn in layers: a **background** from a scene, then the **identity** painted into it (or, for a viewpoint identity, its frame over the top), then the **quote**.
 
-> Checking a teaser's identity is on the way ([epic #47](https://github.com/smk762/argus-mint/issues/47)). This page covers the project's files, the checks on them, their review, backgrounds, teaser drafts, training an identity's LoRA, posting, anchoring, minting and the export, which are here now.
-
 ## Files
 
 One directory per project, under `ARGUS_MINT_PROJECTS_DIR` (default `projects`). A real project usually lives outside any repository. [projects/example-teasers](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers) is a neutral example.
@@ -90,18 +88,8 @@ An approved or retired file never changes, except the server-written `guard` blo
 | `GET /projects/{id}` | | `{id, files, checks}`. Each file is `{kind, id, version, status, hash, file, doc}`; the teaser links are kind `teasers`. `checks.guard` holds the stored verdicts that still hold. Without the moderator token, draft files are left out, a consented reference's `subject` and `release_sha256` are omitted, and `checks.problems` is empty (bundle-wide problems and consent status stay with the moderator). The moderator token returns every file as stored |
 | `POST /projects/{id}/files/{kind}/{item}/{version}` | moderator | `{doc}` writes a draft `project`, `identity`, `scene`, `line`, `pose` or `teasers` (the links; `item` is the project's id). Leave out `status`, `approved_by`, `approved_at` and `guard`. SingGuard judges the texts first and its verdicts are saved with the file. Returns `{file, checks}`. A new project starts with `files/project/{id}/1` |
 | `POST /projects/{id}/files/{kind}/{item}/{version}/review` | moderator | `{decision: "approve" \| "retire", by}` |
-| `POST /projects/{id}/scenes/{scene}/{version}/backgrounds` | moderator | start a background job (202): the scene's set, with its `job` |
-| `GET /projects/{id}/backgrounds` | | `{sets}`, one per scene version |
-| `GET /projects/{id}/scenes/{scene}/{version}/backgrounds` | | one set |
-| `GET /projects/{id}/backgrounds/{bg}/image` | | a background's PNG |
-| `POST /projects/{id}/backgrounds/{bg}/review` | moderator | `{decision: "approve" \| "reject", by, note}` |
-| `POST /projects/{id}/teasers/{n}/draft` | moderator | `{to}`: a teaser draft (201) |
-| `GET /projects/{id}/tracker` | | `{project, links_version, teasers}`: each teaser's stages and drafts |
-| `GET /projects/{id}/identities/{identity}/{version}/training` | | the training record and each step's status |
-| `POST /projects/{id}/identities/{identity}/{version}/training/{step}` | moderator | start one training step (202) |
-| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | | a candidate's PNG |
-| `GET /posts/ready` | poster or moderator | approved teaser drafts to post ([below](#posting)) |
-| `POST /drafts/{id}/posted` | poster or moderator | `{where, url, at, sha256}`: record a post |
+
+The routes for backgrounds, teaser drafts, the tracker, training and posting are in [api.md](api.md#teaser-projects).
 
 ## Backgrounds
 
@@ -377,15 +365,3 @@ Publishing is optional for any approved draft, a card or a teaser: `POST /drafts
 ## Export
 
 `argus-mint export <project> --out DIR` writes, for each teaser number with an approved draft, `T<n>.png` (byte for byte the reviewed image) and `T<n>.json`, its record: the draft id and status, each linked file by id, version and hash, the background (with its seeds, checkpoint and LoRAs when `--backgrounds` or `ARGUS_MINT_BACKGROUNDS_DIR` is given), the frame and texts, the render (template, final seed, every attempt's seed, checkpoint, LoRAs, the inpainting input), `made_with`, the reviews, the posts and each anchor holding the image, with its Merkle proof. For a number with several approved drafts, the newest posted one is written, else the newest.
-
-## Capabilities
-
-`capabilities.post` is true when a poster or moderator token is set and the server isn't read-only.
-
-`capabilities.backgrounds` is true when the moderator token and a darkroom are set and the server isn't read-only. `capabilities.teasers` is true when the moderator token is set and the server isn't read-only (an embodied teaser also needs darkroom).
-
-`capabilities.author_catalogue` is true when the moderator token is set, the projects directory is writable, and the server isn't read-only.
-
-`capabilities.identity_training`: see [Training an identity](#training-an-identity).
-
-`capabilities.identity_check` is true when `ARGUS_MINT_PROOF_URL` is set and the server isn't read-only: an embodied identity's teasers are scored ([The identity check](#the-identity-check)). Without it they are held as unchecked.

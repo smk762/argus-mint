@@ -19,9 +19,6 @@ contract CardTest is Test {
     address signer;
     uint256 signerKey;
 
-    event Minted(uint256 indexed tokenId, bytes32 indexed assetId, bytes32 contentHash, address indexed to);
-    event PermanentURI(string value, uint256 indexed id);
-
     function setUp() public {
         (signer, signerKey) = makeAddrAndKey("signer");
         card = new Card("Test Cards", "TCARD", "https://api.example/cards/", admin, signer, metadataOp, royalty, 250);
@@ -58,7 +55,7 @@ contract CardTest is Test {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
         bytes memory sig = _sign(v, signerKey);
         vm.expectEmit(address(card));
-        emit Minted(1, v.assetId, v.contentHash, player);
+        emit Card.Minted(1, v.assetId, v.contentHash, player);
         vm.prank(relayer); // anyone may submit a voucher
         uint256 id = card.mint(v, sig);
         assertEq(id, 1);
@@ -208,7 +205,7 @@ contract CardTest is Test {
         vm.expectEmit(address(card));
         emit IERC4906.MetadataUpdate(1);
         vm.expectEmit(address(card));
-        emit PermanentURI("ipfs://bafyfinal", 1);
+        emit Card.PermanentURI("ipfs://bafyfinal", 1);
         vm.prank(metadataOp);
         card.freeze(1, "ipfs://bafyfinal");
         assertTrue(card.isFrozen(1));
