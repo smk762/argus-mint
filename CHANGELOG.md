@@ -27,11 +27,11 @@ All notable changes to this project are documented here. Versions come from git 
 - darkroom's record must also name the checkpoint, negative prompt, sampling, size and LoRAs that were asked for, or the
   image is refused.
 - A live `argus-mint publish` publishes a draft once: it writes the draft's `publish.json` and refuses a draft that has
-  one. `publish` reads `ARGUS_MINT_CARD` and `ARGUS_MINT_VOUCHER_TTL`, `draft` reads `ARGUS_MINT_CONSUMER`, and every
+  one, unless its voucher has expired and the new one is for the same contract. `publish` reads `ARGUS_MINT_CARD` and `ARGUS_MINT_VOUCHER_TTL`, `draft` reads `ARGUS_MINT_CONSUMER`, and every
   command with `--policy` reads `ARGUS_MINT_POLICY`. The network stays a flag.
 - `argus-mint export` fails with the reason when a background or a draft's posts can't be read.
 - `chain.connect` clients raise `chain.RpcError` in place of requests' exceptions, and `chain.send` raises
-  `chain.TxPending` when a sent transaction isn't confirmed.
+  `chain.TxPending` when a transaction was sent, or may have been, and isn't confirmed. A transaction is posted once.
 - The JS verifier throws `no Ledger at <address>` when there is no contract there. It used to read as "nothing anchored".
 - CI checks the branch rules: PRs into `dev`, and `main` following `dev` (`.github/workflows/branch-rules.yml`).
 - Wire 1.23: `ReviewRequest.image_sha256` (optional) names the image the reviewer was shown, and the decision is refused (409) if the card was redrawn since. `TextEdit.name` can't be empty. `SaveProjectFile.doc` is typed as an object in the schema again.

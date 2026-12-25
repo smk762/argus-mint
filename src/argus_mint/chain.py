@@ -17,7 +17,7 @@ try:
     from requests import RequestException
     from web3 import Web3
     from web3.contract import Contract
-    from web3.exceptions import TimeExhausted
+    from web3.exceptions import TimeExhausted, Web3Exception
 except ImportError as e:  # pragma: no cover - exercised only without the extra
     raise ImportError("the chain clients need the `chain` extra: pip install 'argus-mint[chain]'") from e
 
@@ -39,11 +39,16 @@ class TxFailed(Exception):
 
 
 class TxPending(TimeExhausted):
-    """A transaction was sent, but its receipt could not be had yet: it may still land."""
+    """A transaction was sent, or may have been, but its receipt could not be had yet: it may still land."""
 
 
 class RpcError(ConnectionError):
-    """An RPC endpoint failed to answer. Names its host, never the URL (see :func:`redact_url`)."""
+    """An RPC endpoint failed to answer. Names its host, never the URL (see :func:`redact_url`).
+
+    ``refused``: it answered with an HTTP 4xx, so it didn't act on the request.
+    """
+
+    refused = False
 
 
 class NoRpcAvailable(Exception):
@@ -62,7 +67,16 @@ def redact_url(url: str) -> str:
 
 
 class _Provider(Web3.HTTPProvider):
-    """requests' errors repeat the whole URL, key and all: raise :class:`RpcError` in their place."""
+    """requests' errors repeat the whole URL, key and all: raise :class:`RpcError` in their place.
+
+    A transaction is posted once: web3 would repeat it after a timeout, and a node that took the first one
+    answers the next "already known", which reads as a failure.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        retry = self.exception_retry_configuration
+        retry.method_allowlist = [m for m in retry.method_allowlist if m != "eth_sendRawTransaction"]
 
     def make_request(self, method: Any, params: Any) -> Any:
         try:
@@ -70,8 +84,11 @@ class _Provider(Web3.HTTPProvider):
         except RequestException as e:
             status = f" {e.response.status_code}" if e.response is not None else ""
             reason = f"{type(e).__name__}{status} on {method}"
+            refused = e.response is not None and 400 <= e.response.status_code < 500
         # Outside the handler, so the original isn't chained as this one's context.
-        raise RpcError(f"{redact_url(str(self.endpoint_uri))}: {reason}")
+        error = RpcError(f"{redact_url(str(self.endpoint_uri))}: {reason}")
+        error.refused = refused
+        raise error
 
 
 def connect(network: Network | str, urls: Sequence[str] | None = None, *, timeout: float = 10) -> Web3:
@@ -128,7 +145,8 @@ def contract(w3: Web3, name: str, address: str) -> Contract:
 def send(w3: Web3, fn: Any, account: Any = None, *, value: int = 0, timeout: float = 120) -> Any:
     """Send a contract function call (with ``value`` wei attached) and return its receipt.
 
-    Raises :class:`TxPending` when the receipt isn't there within ``timeout`` seconds.
+    Raises :class:`TxPending` when the receipt can't be had within ``timeout`` seconds, or when the node
+    failed to say whether it took the transaction.
 
     ``account`` is a ``LocalAccount`` (the tx is signed locally) or an address the node
     holds unlocked (dev chains); ``None`` uses ``w3.eth.default_account``.
@@ -141,12 +159,19 @@ def send(w3: Web3, fn: Any, account: Any = None, *, value: int = 0, timeout: flo
                 "value": value,
             }
         )
-        tx_hash = w3.eth.send_raw_transaction(account.sign_transaction(tx).raw_transaction)
+        signed = account.sign_transaction(tx)
+        tx_hash = signed.hash
+        try:
+            w3.eth.send_raw_transaction(signed.raw_transaction)
+        except RpcError as e:
+            if e.refused:
+                raise
+            raise TxPending(f"transaction {hex0x(bytes(tx_hash))} may have been sent: {e}") from e
     else:
         tx_hash = fn.transact({"value": value} | ({"from": account} if account else {}))
     try:
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=timeout)
-    except (TimeExhausted, RpcError) as e:
+    except (Web3Exception, ValueError, RpcError) as e:  # a timeout, or a node that errs when asked
         raise TxPending(f"transaction {hex0x(bytes(tx_hash))} was sent but isn't confirmed: {e}") from e
     if receipt.status != 1:
         raise TxFailed(f"transaction {hex0x(bytes(tx_hash))} reverted")

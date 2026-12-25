@@ -60,6 +60,45 @@ def test_cli_network_sets_chain_id(tmp_path, template_doc):
     assert runner.invoke(app, [*base, "--network", "polygon"]).exit_code != 0
 
 
+@pytest.mark.parametrize(
+    ("failing", "expected"),
+    [("eth_sendRawTransaction", "may have been sent"), ("eth_getTransactionReceipt", "was sent but isn't confirmed")],
+)
+def test_a_send_with_no_clear_answer_is_not_reported_as_failed(failing, expected, monkeypatch):
+    """The node drops the connection on the send, or answers the receipt poll with a JSON-RPC error: it may land."""
+    pytest.importorskip("web3")
+    import requests
+    from eth_account import Account
+    from web3 import Web3
+
+    from argus_mint import chain
+
+    sent = []
+
+    def answer(self, method, params):
+        if method == "eth_sendRawTransaction":
+            sent.append(Web3.keccak(hexstr=params[0]))
+            if failing == method:
+                raise requests.ReadTimeout("slow")
+            return {"jsonrpc": "2.0", "id": 1, "result": "0x" + "ab" * 32}
+        if method == failing:
+            return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32016, "message": "over rate limit"}}
+        return {"jsonrpc": "2.0", "id": 1, "result": "0x0"}
+
+    monkeypatch.setattr(Web3.HTTPProvider, "make_request", answer)
+    w3 = Web3(chain._Provider("http://node.invalid"))
+    assert "eth_sendRawTransaction" not in w3.provider.exception_retry_configuration.method_allowlist  # posted once
+    assert "eth_call" in w3.provider.exception_retry_configuration.method_allowlist
+
+    class Fn:
+        def build_transaction(self, tx):
+            return tx | {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+
+    with pytest.raises(chain.TxPending, match=expected) as e:
+        chain.send(w3, Fn(), Account.create())
+    assert len(sent) == 1 and "0x" + bytes(sent[0]).hex() in str(e.value)
+
+
 def test_rpc_errors_never_carry_the_provider_key():
     pytest.importorskip("web3")
     from argus_mint.chain import NoRpcAvailable, connect, redact_url

@@ -170,7 +170,7 @@ argus-mint review [OPTIONS] DRAFT_DIR
 
 Step 3 of 3: pin an approved draft, build its metadata and sign the mint voucher; print JSON.
 
-Refuses a draft the moderator and the owner haven't both approved, or whose files changed since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or $ARGUS_MINT_SIGNER_KEY, once per draft: the result is kept in the draft's publish.json, as the server keeps it. A dry run signs with a throwaway key, so its voucher can't mint. Send a live result on-chain with `argus-mint submit`.
+Refuses a draft the moderator and the owner haven't both approved, or whose files changed since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or $ARGUS_MINT_SIGNER_KEY, once per draft: the result is kept in the draft's publish.json, as the server keeps it. Once that voucher expires, a new one can be signed for the same contract. A dry run signs with a throwaway key, so its voucher can't mint. Send a live result on-chain with `argus-mint submit`.
 
 ```
 argus-mint publish [OPTIONS] DRAFT_DIR

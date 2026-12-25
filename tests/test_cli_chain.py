@@ -216,6 +216,10 @@ def test_an_unconfirmed_teaser_anchor_keeps_its_tree(w3, deploy, anvil_url, ops,
         again = runner.invoke(app, args, env=ops["env"])
         assert again.exit_code == 1 and "holds a different tree" in again.output
         assert tree.read_bytes() == before
+        tree.write_text("")
+        damaged = runner.invoke(app, args, env=ops["env"])
+        assert damaged.exit_code == 1 and "holds a different tree" in damaged.output and tree.read_text() == ""
+        tree.write_bytes(before)
     finally:
         w3.provider.make_request("evm_setAutomine", [True])
         w3.provider.make_request("evm_mine", [])

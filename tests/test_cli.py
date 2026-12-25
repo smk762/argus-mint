@@ -271,6 +271,20 @@ def test_live_mint_through_darkroom_and_kubo(tmp_path, template_doc, monkeypatch
     assert json.loads((tmp_path / "d" / "publish.json").read_text())["signature"] == out["signature"]
     again = runner.invoke(app, publish_args(tmp_path / "d", "--ipfs-api", "http://ipfs:5001", "--price", "7"))
     assert again.exit_code == 1 and "already published" in again.output and len(pinned) == 2
+    # Once its voucher has expired it can be signed again, but only for the contract that would refuse a second mint.
+    record = tmp_path / "d" / "publish.json"
+    old = json.loads(record.read_text())
+    old["voucher"]["deadline"] = 1
+    record.write_text(json.dumps(old))
+    live = publish_args(tmp_path / "d", "--ipfs-api", "http://ipfs:5001")
+    other = runner.invoke(app, [*live, "--chain-id", "8453"])
+    assert other.exit_code == 1 and "on chain 31337" in other.output and json.loads(record.read_text()) == old
+    renewed = runner.invoke(app, live)
+    assert renewed.exit_code == 0, renewed.output
+    assert json.loads(record.read_text())["voucher"]["deadline"] > 1
+    record.write_text("{")
+    damaged = runner.invoke(app, live)
+    assert damaged.exit_code == 1 and "can't be read" in damaged.output and record.read_text() == "{"
 
 
 def test_sample_renders_drafts_to_local_files(tmp_path, template_doc, monkeypatch):

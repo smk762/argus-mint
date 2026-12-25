@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+import time
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
@@ -495,6 +496,27 @@ def review_cmd(
     typer.echo(json.dumps({"draft": str(draft_dir), "status": d.status, "awaiting": d.awaiting()}, indent=2))
 
 
+def _check_can_resign(record: Path, chain_id: int, card: str) -> None:
+    """Refuse to publish again, except to replace an expired voucher with one for the same contract.
+
+    A contract mints an asset once, so that can't make a second card. An expired voucher may have been minted,
+    though, so one for another contract could.
+    """
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        domain, deadline = data["typed_data"]["domain"], int(data["voucher"]["deadline"])
+        target = (int(domain["chainId"]), str(domain["verifyingContract"]))
+    except (ValueError, KeyError, TypeError) as e:
+        raise _fail(f"this draft is already published, but {record} can't be read: {e!r}") from e
+    if (target[0], target[1].lower()) != (chain_id, card.lower()):
+        raise _fail(
+            f"this draft is already published, for contract {target[1]} on chain {target[0]}: {record}. "
+            "If that was a mistake and its voucher was never minted, delete the file and publish again"
+        )
+    if deadline >= time.time():
+        raise _fail(f"this draft is already published: its voucher is in {record}, valid until {deadline}")
+
+
 @app.command()
 def publish(
     draft_dir: Annotated[Path, typer.Argument(help="Approved draft directory")],
@@ -519,7 +541,8 @@ def publish(
     Refuses a draft the moderator and the owner haven't both approved, or whose files changed
     since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or
     $ARGUS_MINT_SIGNER_KEY, once per draft: the result is kept in the draft's publish.json, as
-    the server keeps it. A dry run signs with a throwaway key, so its voucher can't mint.
+    the server keeps it. Once that voucher expires, a new one can be signed for the same contract.
+    A dry run signs with a throwaway key, so its voucher can't mint.
     Send a live result on-chain with `argus-mint submit`.
     """
     try:
@@ -530,7 +553,7 @@ def publish(
     check_publishable(d, art, image)
     record = draft_dir / PUBLISHED_FILE
     if not dry_run and record.exists():
-        raise _fail(f"this draft is already published: its voucher is in {record}")
+        _check_can_resign(record, resolved_chain_id, card)
     # A dry run never touches the real key: its local pins and maybe placeholder art must not
     # come out as a voucher the Card contract would accept.
     key = None if dry_run else load_signer(account)
@@ -725,6 +748,14 @@ def anchor(
     except (OSError, ValueError) as e:
         raise _fail(f"bad leaves: {e}") from e
     typer.echo(json.dumps(_anchor_tree(tree, ledger, epoch, tree_out, network, rpc_url, account), indent=2))
+
+
+def _holds(path: Path, tree: Any) -> bool:
+    """Whether ``path`` is ``tree``'s dump; a damaged file isn't."""
+    try:
+        return json.loads(path.read_text()) == tree.dump()
+    except ValueError:
+        return False
 
 
 def _anchor_tree(
@@ -927,7 +958,7 @@ def teasers_anchor(
         f"tx {held.tx}); pass --tree to write this one elsewhere"
     )
     # An earlier run's anchor may have been sent and land without a record here: keep its tree too.
-    if not taken and tree_out.exists() and json.loads(tree_out.read_text()) != tree.dump():
+    if not taken and tree_out.exists() and not _holds(tree_out, tree):
         taken = (
             f"{tree_out} holds a different tree, from a run that recorded no anchor. If its transaction landed, or "
             "still may, keep the file and pass --tree with another path; else delete it"
