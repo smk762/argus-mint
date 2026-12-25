@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 **Before upgrading:**
 
 - **`compose.suite.yaml` is gone** (`compose.yaml` has mounted `/etc/argus` itself since 0.4.0). If a host's
@@ -47,6 +49,8 @@ All notable changes to this project are documented here. Versions come from git 
 ### Fixed
 
 - An RPC error after connecting no longer prints the provider URL with its API key.
+- Training's `train` step accepts the full export path forge reports. It compared it with the bare name, so it refused
+  every finished run.
 - Recreating the container no longer loses identity training records.
 - Blocklist terms of seven or more words, with doubled spaces, or with punctuation at either end now match.
   Auto-moderation could approve such text before.
