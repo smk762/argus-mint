@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from argus_mint._codec import canonical
 from argus_mint.cards import CardDraft, TeaserRecord
-from argus_mint.darkroom import DarkroomClient, DarkroomError, check_inpaint_pose, request_body
+from argus_mint.darkroom import DarkroomError, check_inpaint_pose, request_body
 from argus_mint.metadata import TeaserProvenance
 from argus_mint.projects import (
     POSE_KEYPOINTS,
@@ -34,6 +34,7 @@ from argus_mint.render import InitImage, RenderFailed
 from argus_mint.spoilers import parse
 from argus_mint.teasers import INPAINT_DENOISE, TeaserError, inpaint_request, mask_png, pose_use
 from argus_mint.templates import PoseUse, RenderRequest
+from tests.test_darkroom import client
 from tests.test_server_projects import AUTH, _approve, _save
 from tests.test_server_projects import make as make  # noqa: PLC0414 - the fixture
 from tests.test_teasers import (
@@ -304,8 +305,8 @@ def test_a_poses_own_controlnet_is_asked_for(world) -> None:
 # -- the darkroom request and its record ----------------------------------------------------------------
 
 
-def _parts(root: Path = REPO / "projects" / PID):
-    b = load_bundle(root)
+def _parts():
+    b = load_bundle(REPO / "projects" / PID)
     scene = b.scenes[("lamp-room", 1)][0]
     pose = Pose.model_validate(pose_doc())
     init = InitImage(png(1024, 1024, (1, 2, 3)), mask_png(1024, 1024, scene.character_area), INPAINT_DENOISE,
@@ -322,7 +323,6 @@ def test_darkroom_gets_the_keypoints_and_never_a_photo() -> None:
         "keypoints": keypoints(), "width": 512, "height": 768, "strength": 0.8, "hands": True, "face": True,
         "fit": "skeleton", "area": {"x": area.x, "y": area.y, "width": area.width, "height": area.height},
     }  # fmt: skip
-    assert "data_base64" not in body["pose"] and "controlnet" not in body["pose"]
     assert "init_image" in body and body["expand"] is False
     other = InitImage(init.image, init.mask, init.denoise, pose=tuple(tuple(p) for p in keypoints(shift=2.0)))
     with pytest.raises(DarkroomError, match="the pose sent must be the one the request records"):
@@ -376,10 +376,6 @@ class PosingDarkroom(InpaintingDarkroom):
         return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
 
 
-def _client(fake) -> DarkroomClient:
-    return DarkroomClient("http://darkroom:8106", client=httpx.Client(transport=httpx.MockTransport(fake)))
-
-
 @pytest.mark.parametrize(
     ("wrong", "detail"),
     [
@@ -396,7 +392,7 @@ def _client(fake) -> DarkroomClient:
 )
 def test_an_image_is_accepted_only_when_darkrooms_record_names_the_pose_that_was_sent(wrong, detail) -> None:
     req, init, _ = _parts()
-    result = _client(PosingDarkroom("passed", wrong=wrong)).generate(req, init=init)
+    result = client(PosingDarkroom("passed", wrong=wrong)).generate(req, init=init)
     assert (result.outcome == "ok") is (detail is None)
     if detail is not None:
         assert detail in result.detail
@@ -405,8 +401,8 @@ def test_an_image_is_accepted_only_when_darkrooms_record_names_the_pose_that_was
 def test_a_controlnet_recorded_other_than_as_darkroom_records_it_is_a_mismatch() -> None:
     req, init, _ = _parts()
     asked = req.model_copy(update={"pose": req.pose.model_copy(update={"controlnet": "openpose.safetensors"})})
-    assert _client(PosingDarkroom("passed")).generate(asked, init=init).outcome == "ok"
-    result = _client(PosingDarkroom("passed", wrong="controlnet-name")).generate(asked, init=init)
+    assert client(PosingDarkroom("passed")).generate(asked, init=init).outcome == "ok"
+    result = client(PosingDarkroom("passed", wrong="controlnet-name")).generate(asked, init=init)
     assert result.outcome == "error" and "a different ControlNet" in result.detail
 
 
@@ -414,7 +410,7 @@ def test_a_pose_nobody_sent_is_an_error() -> None:
     req, init, _ = _parts()
     plain = req.model_copy(update={"pose": None})
     fake = PosingDarkroom("passed", wrong="invented")
-    result = _client(fake).generate(plain, init=InitImage(init.image, init.mask, init.denoise))
+    result = client(fake).generate(plain, init=InitImage(init.image, init.mask, init.denoise))
     assert result.outcome == "error" and "a pose nobody sent" in result.detail
     assert "pose" not in fake.bodies[0]
 

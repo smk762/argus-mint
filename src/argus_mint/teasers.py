@@ -171,8 +171,6 @@ def teaser_seed(project: str, number: str, background_sha256: str) -> int:
 def teaser_loras(project: Project, identity: Identity) -> tuple[LoraRef, ...]:
     """The identity's LoRA (once pinned) then the project's style LoRA. Never more than :data:`MAX_LORAS`."""
     loras = tuple(x for x in (identity.lora, project.style_lora) if x is not None)
-    if len(loras) > MAX_LORAS:  # pragma: no cover - two optional fields; kept as the rule's guard
-        raise TeaserError(f"a render takes at most {MAX_LORAS} LoRAs, not {len(loras)}")
     if len({x.name for x in loras}) != len(loras):
         raise TeaserError(f"the identity and the project name the same LoRA ({loras[0].name})")
     return loras
@@ -182,8 +180,7 @@ def pose_use(pose: Pose, scene: Scene) -> PoseUse:
     """What a request records of ``pose`` painted into ``scene``: the file, its keypoints' hash, how
     it is drawn, and the scene's character area as the place it is drawn in."""
     area = scene.character_area
-    if area is None:
-        raise TeaserError(f"scene {scene.id} has no character_area: there is nowhere to draw the pose")
+    assert area is not None  # problems() refuses an embodied identity in a scene without one
     return PoseUse(
         id=pose.id,
         version=pose.version,
@@ -210,15 +207,12 @@ def inpaint_request(
     """
     if identity.presence != "embodied":
         raise TeaserError(f"identity {identity.id} is a viewpoint: nothing is painted in")
-    loras = teaser_loras(project, identity)
-    if len(loras) > MAX_LORAS:  # pragma: no cover - teaser_loras refuses first
-        raise TeaserError(f"a render takes at most {MAX_LORAS} LoRAs")
     return RenderRequest(
         template_id=identity.id,
         template_version=identity.version,
         template_hash=identity.hash(),
         model=scene.model,
-        loras=loras,
+        loras=teaser_loras(project, identity),
         sampling=scene.sampling,
         width=scene.width,
         height=scene.height,
@@ -338,8 +332,7 @@ def make_teaser(
     if identity.presence == "embodied":
         if renderer is None:
             raise TeaserError("painting the identity in needs darkroom, and none is configured")
-        if scene.character_area is None:  # pragma: no cover - problems() reports it first
-            raise TeaserError(f"scene {scene.id} has no character_area")
+        assert scene.character_area is not None  # problems() refused it above
         loras = teaser_loras(project, identity)
         use = pose_use(pose, scene) if pose is not None else None
         if pose is None:

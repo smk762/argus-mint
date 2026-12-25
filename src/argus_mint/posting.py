@@ -201,12 +201,9 @@ class AnchorStore:
         # not both extend the same snapshot and drop the first one's record.
         with open(d / ANCHORS_LOCK, "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                records = (*self.load(project), record)
-                doc = {"anchors": [r.model_dump(mode="json") for r in records]}
-                write_atomic(d / ANCHORS_FILE, json.dumps(doc, indent=2) + "\n")
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+            records = (*self.load(project), record)
+            doc = {"anchors": [r.model_dump(mode="json") for r in records]}
+            write_atomic(d / ANCHORS_FILE, json.dumps(doc, indent=2) + "\n")
 
 
 def anchor_leaves(drafts: list[TeaserDraft], anchored: tuple[AnchorRecord, ...]) -> list[AnchorLeaf]:
@@ -235,9 +232,7 @@ def _anchors_of(sha: str, anchors: tuple[AnchorRecord, ...]) -> list[dict[str, A
     for a in anchors:
         if not any(leaf.sha256 == sha for leaf in a.leaves):
             continue
-        entry: dict[str, Any] = {
-            k: v for k, v in a.model_dump(mode="json").items() if k not in ("leaves",)
-        }  # fmt: skip
+        entry: dict[str, Any] = a.model_dump(mode="json", exclude={"leaves"})
         try:
             tree = merkle.load(json.loads(Path(a.tree).read_text(encoding="utf-8")))
             index = list(tree.values).index(bytes.fromhex(sha))

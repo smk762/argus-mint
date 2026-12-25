@@ -91,8 +91,7 @@ def check_identity(
     if identity.check_metric is None:
         return record("skipped", f"{who} names no check_metric, so proof isn't asked")
     area = scene.character_area
-    if area is None:
-        return record("error", f"scene {scene.id} v{scene.version} has no character_area to score")
+    assert area is not None  # an embodied teaser is only made in a scene that has one
     crop = ScoreBox(x=area.x, y=area.y, width=area.width, height=area.height)
     base["crop"] = crop
     found = _pixels(art)

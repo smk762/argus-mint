@@ -10,11 +10,14 @@ from pathlib import Path
 
 import pytest
 from eth_account import Account
-from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
-from argus_mint import merkle
+from argus_mint import cli, merkle, networks
+from argus_mint._codec import keccak256
+from argus_mint.backgrounds import BackgroundStore
 from argus_mint.cards import CardDraft, DraftStore
+from argus_mint.keys import KEY_ENV
 from argus_mint.metadata import Provenance, TeaserProvenance, canonical, content_hash, teaser_asset_id
 from argus_mint.pin import LocalPinner
 from argus_mint.posting import (
@@ -29,6 +32,7 @@ from argus_mint.posting import (
 from argus_mint.server import Settings, create_app
 from argus_mint.vouchers import Domain, MintVoucher, recover
 from argus_mint.workflow import publish
+from tests.test_server import _owner_review
 from tests.test_teasers import (
     AUTH,
     OWNER,
@@ -37,8 +41,10 @@ from tests.test_teasers import (
     REPO,
     TOKEN,
     Stub,
+    _make,
     choose,
     rendered_background,
+    settings,
     world,  # noqa: F401 - a fixture
 )
 
@@ -57,12 +63,7 @@ def mint(tmp_path, world):  # noqa: F811
     root, frames, store = world
 
     def build(**over):
-        cfg = Settings(**({
-            "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
-            "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
-            "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
-            "poster_token": POSTER, "siwe_domain": "localhost:3108", "card": CARD,
-        } | over))  # fmt: skip
+        cfg = settings(tmp_path, root, frames, **({"poster_token": POSTER, "card": CARD} | over))
         return TestClient(
             create_app(cfg, darkroom=Stub(), pinner=LocalPinner(), signer=SIGNER, probe_fn=lambda u: False)
         )
@@ -79,10 +80,7 @@ def teaser(c, root, store, number="T1", *, approve=True, scene="lamp-room", n=1)
     draft_id = r.json()["id"]
     if approve:
         c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
-        ch = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()
-        sig = OWNER_KEY.sign_message(encode_defunct(text=ch["message"])).signature.hex()
-        r = c.post(f"/drafts/{draft_id}/review", json={"role": "owner", "approve": True, "message": ch["message"],
-                                                       "signature": sig})  # fmt: skip
+        r = _owner_review(c, draft_id, OWNER_KEY)
         assert r.json()["status"] == "approved", r.text
     return c.get(f"/drafts/{draft_id}").json()
 
@@ -149,7 +147,6 @@ def test_only_an_approved_teaser_is_posted(mint):
     recorded = [json.loads(f.read_text()) for f in sorted((REPO / "fixtures" / "api" / "drafts").glob("*.json"))]
     fixture = next(d for d in recorded if d["draft"].get("kind") == "card")  # the same card on every machine
     card = CardDraft.model_validate(fixture["draft"])
-    assert card.kind == "card"
     DraftStore(mint[3] / "drafts").save("cardcard", card, b"art", b"image")
     r = c.post("/drafts/cardcard/posted", json=post_body(card.image_sha256), headers=POSTER_AUTH)
     assert r.status_code == 409 and "only a teaser" in r.json()["detail"]
@@ -336,7 +333,6 @@ def test_a_teaser_publishes_with_teaser_provenance_and_a_derived_asset_id(mint):
     pub = r.json()["published"]
     doc, t = pub["metadata"], d["draft"]["teaser"]
     asset = teaser_asset_id(PID, "T1")
-    assert asset == _keccak(f"argus-mint/teaser/{PID}/T1".encode())
     assert pub["voucher"]["asset_id"] == "0x" + asset.hex() and pub["voucher"]["to"] == OWNER
     assert pub["voucher"]["content_hash"] == "0x" + content_hash(doc).hex()
     assert doc["name"] == d["draft"]["name"] and doc["description"] == t["alt"] and doc["attributes"] == []
@@ -362,8 +358,6 @@ def test_a_teaser_publishes_with_teaser_provenance_and_a_derived_asset_id(mint):
 
 
 def test_a_viewpoint_teaser_records_no_inpainting(world):  # noqa: F811
-    from tests.test_teasers import _make
-
     root, frames, store = world
     bg, _ = rendered_background(store, root, "shoreline")
     choose(root, "T2", bg.id)
@@ -377,7 +371,7 @@ def test_a_viewpoint_teaser_records_no_inpainting(world):  # noqa: F811
 
 
 def test_the_teaser_asset_id_is_fixed_by_project_and_number():
-    assert teaser_asset_id("p", "T1") == _keccak(b"argus-mint/teaser/p/T1")
+    assert teaser_asset_id("p", "T1") == keccak256(b"argus-mint/teaser/p/T1")
     ids = {(p, n): teaser_asset_id(p, n) for p in ("p", "q") for n in ("T1", "T2")}
     assert len(set(ids.values())) == len(ids)  # every pair apart, (p, T1) and (q, T2) included
     with pytest.raises(ValueError):
@@ -409,16 +403,9 @@ def test_card_metadata_is_byte_identical():
     )  # fmt: skip
     out = json.loads(json.dumps(out))
     assert canonical(out["metadata"]) == canonical(pub["metadata"])
-    assert "kind" not in out["metadata"]["provenance"]
     assert Provenance.model_validate(out["metadata"]["provenance"]).to_json() == pub["metadata"]["provenance"]
     assert out["voucher"] == pub["voucher"] and out["signature"] == pub["signature"]
     assert out["typed_data"] == pub["typed_data"] and out["render"] == pub["render"]
-
-
-def _keccak(data: bytes) -> bytes:
-    from argus_mint._codec import keccak256
-
-    return keccak256(data)
 
 
 # -- anchoring and export (the chain part is in test_cli_chain) -------------------------------------
@@ -456,13 +443,24 @@ def test_each_anchor_takes_the_posted_teasers_no_earlier_anchor_holds(mint):
     assert anchor_leaves(teaser_drafts(drafts, PID), anchors.load(PID)) == leaves[1:]
 
 
+class FreshLedger:
+    """A ledger where epoch 1 is still free, as on a new deployment."""
+
+    @staticmethod
+    def contract(w3, name, address):
+        root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
+        anchor_fn = lambda epoch, root, count: (epoch, root, count)  # noqa: E731
+        fns = type("F", (), {"root": staticmethod(root_of), "anchor": staticmethod(anchor_fn)})()
+        return type("Ledger", (), {"address": address, "functions": fns})()
+
+    @staticmethod
+    def send(w3, fn, sender, value=0):
+        return {"transactionHash": b"\xaa" * 32, "blockNumber": 7, "gasUsed": 21000}
+
+
 def test_anchoring_never_overwrites_a_recorded_anchors_tree(mint, monkeypatch):
     """Epoch 1's tree is the only proof of its landed root: anchoring epoch 1 again where the chain
     allows it (another ledger or network) must not write the new tree over it."""
-    from typer.testing import CliRunner
-
-    from argus_mint import cli, networks
-
     build, root, store, tmp = mint
     c = build()
     for d in (teaser(c, root, store, "T1"), teaser(c, root, store, "T2", scene="shoreline")):
@@ -475,12 +473,6 @@ def test_anchoring_never_overwrites_a_recorded_anchors_tree(mint, monkeypatch):
     anchors.add(PID, _record(1, first, kept))
     before = kept.read_bytes()
 
-    class FreshLedger:  # a ledger where epoch 1 is still free, as on a new deployment
-        @staticmethod
-        def contract(w3, name, address):
-            root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
-            return type("Ledger", (), {"functions": type("F", (), {"root": staticmethod(root_of)})})()
-
     monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
     args = ["--drafts", str(tmp / "drafts"), "--anchors", str(tmp / "anchors")]
     r = CliRunner().invoke(cli.app, ["teasers", "anchor", PID, "--ledger", SIGNER.address, "--epoch", "1", *args])
@@ -492,27 +484,10 @@ def test_anchoring_never_overwrites_a_recorded_anchors_tree(mint, monkeypatch):
 def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkeypatch):
     """The sender is resolved before the tree is written: a missing account fails with nothing on disk,
     so the retry with an account isn't refused for a tree path a failed run left behind."""
-    from typer.testing import CliRunner
-
-    from argus_mint import cli, networks
-    from argus_mint.keys import KEY_ENV
-
     build, root, store, tmp = mint
     c = build()
     d = teaser(c, root, store, "T1")
     c.post(f"/drafts/{d['id']}/posted", json=post_body(d["draft"]["image_sha256"]), headers=POSTER_AUTH)
-
-    class FreshLedger:  # epoch 1 is free
-        @staticmethod
-        def contract(w3, name, address):
-            root_of = lambda epoch: type("Call", (), {"call": lambda self: (b"\0" * 32, 0, 0)})()  # noqa: E731
-            anchor_fn = lambda epoch, root, count: (epoch, root, count)  # noqa: E731
-            fns = type("F", (), {"root": staticmethod(root_of), "anchor": staticmethod(anchor_fn)})()
-            return type("Ledger", (), {"address": address, "functions": fns})()
-
-        @staticmethod
-        def send(w3, fn, sender, value=0):
-            return {"transactionHash": b"\xaa" * 32, "blockNumber": 7, "gasUsed": 21000}
 
     monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
     monkeypatch.delenv(KEY_ENV, raising=False)
@@ -532,8 +507,6 @@ def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkey
 
 
 def test_export_writes_the_reviewed_png_and_its_record(mint):
-    from argus_mint.backgrounds import BackgroundStore
-
     build, root, store, tmp = mint
     c = build()
     d = teaser(c, root, store)
@@ -562,21 +535,17 @@ def test_export_writes_the_reviewed_png_and_its_record(mint):
 
 
 def test_export_cli_and_the_anchor_command_refuse_when_nothing_is_posted(mint):
-    from typer.testing import CliRunner
-
-    from argus_mint.cli import app
-
     build, root, store, tmp = mint
     c = build()
     d = teaser(c, root, store)
     runner = CliRunner()
     args = ["--drafts", str(tmp / "drafts"), "--anchors", str(tmp / "anchors")]
-    r = runner.invoke(app, ["teasers", "anchor", PID, "--ledger", CARD, "--epoch", "1", *args])
+    r = runner.invoke(cli.app, ["teasers", "anchor", PID, "--ledger", CARD, "--epoch", "1", *args])
     assert r.exit_code == 1 and "no posted teaser" in r.output
 
-    r = runner.invoke(app, ["export", PID, "--out", str(tmp / "x"), *args])
+    r = runner.invoke(cli.app, ["export", PID, "--out", str(tmp / "x"), *args])
     assert r.exit_code == 0, r.output
     assert json.loads(r.stdout)["teasers"][0]["draft"] == d["id"]
     assert (tmp / "x" / "T1.png").read_bytes() == c.get(f"/drafts/{d['id']}/image").content
-    r = runner.invoke(app, ["export", "nope", "--out", str(tmp / "y"), *args])
+    r = runner.invoke(cli.app, ["export", "nope", "--out", str(tmp / "y"), *args])
     assert r.exit_code == 1 and "no approved teaser" in r.output

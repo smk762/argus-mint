@@ -255,10 +255,8 @@ class BackgroundStore:
         out = []
         for d in sorted((self.root / project).iterdir()):
             m = re.fullmatch(r"(?P<scene>[a-z0-9][a-z0-9-]{0,63})-v(?P<v>[1-9][0-9]{0,5})", d.name)
-            if m and (d / MANIFEST).is_file():
-                s = self.load(project, m["scene"], int(m["v"]))
-                if s is not None:
-                    out.append(s)
+            if m and (s := self.load(project, m["scene"], int(m["v"]))) is not None:
+                out.append(s)
         return sorted(out, key=lambda s: (s.scene, s.scene_version))
 
     def start(self, project: str, scene: Scene) -> BackgroundSet:

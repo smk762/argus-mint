@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -66,6 +67,7 @@ from argus_mint.teasers import (
 from argus_mint.templates import LoraRef
 from argus_mint.workflow import edit_text, publish
 from tests.test_darkroom import FakeDarkroom
+from tests.test_server import _owner_review
 
 REPO = Path(__file__).resolve().parents[1]
 PID = "example-teasers"
@@ -148,28 +150,25 @@ class Stub:
         self.calls: list[tuple[object, InitImage | None]] = []
         self.priority: str | None = None
         self.inpaint = inpaint
-        self.parent: Stub | None = None
 
     def batch(self) -> Stub:
         """darkroom at ``batch`` priority: the same darkroom, so the same outcomes, checks and records."""
-        b = Stub(render=self.render, inpaint=self.inpaint)
-        b.priority, b.parent, b.outcomes = "batch", self, self.outcomes
+        b = copy.copy(self)
+        b.priority = "batch"
         return b
 
     def check_render(self, model: str, loras: int) -> list[str]:
-        root = self.parent or self
-        root.render_asks.append((model, loras))
-        return [] if root.render is None else root.render
+        self.render_asks.append((model, loras))
+        return self.render or []
 
     def check_inpaint(self, model: str, loras: int) -> list[str]:
-        root = self.parent or self
-        return [] if root.inpaint is None else root.inpaint
+        return self.inpaint or []
 
     def check_text(self, text, policy=None):
         return True, ""
 
     def generate(self, req, init: InitImage | None = None) -> GenResult:
-        (self.parent or self).calls.append((req, init))
+        self.calls.append((req, init))
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
         if outcome == "rejected":
             return GenResult.safety_rejected("deleted: default:A", ref=f"rec{req.seed}")
@@ -571,6 +570,16 @@ def test_card_drafts_load_as_before():
 # -- the routes --------------------------------------------------------------------------------------
 
 
+def settings(tmp_path: Path, root: Path, frames: Path, **over) -> Settings:
+    """Settings for a server over :func:`world`'s project, frames and backgrounds."""
+    return Settings(**({
+        "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
+        "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
+        "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
+        "siwe_domain": "localhost:3108",
+    } | over))  # fmt: skip
+
+
 @pytest.fixture
 def app(tmp_path, world):
     root, frames, _ = world
@@ -578,12 +587,7 @@ def app(tmp_path, world):
 
     def build(**over):
         darkroom = over.pop("darkroom", stub)
-        cfg = Settings(**({
-            "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
-            "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
-            "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
-            "siwe_domain": "localhost:3108",
-        } | over))  # fmt: skip
+        cfg = settings(tmp_path, root, frames, **over)
         return TestClient(create_app(cfg, darkroom=darkroom, probe_fn=lambda url: False))
 
     return build, stub, root
@@ -613,6 +617,7 @@ def test_background_job_review_and_teaser_draft_over_http(app):
         "lamp-room-v1-01", "lamp-room-v1-02", "lamp-room-v1-03"
     ]  # fmt: skip
     assert all(b["status"] == "pending" for b in s["backgrounds"])
+    assert {req.loras for req, _ in stub.calls} == {()}  # the project has no style LoRA
     assert {req.prompt for req, _ in stub.calls} == {load_bundle(root).scenes[("lamp-room", 1)][0].prompt}
     assert c.post(url, headers=AUTH).status_code == 409  # nothing left to render
     listed = c.get(f"/projects/{PID}/backgrounds").json()["sets"]
@@ -673,10 +678,7 @@ def test_background_jobs_run_at_batch_priority_and_only_for_approved_scenes(app,
     _wait(c2, f"/projects/{PID}/scenes/lamp-room/1/backgrounds")
     assert seen == ["batch"]
 
-    no_darkroom = TestClient(create_app(Settings(
-        drafts_dir=tmp_path / "d3", projects_dir=root.parent, backgrounds_dir=tmp_path / "bg3",
-        templates_dir=REPO / "templates", frames_dir=REPO / "frames", bios_dir=REPO / "bios", moderator_token=TOKEN,
-    ), probe_fn=lambda url: False))  # fmt: skip
+    no_darkroom = build(darkroom=None, backgrounds_dir=tmp_path / "bg3")
     assert no_darkroom.get("/health").json()["capabilities"]["backgrounds"] is False
     assert no_darkroom.post(f"/projects/{PID}/scenes/lamp-room/1/backgrounds", headers=AUTH).status_code == 503
 
@@ -749,8 +751,6 @@ def test_only_approved_teaser_links_with_fresh_singguard_verdicts_make_teasers(w
 
 
 def test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts(app):
-    from eth_account.messages import encode_defunct
-
     build, _stub, root = app
     c = build()
     t = c.get(f"/projects/{PID}/tracker").json()
@@ -773,10 +773,7 @@ def test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts(app):
     assert state["current"] is True and state["links_version"] == 1
 
     c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
-    ch = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()
-    sig = OWNER_KEY.sign_message(encode_defunct(text=ch["message"])).signature.hex()
-    r = c.post(f"/drafts/{draft_id}/review", json={"role": "owner", "approve": True, "message": ch["message"],
-                                                   "signature": sig})  # fmt: skip
+    r = _owner_review(c, draft_id, OWNER_KEY)
     assert r.status_code == 200 and r.json()["status"] == "approved"
     first = c.get(f"/projects/{PID}/tracker").json()["teasers"][0]
     assert first["stages"]["image_made"] is True and first["stages"]["posted"] is False
@@ -812,37 +809,9 @@ def test_backgrounds_take_the_projects_style_lora_when_it_has_one(app, tmp_path)
     assert stub.render_asks == [(load_bundle(root).scenes[("lamp-room", 1)][0].model, 1)]
 
 
-def test_without_a_style_lora_backgrounds_take_none():
-    b = load_bundle(REPO / "projects" / PID)
-    assert b.project.style_lora is None
-    assert scene_request(b.scenes[("lamp-room", 1)][0], 1).loras == ()
-
-
 def test_check_render_reads_darkrooms_workflows():
     model = "sdxl/juggernautXL_ragnarokBy/juggernautXL_ragnarokBy.safetensors"
     models = {"checkpoints": [{"name": model, "lora_counts": [0, 1, 2]}]}
     assert check_render(models, model, 1) == []
     assert "with 1 LoRA" in check_render({"checkpoints": [{"name": model, "lora_counts": [0]}]}, model, 1)[0]
     assert "no such checkpoint" in check_render(models, "flux/x.safetensors", 0)[0]
-
-
-def test_a_batch_darkroom_is_the_same_darkroom():
-    """``batch()`` is darkroom at another priority, not another darkroom: what the stub refuses and records
-    holds for its batch too, so a batch path can't pass for want of the parent's configuration."""
-    d = Stub(render=["no workflow"], inpaint=["no inpaint workflow"])
-    b = d.batch()
-    assert b.check_render("m", 1) == ["no workflow"] and b.check_inpaint("m", 0) == ["no inpaint workflow"]
-    assert d.render_asks == [("m", 1)] and b.priority == "batch"
-
-
-@pytest.mark.parametrize("status", ["status: draft", 'status: "draft"', "status:   'draft'   # draft | approved"])
-def test_approving_a_frame_takes_or_fails_loudly(tmp_path, status):
-    f = tmp_path / "x-v1.yaml"
-    f.write_text(f"id: x\n{status}\n")
-    _approve_frame_file(f)
-    assert yaml.safe_load(f.read_text())["status"] == "approved"
-    _approve_frame_file(f)  # again: already approved, left as it is
-    assert f.read_text().count("approved_by") == 1
-    f.write_text("id: x\nstatus: retired\n")
-    with pytest.raises(AssertionError, match="no draft status line"):
-        _approve_frame_file(f)

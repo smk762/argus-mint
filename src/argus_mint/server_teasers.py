@@ -18,10 +18,8 @@ is a person waiting, so it asks at darkroom's default.
 A new teaser draft gets its identity check (``identity_check.py``: argus-proof scores the figure
 against the identity's references) and auto-moderation's checks before it is saved. When proof
 was down the draft is held, and the moderator runs the check again with
-``POST /drafts/{id}/identity-check``: a sub-resource of the draft like ``/review`` and ``/edit``,
-named for the record it rewrites (``auto_check.identity``) and the capability
-(``identity_check``). It reruns the same check, so it isn't called a retry; it changes no image
-and no review except the approval auto-moderation records when it is on and every check passes.
+``POST /drafts/{id}/identity-check``. It changes no image and no review except the approval
+auto-moderation records when it is on and every check passes.
 """
 
 from __future__ import annotations
@@ -165,11 +163,9 @@ class BackgroundRunner:
                 )  # re-read: it may have been retired
                 try:
                     rendered = render_background(job.renderer, project, job.scene, n)
-                except RenderFailed as e:
-                    self.store.fail(job.project, job.scene, n, str(e), True, [a.to_json() for a in e.attempts])
-                    continue
                 except RenderError as e:
-                    self.store.fail(job.project, job.scene, n, str(e), False, [a.to_json() for a in e.attempts])
+                    final = isinstance(e, RenderFailed)
+                    self.store.fail(job.project, job.scene, n, str(e), final, [a.to_json() for a in e.attempts])
                     continue
                 made_with = {"argus-mint": argus_mint.__version__}
                 if rendered.renderer_version:
@@ -197,7 +193,7 @@ def add_teaser_routes(
     detail: Callable[[str], DraftDetail],
     proof: Scorer | None = None,
     status_of: Callable[[str, CardDraft], str],
-) -> BackgroundRunner:
+) -> None:
     store = BackgroundStore(backgrounds_dir)
     runner = BackgroundRunner(store, projects_dir)
     starting = threading.Lock()  # one start at a time, so two requests can't both find the set idle
@@ -253,11 +249,10 @@ def add_teaser_routes(
         # Background work: darkroom leases the GPU at batch priority, behind a person.
         renderer = darkroom.batch() if hasattr(darkroom, "batch") else darkroom
         with starting:
-            with store.lock:
-                try:
-                    s = store.start(pid, sc)
-                except BackgroundError as e:
-                    raise HTTPException(409, str(e)) from e
+            try:
+                s = store.start(pid, sc)
+            except BackgroundError as e:
+                raise HTTPException(409, str(e)) from e
             if runner.busy(s):
                 raise HTTPException(409, f"a job is already rendering scene {scene} v{version}")
             numbers = s.missing()
@@ -465,5 +460,3 @@ def add_teaser_routes(
                 )
             )
         return ProjectTracker(project=pid, links_version=links.version if links else None, teasers=items)
-
-    return runner
