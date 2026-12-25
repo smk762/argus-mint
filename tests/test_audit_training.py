@@ -217,6 +217,20 @@ def test_a_broken_record_is_an_http_error_on_the_candidate_route(world):
     assert r.status_code == 500 and "record.json" in r.json()["detail"]
 
 
+def test_a_candidate_image_needs_the_moderator_token(world):
+    from tests.test_teasers import AUTH
+
+    c, _sib, _ = make(world)
+    step(c, "candidates")
+    url = f"/projects/{PID}/identities/keeper/1/training/candidates"
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        r = c.get(f"{url}/1", headers=headers)
+        assert r.status_code == 401 and r.headers["content-type"] == "application/json"
+        assert c.get(f"{url}/9999", headers=headers).status_code == 401  # nor which candidates exist
+    r = c.get(f"{url}/1", headers=AUTH)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
 # -- identity check and clients --------------------------------------------------------------------------
 
 

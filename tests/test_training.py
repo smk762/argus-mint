@@ -354,7 +354,7 @@ def test_training_runs_one_step_at_a_time_and_pins_a_draft_version(world):
     assert {r.prompt for r in calls} == {keeper.prompt} and all(r.loras == () for r in calls)
     assert {r.model for r in calls} == {"sdxl/base.safetensors"}
     assert calls[0].seed == candidate_seed(PID, keeper, 1) and darkroom.render_asks == [("sdxl/base.safetensors", 0)]
-    img = c.get(f"{URL}/candidates/3")
+    img = c.get(f"{URL}/candidates/3", headers=AUTH)
     assert hashlib.sha256(img.content).hexdigest() == rec["candidates"][2]["sha256"]
     assert c.post(f"{URL}/candidates", headers=AUTH).status_code == 409  # done: never again
 

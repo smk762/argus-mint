@@ -10,6 +10,8 @@ The step is in the path, so each request names the one step the moderator means 
 request starts two, and no step starts the next. Steps are ``candidates``, ``select``,
 ``caption``, ``train``, ``evaluate`` and ``pin``. Jobs run one at a time on one thread, like
 background jobs; a job a restart cut off reads as failed.
+
+Starting a step and reading a candidate's image need the moderator token; the record doesn't.
 """
 
 from __future__ import annotations
@@ -211,7 +213,11 @@ def add_training_routes(
         return view(pid, iid, version)
 
     @app.get("/projects/{pid}/identities/{iid}/{version}/training/candidates/{n}")
-    def candidate_image(pid: str, iid: str, version: int, n: int) -> Response:
+    def candidate_image(
+        pid: str, iid: str, version: int, n: int, authorization: Annotated[str | None, Header()] = None
+    ) -> Response:
+        """Moderator only: a candidate can show a real person, who consented to training (ADR-0018)."""
+        require_token(authorization)
         identity_of(bundle(pid), iid, version)
         try:
             r = store.load(pid, iid, version)
