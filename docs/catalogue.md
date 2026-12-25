@@ -24,7 +24,7 @@ Approval is a human step recorded in the file: `status: approved` plus `approved
 
 **Hashes.** Each file has a hash that cards carry in their provenance. It covers the whole file **except `status`**, so retiring a file doesn't change the hash on cards already minted. `approved_by` and `approved_at` are included. A frame's hash also covers its overlay PNG and fonts.
 
-**Reviewing through the API.** `POST /{templates,frames,bios}/{id}/{version}/review` (a project's own frame too, by its `<project>/<name>` id) with `{"decision": "approve" | "retire", "by": "<reviewer>"}` (moderator token) writes the decision into the YAML, keeping its comments and layout, re-validates it, and restores the original if it no longer loads. The served directories must be writable (`capabilities.review_catalogue`), and the change is a file edit to commit to the consumer's repository.
+**Reviewing through the API.** `POST /{templates,frames,bios}/{id}/{version}/review` (a project's own frame too, by its `<project>/<name>` id) with `{"decision": "approve" | "retire", "by": "<reviewer>"}` (moderator token) writes the decision into a copy of the YAML, keeping its comments and layout, and replaces the file only if the copy validates. The served directories must be writable (`capabilities.review_catalogue`), and the change is a file edit to commit to the consumer's repository.
 
 **Check a frame's overlay by eye.** Nothing reads the pixels of an overlay PNG: text drawn into it (a camera name, a caption, a date) isn't checked against anything, the spoiler list included. The reviewer approving a frame reads every word in its overlay, at full size, before approving it.
 

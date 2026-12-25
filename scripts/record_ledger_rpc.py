@@ -32,8 +32,12 @@ def main() -> int:
         port = s.getsockname()[1]
     proc = subprocess.Popen([anvil, "--port", str(port), "--silent"], stdout=subprocess.DEVNULL)
     try:
-        time.sleep(1)
         w3 = Web3(Web3.HTTPProvider(f"http://127.0.0.1:{port}"))
+        deadline = time.monotonic() + 10
+        while not w3.is_connected():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise SystemExit("anvil didn't start")
+            time.sleep(0.05)
         art = json.loads((ROOT / "contracts/out/Ledger.sol/Ledger.json").read_text())
         admin = w3.eth.accounts[0]
         tx = w3.eth.contract(abi=art["abi"], bytecode=art["bytecode"]["object"]).constructor(admin, admin)

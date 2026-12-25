@@ -24,9 +24,9 @@ A scene or identity prompt is fixed text written by the author. A teaser never t
 
 ## Checks
 
-Each save (and `GET /projects/{id}`) reports:
+Each save (and `GET /projects/{id}`) reports the three below. A file that fails its schema is refused instead with a 422 naming the file and field: on a save, and on `GET /projects/{id}` when it is already on disk.
 
-- **Problems**: schema errors, and what one file says about another: a teaser naming a file or frame that doesn't exist, or a frame that isn't one of the project's; a frame of another project (a project uses global frames and its own); a line whose voice isn't the identity's; an embodied identity in a scene with no `character_area`; a viewpoint teaser not using its identity's frame; a teaser naming a pose that doesn't exist, or a pose for a viewpoint identity (nobody is painted in); a scene outside the project's checkpoint family; a file belonging to another project.
+- **Problems**: what one file says about another, and an identity's [references](#references): a teaser naming a file or frame that doesn't exist, or a frame that isn't one of the project's; a frame of another project (a project uses global frames and its own); a line whose voice isn't the identity's; an embodied identity in a scene with no `character_area`; a viewpoint teaser not using its identity's frame; a teaser naming a pose that doesn't exist, or a pose for a viewpoint identity (nobody is painted in); a scene outside the project's checkpoint family; a file belonging to another project.
 - **Spoilers**: rule numbers from the private spoiler list that match any text in the file, negatives and sources included. `GET /projects/{id}` also reads the project's own frame files as raw text: every string in the YAML **and its comments** (a capture's comments name its sources). Approving such a frame through the frame review route is refused (409, `held by spoiler rule N`). Text drawn into an overlay PNG can't be read: the reviewer checks the overlay by eye.
 - **SingGuard**: darkroom's text pre-flight, under the project's `policy`, on the title and attribution, each identity and scene prompt, each line's text and published text, each pose's description, and each teaser's alt text. Negative prompts are left out, since they name what to avoid.
 
@@ -137,7 +137,7 @@ argus-mint teasers pose poses.library.json projects/my-project \
   --id arm-raised --entry <pose id> --description "standing, one arm raised"
 ```
 
-It records where the keypoints came from in `source`, and whether the library was built with argus-puppet's age check. Use an age-checked library for poses taken from photos of real people; a pose of a synthetic figure needs none. [projects/example-teasers/poses/hand-raised-v1.json](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers/poses/hand-raised-v1.json) is a synthetic example. Like every project file, a pose never changes once written: a change is a new version.
+It records where the keypoints came from in `source`, and whether the library was built with argus-puppet's age check. Use an age-checked library for poses taken from photos of real people; a pose of a synthetic figure needs none. [projects/example-teasers/poses/hand-raised-v1.json](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers/poses/hand-raised-v1.json) is a synthetic example. An approved or retired pose never changes: a change is a new version. The command never overwrites a file; saving over HTTP can replace a draft.
 
 **Reviewing one.** A pose is saved and approved through the project file routes (kind `pose`), like a scene. SingGuard reads its `description`, and the spoiler list reads its `description` and `source`. A reviewer who wants to see the pose can draw it: `argus-puppet render` takes the same keypoints.
 
@@ -193,7 +193,7 @@ The check never approves on its own. Auto-moderation records the moderator's app
 | Stage | Reached when |
 |---|---|
 | `quote_final` | the teaser's line is approved |
-| `concept_chosen` | its identity and its scene are approved |
+| `concept_chosen` | its identity, its scene and, when it names one, its pose are approved |
 | `image_made` | a teaser draft made from the current line, identity and scene is approved (or published) |
 | `posted` | a draft of the teaser (current or not) has a post recorded |
 | `minted` | a draft of the teaser (current or not) is published: pinned, with metadata and a signed voucher. Whether the voucher was then sent on-chain is the Card contract's to say |

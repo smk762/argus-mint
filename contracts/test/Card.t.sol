@@ -6,6 +6,7 @@ import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol"
 import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {IERC2981} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Card} from "../src/Card.sol";
 
@@ -147,7 +148,7 @@ contract CardTest is Test {
 
     function test_revertMalformedSignature() public {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
-        vm.expectRevert(); // ECDSAInvalidSignatureLength
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureLength.selector, 2));
         card.mint(v, hex"1234");
     }
 
@@ -155,8 +156,9 @@ contract CardTest is Test {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
         (uint8 sv, bytes32 r, bytes32 s) = vm.sign(signerKey, card.voucherDigest(v));
         uint256 n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
-        bytes memory malleated = abi.encodePacked(r, bytes32(n - uint256(s)), sv == 27 ? uint8(28) : uint8(27));
-        vm.expectRevert(); // ECDSAInvalidSignatureS
+        bytes32 highS = bytes32(n - uint256(s));
+        bytes memory malleated = abi.encodePacked(r, highS, sv == 27 ? uint8(28) : uint8(27));
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureS.selector, highS));
         card.mint(v, malleated);
     }
 

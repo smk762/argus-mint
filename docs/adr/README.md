@@ -9,7 +9,9 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 `superseded-by` change.
 
 The records below were backfilled from CLAUDE.md, the CHANGELOG and merged PRs (smk762/argus-mint#90). Each stays
-`proposed` until a person accepts it.
+`proposed` until a person accepts it. ADRs 0001 to 0014 cite sections CLAUDE.md no longer has ("Settled decisions", "Facts
+the code doesn't show", "Layout") and "Must never happen" rows now in [INVARIANTS.md](../../INVARIANTS.md): read them in
+`git show af784fb:CLAUDE.md`.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|

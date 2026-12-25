@@ -70,7 +70,7 @@ def test_no_contract_pays_out(contract):
 
 # An option whose name says it takes a secret: a key, a keystore's password, a recovery phrase.
 SECRET_OPTION = re.compile(
-    r"private|secret|mnemonic|seed.?phrase|signer.?key|pass(word|phrase|wd)|pwd|^-*(key|pk|sk)$", re.IGNORECASE
+    r"private|secret|mnemonic|seed.?phrase|key(.?file)?$|pass(word|phrase|wd)|pwd|^-*(pk|sk)$", re.IGNORECASE
 )
 # Short flags say nothing of what they take, so each is listed here with what it is: none yet.
 SHORT_FLAGS: dict[str, str] = {}
@@ -84,6 +84,7 @@ def _takes_a_secret(opt: str) -> bool:
     ("opt", "secret"),
     [("--private-key", True), ("--key", True), ("-k", True), ("--password", True), ("--passphrase", True),
      ("--keystore-pwd", True), ("--pk", True), ("--sk", True), ("--mnemonic", True), ("--seed-phrase", True),
+     ("--signing-key", True), ("--wallet-key", True), ("--key-file", True),
      ("--account", False), ("--seed", False), ("--token-id", False), ("--keystore", False), ("--rpc-url", False)],
 )  # fmt: skip
 def test_the_secret_option_check_knows_a_secret_when_it_names_one(opt, secret):
@@ -128,8 +129,7 @@ def test_openzeppelin_and_evm_version_move_together():
         ).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("not a git checkout")
-    if not tree:
-        pytest.skip("not a git checkout")
+    assert tree, "contracts/lib/openzeppelin-contracts is gone: move this pin with it"
     assert tree[2] == OZ_V5_4_0, "OpenZeppelin moved: move evm_version with it (and this pin)"
 
 
@@ -231,6 +231,10 @@ def _image_path(workdir: str, p: str) -> str:
     return posixpath.normpath(posixpath.join(workdir, re.sub(r"/\*$", "", p)))
 
 
+def _under(p: str, parent: str) -> bool:
+    return posixpath.commonpath((p, parent)) == parent
+
+
 def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfile-user-copy local uid/gid/home check
     """Why an image built from ``dockerfile`` would run as root, or its user couldn't write what the
     service writes (the reviewed files, library/ and training/ under /app, and /data), or could write
@@ -257,17 +261,22 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfi
         if k == "WORKDIR":
             workdir = path(a)
         elif k == "RUN":
+            if a.startswith("["):
+                problems.append(f"RUN {a}: write it in shell form, so its chowns are read here")
             for cmd in re.split(r"&&|\|\|?|;", a):
                 words = cmd.split()
                 if words[:1] == ["chown"]:
                     args = [w for w in words[1:] if not w.startswith("-")]
+                    paths = [path(p) for p in args[1:]]
                     if args and _is_mint(args[0]):
-                        owned |= dict.fromkeys((path(p) for p in args[1:]), i)
+                        owned |= dict.fromkeys(paths, i)
+                    else:  # taken back from mint, with what is under it
+                        owned = {o: n for o, n in owned.items() if not any(_under(o, p) for p in paths)}
         elif k in ("COPY", "ADD"):
             flags, paths = _copy_parts(a)
             if paths and _is_mint(flags.get("chown", "")):
                 owned[path(paths[-1])] = i
-            elif "from" not in flags:
+            elif "from" not in flags or any(_under(d, path(paths[-1])) or _under(path(paths[-1]), d) for d in WRITABLE):
                 copies.append(i)
     for p in owned:
         if p == "/app" or "/app".startswith(p.rstrip("/") + "/"):
@@ -368,6 +377,10 @@ CMD ["argus-mint", "serve"]
         (GOOD.replace("chown mint:mint /data", "chown -R mint / /data"), "mint owns /app itself"),
         (GOOD.replace("chown mint:mint /data", "chown -R mint /app/.. /data"), "mint owns /app itself"),
         (GOOD.replace("chown mint:mint /data", "chown -R mint:mint . /data"), "mint owns /app itself"),
+        # what is handed to mint can be taken back later
+        (GOOD + "RUN chown -R root:root /app/templates\n", "/app/templates isn't chowned"),
+        (GOOD + "COPY --from=build /t /app/templates\n", "chowned before the last COPY/ADD"),
+        (GOOD + 'RUN ["chown", "-R", "mint", "/app"]\n', "write it in shell form"),
         # each command of a ; or || chain is read on its own
         (GOOD.replace("chown mint:mint /data", "chown mint:mint /data; chown -R mint /app"), "mint owns /app"),
         (GOOD.replace("chown mint:mint /data", "true || chown mint /app"), "mint owns /app itself"),

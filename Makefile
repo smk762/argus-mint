@@ -37,8 +37,11 @@ build:  ## Build sdist + wheel
 forge-build:  ## Compile the contracts
 	cd contracts && $(FORGE) build
 
+# Deploy.s.sol reads these from the environment: a shell that exports them would change what its test sees.
+DEPLOY_ENV := ADMIN SIGNER METADATA_OPERATOR MINTER COMMITTER CARD_NAME CARD_SYMBOL CARD_BASE_URI \
+	DEED_NAME DEED_SYMBOL ROYALTY_RECEIVER ROYALTY_BPS
 forge-test:  ## Run the forge tests (incl. fuzz)
-	cd contracts && $(FORGE) test
+	cd contracts && env $(addprefix -u ,$(DEPLOY_ENV)) $(FORGE) test
 
 abi: forge-build  ## Copy contract ABIs into src/argus_mint/abi (committed)
 	$(UV) run --no-sync python scripts/export_abi.py

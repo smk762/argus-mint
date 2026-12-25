@@ -74,6 +74,7 @@ The defaults deploy to Base Sepolia with the deployer holding every role. Uncomm
 | `METADATA_OPERATOR` | refreshes or freezes a Card's metadata | `ADMIN` |
 | `COMMITTER` | posts Ledger commitments and roots | `ADMIN` |
 | `CARD_NAME` / `CARD_SYMBOL` | token name and symbol | `argus-mint Card` / `CARD` |
+| `CARD_BASE_URI` | prefix of a Card's `tokenURI` until its metadata is frozen; ends with `/`; `ADMIN` can change it later | empty |
 | `DEED_NAME` / `DEED_SYMBOL` | soulbound deed name and symbol | `argus-mint Deed` / `DEED` |
 | `ROYALTY_RECEIVER` / `ROYALTY_BPS` | ERC-2981 resale royalty | `ADMIN` / 0 |
 
@@ -140,7 +141,7 @@ forge verify-contract <address> src/Card.sol:Card --chain 84532 --verifier sourc
      --var gender=female --var role=ranger --var colour=emerald --var "pose=on guard" --var background=forest \
      --seed 42 --asset demo-1 --to <PLAYER> --name "Demo Ranger" --darkroom http://127.0.0.1:8106
 
-   # look at drafts/demo-1/art.png, then both reviewers decide (--reject --note "…" closes the draft)
+   # look at drafts/demo-1/art.png, then both reviewers decide (--reject --note "…" closes that image)
    argus-mint review drafts/demo-1 --as moderator --by <you> --approve
    argus-mint review drafts/demo-1 --as owner --by <PLAYER> --approve
 
@@ -213,7 +214,7 @@ For mainnet, consider a pinning service as a second copy, so cards survive the V
 
 ## 7. GPU leases through argus-iris (optional)
 
-argus-mint runs nothing on a GPU itself. Card art is rendered by argus-darkroom, which takes its own GPU leases; mint only tells it the priority (`X-Argus-Priority: batch` for sample and library runs, nothing for a draft someone is waiting on). The one GPU job mint asks for directly is a **bio**: a model in Ollama, which mint calls directly (`ARGUS_MINT_WRITER_URL`, e.g. `http://<gpu-host>:11434`; its OpenAI-compatible `/v1/chat/completions`). With the broker configured, `argus-mint serve` (and the CLI, when argus-cortex is installed) takes a lease on `ollama:<model>` for each bio reply: `interactive` for a draft, `batch` for samples. When the broker places the lease on a node, the bio is written on **that node's Ollama** (the lease's `base_url`), where the VRAM was reserved; under the fallback, on `ARGUS_MINT_WRITER_URL`. `ARGUS_MINT_WRITER_KEY`, if set, goes only to `ARGUS_MINT_WRITER_URL`, never to a node the broker names, and over plain `http://` only to loopback or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (argus-cortex withholds it otherwise, with a warning).
+argus-mint runs nothing on a GPU itself. Card art is rendered by argus-darkroom, which takes its own GPU leases; mint only tells it the priority (`X-Argus-Priority: batch` for sample and library runs, nothing for a draft someone is waiting on). The one GPU job mint asks for directly is a **bio**: a model in Ollama, which mint calls directly (`ARGUS_MINT_WRITER_URL`, e.g. `http://<gpu-host>:11434`; its OpenAI-compatible `/v1/chat/completions`). With the broker configured, `argus-mint serve` (and the CLI) takes a lease on `ollama:<model>` for each bio reply: `interactive` for a draft, `batch` for samples. When the broker places the lease on a node, the bio is written on **that node's Ollama** (the lease's `base_url`), where the VRAM was reserved; under the fallback, on `ARGUS_MINT_WRITER_URL`. `ARGUS_MINT_WRITER_KEY`, if set, goes only to `ARGUS_MINT_WRITER_URL`, never to a node the broker names, and over plain `http://` only to loopback or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (argus-cortex withholds it otherwise, with a warning).
 
 Set these in `.env` (compose passes them to the `mint` service), or once for every Argus service on the host in the suite file (`~/.config/argus/suite.env`, mode 600; for the container, `/etc/argus/suite.env` on the host, owned by root, group `argus` (gid 8120), mode 640, whose directory compose.yaml mounts read-only with `group_add: ["8120"]`; `python -m argus_cortex.settings --container` prints the host steps, and a host without the directory still starts): what `.env` sets wins. The URL and the token are all it needs: argus-cortex reads the tenant from the committed [gpu-tenant.yaml](../gpu-tenant.yaml) in the working directory or at `/app/gpu-tenant.yaml`, where the image ships it. With a bio writer configured, `argus-mint serve` registers the tenant with the broker at startup, keeps it registered and signs off at shutdown; startup never waits on the broker. The CLI registers with its first lease.
 

@@ -66,10 +66,12 @@ One topic per file in [docs/](docs/):
 - [review.md](docs/review.md): who approves a card image (moderator and owner), and auto-moderation
 - [drafts.md](docs/drafts.md): draft statuses, attempts, edits and publishing
 - [catalogue.md](docs/catalogue.md): templates, frames, bio templates and their review
+- [projects.md](docs/projects.md): teaser projects: files, identities and training, posting, anchoring
 - [customise.md](docs/customise.md): the owner's styling, its layout, fonts and tint maths
 - [api.md](docs/api.md): the HTTP endpoints of `argus-mint serve`
 - [cli.md](docs/cli.md): every CLI command and option (generated)
 - [deploy.md](docs/deploy.md): deploying the contracts to Base
+- [adr/](docs/adr/README.md): decisions and their reasons
 
 ## Develop
 
@@ -78,7 +80,8 @@ Needs [uv](https://docs.astral.sh/uv/), [Foundry](https://book.getfoundry.sh/) a
 ```bash
 git clone --recurse-submodules https://github.com/smk762/argus-mint
 make install       # submodules + venv with all extras
-make check         # lint + pytest + forge test
+make verifier-install   # the JS verifier's dependencies
+make check         # lint + pytest + forge test + verifier tests
 make help          # everything else
 ```
 
