@@ -165,7 +165,35 @@ class IdentityCheck(BaseModel):
     ``metric``'s scorer, and ``proof_version`` its wire version.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {"properties": {"outcome": {"enum": ["passed", "below"]}}, "required": ["outcome"]},
+                    "then": {
+                        "required": ["score", "min_score"],
+                        "properties": {"score": {"type": "number"}, "min_score": {"type": "number"}},
+                    },
+                },
+                {
+                    "if": {"properties": {"outcome": {"const": "uncalibrated"}}, "required": ["outcome"]},
+                    "then": {
+                        "required": ["score"],
+                        "properties": {"score": {"type": "number"}, "min_score": {"type": "null"}},
+                    },
+                },
+                {
+                    "if": {
+                        "properties": {"outcome": {"enum": ["skipped", "unavailable", "error"]}},
+                        "required": ["outcome"],
+                    },
+                    "then": {"properties": {"score": {"type": "null"}}},
+                },
+            ]
+        },
+    )
 
     at: datetime
     art_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -215,7 +243,14 @@ class AutoCheck(BaseModel):
     ``identity`` check) are still recorded, held for a person with the reason that it is off.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        json_schema_extra={
+            "if": {"properties": {"passed": {"const": True}}, "required": ["passed"]},
+            "then": {"properties": {"held": {"maxItems": 0}, "checks": {"minItems": 1}}},
+        },
+    )
 
     at: datetime
     image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -569,7 +604,7 @@ class DraftStore:
                 continue
             try:
                 info = (p / DRAFT_FILE).stat()
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
                 continue
             if stat.S_ISREG(info.st_mode):
                 found.append((info.st_mtime, p.name))

@@ -56,6 +56,7 @@ from argus_mint.projects import (
     file_strings,
     load_project,
 )
+from argus_mint.references import ConsentStore, reference_problems
 from argus_mint.render import RenderError, RenderFailed
 from argus_mint.server_projects import project_bundle
 from argus_mint.spoilers import SpoilerList
@@ -188,12 +189,22 @@ def add_teaser_routes(
     moderate: Callable[[CardDraft, bytes, IdentityCheck | None], CardDraft],
     detail: Callable[[str], DraftDetail],
     proof: Scorer | None = None,
+    consent_dir: Path | None = None,
 ) -> None:
     store = BackgroundStore(backgrounds_dir)
     runner = BackgroundRunner(store, projects_dir)
     starting = threading.Lock()  # one start at a time, so two requests can't both find the set idle
+    consent = ConsentStore(consent_dir) if consent_dir is not None else None
 
     bundle = partial(project_bundle, projects_dir)
+
+    def check_consent(identity: Identity) -> None:
+        """Refuse to use an identity whose consented references aren't valid today (revoked, expired…)."""
+        if not identity.references:
+            return
+        found = reference_problems(identity, consent, at=datetime.now(UTC))
+        if found:
+            raise HTTPException(409, "the identity's references can't be used now: " + "; ".join(found))
 
     def scene_of(b: ProjectBundle, scene: str, version: int) -> Scene:
         found = b.scenes.get((scene, version))
@@ -315,6 +326,8 @@ def add_teaser_routes(
             bg_image = store.image(pid, link.background)
         except BackgroundError as e:
             raise HTTPException(409, f"{number}'s background: {e}") from e
+        if link.identity.key in b.identities:
+            check_consent(b.identities[link.identity.key][0])
         try:
             made = make_teaser(
                 bundle=b, number=number, frame=lf, background=bg, background_image=bg_image, to=to,
@@ -374,6 +387,7 @@ def add_teaser_routes(
 
         d, art, _image = pending()
         identity, scene = made_from(d)
+        check_consent(identity)
         checked = check_identity(art=art, identity=identity, scene=scene, proof=proof)
         with lock:
             now, _art, image = pending()

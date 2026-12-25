@@ -88,6 +88,16 @@
     "AutoCheck": {
       "additionalProperties": false,
       "description": "What the platform's checks found for the current image. ``passed`` recorded the moderator's approval.\n\n``passed`` is only ever true with auto-moderation on: with it off, a teaser's checks (and its\n``identity`` check) are still recorded, held for a person with the reason that it is off.",
+      "if": {
+        "properties": {
+          "passed": {
+            "const": true
+          }
+        },
+        "required": [
+          "passed"
+        ]
+      },
       "properties": {
         "at": {
           "format": "date-time",
@@ -136,6 +146,16 @@
         "passed",
         "checks"
       ],
+      "then": {
+        "properties": {
+          "checks": {
+            "minItems": 1
+          },
+          "held": {
+            "maxItems": 0
+          }
+        }
+      },
       "title": "AutoCheck",
       "type": "object"
     },
@@ -2490,6 +2510,85 @@
     },
     "IdentityCheck": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "passed",
+                  "below"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "min_score": {
+                "type": "number"
+              },
+              "score": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "score",
+              "min_score"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "uncalibrated"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "min_score": {
+                "type": "null"
+              },
+              "score": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "score"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "skipped",
+                  "unavailable",
+                  "error"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "score": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ],
       "description": "argus-proof's score of a teaser's figure against its identity's held-out references (#51).\n\n``outcome``: ``passed`` (``score`` >= ``min_score``), ``below`` (under it), ``uncalibrated``\n(scored, but the identity has no ``min_score`` yet), ``skipped`` (nothing to score: a\nviewpoint identity, or an embodied one with no ``proof_export`` yet), ``unavailable`` (proof\nis unreachable, answered 503, or isn't configured) or ``error`` (proof refused the request,\nor its answer can't be read). ``reason`` says it in words. Only ``passed`` (or a viewpoint's\n``skipped``) lets auto-moderation stand in for the moderator; ``below``, ``unavailable``,\n``error`` and an embodied ``skipped`` hold the draft.\n\n``art_sha256`` is the unframed art that was scored, ``crop`` the scene's ``character_area``\nin its pixels; ``scorer``, ``scorer_version`` and ``model_file`` are proof's provenance for\n``metric``'s scorer, and ``proof_version`` its wire version.",
       "properties": {
         "art_sha256": {

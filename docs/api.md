@@ -179,7 +179,7 @@ Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": ""}` w
 | `GET /samples/{id}/{n}/art`, `/framed` | | sample *n*'s images (PNG) |
 | `POST /frames/{id}/{version}/preview` | | a frame (any status) on existing art: `{"art": {"draft": "<id>"}}` or `{"art": {"sample": "<id>", "n": 1}}` (samples count from 1), plus optional `name`, `bio`, `texts`, `style`. Returns a PNG |
 | `POST /frames/{id}/{version}/layout` | | `{"texts": {…}}` → where each line goes, for a browser preview |
-| `GET /frames/{id}/{version}/fonts/<path>` | | a font the frame names |
+| `GET /frames/{id}/{version}/fonts/{font}` | | a font the frame names: `{font}` is a multi-segment path parameter matching the exact relative key declared in the frame YAML (for example `fonts/CrimsonText-Regular.ttf`), looked up only in the frame's loaded font map rather than the filesystem; any undeclared or traversal path answers 404 |
 
 Samples run one at a time on a background thread and are never pinned, signed or minted. A job left queued or running by a restart reads as `failed`.
 
