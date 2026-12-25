@@ -3561,7 +3561,7 @@
     },
     "ReadyTeaser": {
       "additionalProperties": false,
-      "description": "One approved teaser, as GET /posts/ready lists it for a poster (argus-herald).\n\n``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to\n``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.\n``current`` is false for a draft made from another line, identity or scene than the\nproject's current teaser links name for that number (a newer draft supersedes it).",
+      "description": "One approved teaser, as GET /posts/ready lists it for a poster (argus-herald).\n\n``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to\n``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.\n``current`` is always true: a draft made from another line, identity or scene than the\nproject's current teaser links name for that number (a newer draft supersedes it) isn't listed.",
       "properties": {
         "alt": {
           "title": "Alt",

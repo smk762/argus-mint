@@ -758,8 +758,8 @@ class ReadyTeaser(_Wire):
 
     ``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to
     ``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.
-    ``current`` is false for a draft made from another line, identity or scene than the
-    project's current teaser links name for that number (a newer draft supersedes it).
+    ``current`` is always true: a draft made from another line, identity or scene than the
+    project's current teaser links name for that number (a newer draft supersedes it) isn't listed.
     """
 
     id: str
