@@ -240,6 +240,40 @@ def test_unreadable_or_oversized_art_is_a_frame_error(tmp_path, monkeypatch):
         compose(f, ART)
 
 
+def test_cover_resize_bounds_extreme_aspect_and_rejects_non_positive_dimensions(tmp_path, template_doc):
+    """Extreme-aspect art under MAX_ART_PIXELS resizes only the cover crop to the window, never allocating
+    an unbounded full-scale bitmap, and zero-dimension headers become FrameError."""
+    from .test_cli import draft_args
+
+    # 1x500_000 is 500k pixels (well under MAX_ART_PIXELS), yet scaling by 240x to cover a 240x240 window
+    # would allocate a 240 x 120_000_000 (~115 GB) intermediate RGBA bitmap if not cropped in source space.
+    tall = _png((1, 500_000), (10, 120, 220, 255))
+    frame_path = _frame(tmp_path)
+    f = load_frame(frame_path)
+    out = Image.open(io.BytesIO(compose(f, tall))).convert("RGBA")
+    assert out.size == (300, 420)
+    assert out.getpixel((150, 150)) == (10, 120, 220, 255)
+
+    t_path = tmp_path / "t.yaml"
+    t_path.write_text(yaml.safe_dump(template_doc))
+    tall_path = tmp_path / "tall.png"
+    tall_path.write_bytes(tall)
+    res = runner.invoke(
+        app, draft_args(t_path, tmp_path / "d_tall", "--image", str(tall_path), "--frame", str(frame_path))
+    )
+    assert res.exit_code == 0, res.output
+
+    zero_w = b"P5\n0 10\n255\n"
+    with pytest.raises(FrameError):
+        compose(f, zero_w)
+    zero_path = tmp_path / "zero.pgm"
+    zero_path.write_bytes(zero_w)
+    res_zero = runner.invoke(
+        app, draft_args(t_path, tmp_path / "d_zero", "--image", str(zero_path), "--frame", str(frame_path))
+    )
+    assert res_zero.exit_code == 1 and not isinstance(res_zero.exception, ZeroDivisionError)
+
+
 def test_load_frame_refuses_directory_and_loop_symlinks(tmp_path):
     """safe_join rejects a symlink to the frame directory itself and symlink loops."""
     from argus_mint.frames import load_frame
