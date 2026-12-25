@@ -34,14 +34,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import structlog
+from argus_cortex.auth import check_bearer
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
 from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
@@ -181,9 +182,9 @@ class Settings:
         from_process = env is None
         env = dict(os.environ if env is None else env)
 
-        def get(name: str, default: str = "") -> str:
+        def get(name: str) -> str:
             # Set but empty (compose's ${VAR:-}) counts as unset: the default applies.
-            return env.get(PREFIX + name, "").strip() or default
+            return env.get(PREFIX + name, "").strip()
 
         def flag(name: str) -> bool:
             # As argus_cortex.server.env_flag: a typo stops startup rather than leaving read-only off.
@@ -200,44 +201,20 @@ class Settings:
             var = f"{name.upper()}_URL"
             return (peer_url(name, PREFIX + var) or "") if from_process else get(var)
 
-        origins = tuple(o.strip() for o in get("CORS_ORIGINS").split(",") if o.strip())
-        return cls(
-            drafts_dir=Path(get("DRAFTS_DIR", "drafts")),
-            samples_dir=Path(get("SAMPLES_DIR", "samples")),
-            library_dir=Path(get("LIBRARY_DIR", "library")),
-            templates_dir=Path(get("TEMPLATES_DIR", "templates")),
-            frames_dir=Path(get("FRAMES_DIR", "frames")),
-            bios_dir=Path(get("BIOS_DIR", "bios")),
-            darkroom_url=peer("darkroom"),
-            policy=get("POLICY", "default"),
-            writer_url=get("WRITER_URL"),
-            writer_key=get("WRITER_KEY"),
-            ipfs_api=get("IPFS_API"),
-            account=get("ACCOUNT"),
-            network=get("NETWORK", "base-sepolia"),
-            card=get("CARD"),
-            consumer=get("CONSUMER", "argus-mint"),
-            voucher_ttl=int(get("VOUCHER_TTL", "3600")),
-            moderator_token=get("MODERATOR_TOKEN"),
-            poster_token=get("POSTER_TOKEN"),
-            siwe_domain=get("SIWE_DOMAIN"),
-            siwe_uri=get("SIWE_URI"),
-            cors_origins=origins or LOCAL_ORIGINS,
-            read_only=flag("READ_ONLY"),
-            auto_moderate=flag("AUTO_MODERATE"),
-            blocklist=Path(get("BLOCKLIST")) if get("BLOCKLIST") else None,
-            projects_dir=Path(get("PROJECTS_DIR", "projects")),
-            spoilers=Path(get("SPOILERS")) if get("SPOILERS") else None,
-            consent_dir=Path(get("CONSENT_DIR")) if get("CONSENT_DIR") else None,
-            backgrounds_dir=Path(get("BACKGROUNDS_DIR", "backgrounds")),
-            curator_url=peer("curator"),
-            lens_url=peer("lens"),
-            forge_url=peer("forge"),
-            proof_url=peer("proof"),
-            training_dir=Path(get("TRAINING_DIR", "training")),
-            training_exports_dir=Path(get("TRAINING_EXPORTS_DIR")) if get("TRAINING_EXPORTS_DIR") else None,
-            loras_dir=Path(get("LORAS_DIR")) if get("LORAS_DIR") else None,
-        )
+        # Each field is read from ARGUS_MINT_<FIELD>, by its type; an unset one keeps the default above.
+        read: dict[Any, Callable[[str], Any]] = {
+            "str": get,
+            "int": lambda name: int(get(name)),
+            "bool": flag,
+            "Path": lambda name: Path(get(name)),
+            "Path | None": lambda name: Path(get(name)),
+            "tuple[str, ...]": lambda name: (
+                tuple(o.strip() for o in get(name).split(",") if o.strip()) or LOCAL_ORIGINS
+            ),
+        }
+        given = {f.name: read[f.type](f.name.upper()) for f in fields(cls) if get(f.name.upper())}
+        peers = {f"{name}_url": peer(name) for name in ("darkroom", "curator", "lens", "forge", "proof")}
+        return cls(**given | peers)
 
 
 def probe(url: str) -> bool:
@@ -419,22 +396,17 @@ def create_app(
     def require_token(authorization: str | None) -> None:
         if not has_token:
             raise HTTPException(403, "no moderator token is configured on this server")
-        scheme, _, token = (authorization or "").partition(" ")
-        given, expected = token.strip().encode(), cfg.moderator_token.encode()  # bytes: str refuses non-ASCII
-        if scheme.lower() != "bearer" or not secrets.compare_digest(given, expected):
+        if not check_bearer(authorization, cfg.moderator_token):
             raise HTTPException(401, "a valid moderator token is required", headers={"WWW-Authenticate": "Bearer"})
 
     def require_poster(authorization: str | None) -> Literal["poster", "moderator"]:
         """The poster token or the moderator token; which one it was. Only the posting route asks."""
         if not (has_token or has_poster):
             raise HTTPException(403, "no poster or moderator token is configured on this server")
-        scheme, _, token = (authorization or "").partition(" ")
-        given = token.strip().encode()
-        if scheme.lower() == "bearer":
-            if has_token and secrets.compare_digest(given, cfg.moderator_token.encode()):
-                return "moderator"
-            if has_poster and secrets.compare_digest(given, cfg.poster_token.encode()):
-                return "poster"
+        if check_bearer(authorization, cfg.moderator_token):
+            return "moderator"
+        if check_bearer(authorization, cfg.poster_token):
+            return "poster"
         raise HTTPException(
             401, "a valid poster or moderator token is required", headers={"WWW-Authenticate": "Bearer"}
         )
