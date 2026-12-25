@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
 import re
 import shutil
 import struct
+import threading
 import time
 import zlib
 from datetime import UTC, datetime
@@ -53,7 +55,6 @@ from argus_mint.teasers import (
     INPAINT_DENOISE,
     MAX_LORAS,
     TeaserError,
-    TeaserNotFound,
     bake_png,
     inpaint_request,
     make_teaser,
@@ -66,6 +67,7 @@ from argus_mint.teasers import (
 from argus_mint.templates import LoraRef
 from argus_mint.workflow import edit_text, publish
 from tests.test_darkroom import FakeDarkroom
+from tests.test_server import _owner_review
 
 REPO = Path(__file__).resolve().parents[1]
 PID = "example-teasers"
@@ -148,28 +150,25 @@ class Stub:
         self.calls: list[tuple[object, InitImage | None]] = []
         self.priority: str | None = None
         self.inpaint = inpaint
-        self.parent: Stub | None = None
 
     def batch(self) -> Stub:
         """darkroom at ``batch`` priority: the same darkroom, so the same outcomes, checks and records."""
-        b = Stub(render=self.render, inpaint=self.inpaint)
-        b.priority, b.parent, b.outcomes = "batch", self, self.outcomes
+        b = copy.copy(self)
+        b.priority = "batch"
         return b
 
     def check_render(self, model: str, loras: int) -> list[str]:
-        root = self.parent or self
-        root.render_asks.append((model, loras))
-        return [] if root.render is None else root.render
+        self.render_asks.append((model, loras))
+        return self.render or []
 
     def check_inpaint(self, model: str, loras: int) -> list[str]:
-        root = self.parent or self
-        return [] if root.inpaint is None else root.inpaint
+        return self.inpaint or []
 
     def check_text(self, text, policy=None):
         return True, ""
 
     def generate(self, req, init: InitImage | None = None) -> GenResult:
-        (self.parent or self).calls.append((req, init))
+        self.calls.append((req, init))
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
         if outcome == "rejected":
             return GenResult.safety_rejected("deleted: default:A", ref=f"rec{req.seed}")
@@ -360,21 +359,23 @@ def test_an_embodied_render_takes_the_identity_lora_and_the_style_lora_and_no_mo
 
 
 class InpaintingDarkroom(FakeDarkroom):
-    """FakeDarkroom that records the input image and mask as darkroom does (``request.init_image``)."""
+    """FakeDarkroom that records the input image and mask as darkroom does (``request.init_image``), with
+    ``wrong`` over what it was sent."""
 
-    def __init__(self, *outcomes, wrong_mask: bool = False):
+    def __init__(self, *outcomes, wrong: dict | None = None):
         super().__init__(*outcomes)
-        self.wrong_mask = wrong_mask
+        self.wrong_init = wrong or {}
 
     def _stream(self, body, outcome):
         resp = super()._stream(body, outcome)
         init = body.get("init_image")
-        if init is None:
+        if init is None and not self.wrong_init:
             return resp
+        init = init or {"data_base64": "", "mask_base64": "", "denoise": 1.0}
         sha = lambda b64: hashlib.sha256(base64.b64decode(b64)).hexdigest()  # noqa: E731
-        mask = "00" * 32 if self.wrong_mask else sha(init["mask_base64"])
         record_init = {"source_sha256": sha(init["data_base64"]), "denoise": init["denoise"],
-                       "mask": {"source_sha256": mask, "masked_fraction": 0.3}}  # fmt: skip
+                       "mask": {"source_sha256": sha(init["mask_base64"]), "masked_fraction": 0.3},
+                       } | self.wrong_init  # fmt: skip
         text = resp.text.replace('"workflow_sha256"', f'"init_image": {json.dumps(record_init)}, "workflow_sha256"')
         return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
 
@@ -398,15 +399,26 @@ def test_darkroom_gets_the_input_image_and_mask_the_request_records():
         request_body(req, init=InitImage(b"other", init.mask, INPAINT_DENOISE))
 
 
-@pytest.mark.parametrize(("wrong_mask", "ok"), [(False, True), (True, False)])
-def test_darkroom_client_checks_the_record_names_what_was_sent(wrong_mask, ok):
+@pytest.mark.parametrize(
+    ("sent", "wrong", "detail"),
+    [
+        (True, {}, None),
+        (True, {"source_sha256": "00" * 32}, "a different input image"),
+        (True, {"mask": {"source_sha256": "00" * 32}}, "a different mask"),
+        (True, {"denoise": 0.5}, "used denoise 0.5, not 1.0"),
+        (False, {"denoise": 0.5}, "an input image nobody sent"),
+    ],
+)
+def test_darkroom_client_checks_the_record_names_what_was_sent(sent, wrong, detail):
     req, init = _inpaint_parts()
-    fake = InpaintingDarkroom("passed", wrong_mask=wrong_mask)
+    if not sent:
+        req, init = req.model_copy(update={"init_image": None}), None
+    fake = InpaintingDarkroom("passed", wrong=wrong)
     dr = DarkroomClient("http://darkroom:8106", client=httpx.Client(transport=httpx.MockTransport(fake)))
     result = dr.generate(req, init=init)
-    assert (result.outcome == "ok") is ok
-    if not ok:
-        assert "different mask" in result.detail
+    assert (result.outcome == "ok") is (detail is None)
+    if detail is not None:
+        assert detail in result.detail
 
 
 def test_check_inpaint_reads_darkrooms_inpainting_workflows():
@@ -431,12 +443,14 @@ def linked_frame(root: Path, frames: Path, number: str) -> Path:
 FRAME_KEYS = {("example-teaser", 1), ("example-plain", 1), (f"{PID}/harbour-feed", 1)}
 
 
-def _make(root, frames, store, number="T1", *, bg=None, renderer=None, spoilers=EMPTY, frame=None):
+def _make(
+    root, frames, store, number="T1", *, bg=None, renderer=None, spoilers=EMPTY, frame=None, background_image=None
+):
     b = load_bundle(root)
     _s, background = store.find(PID, bg or json.loads((root / LINKS).read_text())["teasers"][number]["background"])
     return make_teaser(
         bundle=b, number=number, frame=frame or load_frame(linked_frame(root, frames, number)), background=background,
-        background_image=store.image(PID, background.id), to=OWNER, renderer=renderer, spoilers=spoilers,
+        background_image=background_image or store.image(PID, background.id), to=OWNER, renderer=renderer, spoilers=spoilers,
         frames=FRAME_KEYS,
     )  # fmt: skip
 
@@ -495,7 +509,7 @@ def test_refusals(world):
     root, frames, store = world
     bg, _ = rendered_background(store, root, "lamp-room")
     pending, _ = rendered_background(store, root, "lamp-room", 2, approved=False)
-    with pytest.raises(TeaserNotFound):
+    with pytest.raises(TeaserError, match="has no teaser T9"):
         _make(root, frames, store, "T9", bg=bg.id, renderer=Stub(), frame=load_frame(frames / "example-teaser-v1.yaml"))
     with pytest.raises(TeaserError, match="no background chosen"):
         _make(root, frames, store, bg=bg.id, renderer=Stub())
@@ -511,9 +525,23 @@ def test_refusals(world):
         _make(root, frames, store, renderer=None)
     with pytest.raises(TeaserError, match="can't inpaint this teaser: no workflow"):
         _make(root, frames, store, renderer=Stub(inpaint=["no workflow"]))
+    shore, _ = rendered_background(store, root, "shoreline")
+    choose(root, "T1", shore.id)
+    with pytest.raises(TeaserError, match="wasn't rendered from scene lamp-room v1"):
+        _make(root, frames, store, renderer=Stub())
+    choose(root, "T1", bg.id)
+    with pytest.raises(TeaserError, match="on disk differs from the one approved"):
+        _make(root, frames, store, renderer=Stub(), background_image=b"another image")
     stub = Stub()
     _make(root, frames, store, renderer=stub)
     assert len(stub.calls) == 1
+
+    scene = root / "scenes" / "lamp-room-v1.yaml"  # edited in place after its background was approved
+    kept = scene.read_text()
+    scene.write_text(re.sub(r"^backgrounds: 3$", "backgrounds: 4", kept, flags=re.MULTILINE))
+    with pytest.raises(TeaserError, match="rendered from another file than scene lamp-room"):
+        _make(root, frames, store, renderer=Stub())
+    scene.write_text(kept)
 
     line = root / "lines" / "keep-it-lit-v1.yaml"
     line.write_text(line.read_text().replace("status: approved", "status: draft"))
@@ -571,6 +599,16 @@ def test_card_drafts_load_as_before():
 # -- the routes --------------------------------------------------------------------------------------
 
 
+def settings(tmp_path: Path, root: Path, frames: Path, **over) -> Settings:
+    """Settings for a server over :func:`world`'s project, frames and backgrounds."""
+    return Settings(**({
+        "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
+        "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
+        "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
+        "siwe_domain": "localhost:3108",
+    } | over))  # fmt: skip
+
+
 @pytest.fixture
 def app(tmp_path, world):
     root, frames, _ = world
@@ -578,15 +616,58 @@ def app(tmp_path, world):
 
     def build(**over):
         darkroom = over.pop("darkroom", stub)
-        cfg = Settings(**({
-            "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
-            "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
-            "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
-            "siwe_domain": "localhost:3108",
-        } | over))  # fmt: skip
+        cfg = settings(tmp_path, root, frames, **over)
         return TestClient(create_app(cfg, darkroom=darkroom, probe_fn=lambda url: False))
 
     return build, stub, root
+
+
+def test_a_job_that_ends_during_a_read_is_not_an_interrupted_one(app, tmp_path, monkeypatch):
+    """The job may end between the read of its set and the answer: it isn't failed, and isn't started again."""
+    build, stub, _root = app
+    gate = threading.Event()
+    generate, load = stub.generate, BackgroundStore.load
+    monkeypatch.setattr(stub, "generate", lambda *a: gate.wait(5) and generate(*a))
+    c = build()
+    url = f"/projects/{PID}/scenes/lamp-room/1/backgrounds"
+
+    def slow_load(store, project, scene, version):
+        s = load(store, project, scene, version)
+        if threading.current_thread().name != "argus-mint-backgrounds" and s is not None:
+            gate.set()
+            while load(store, project, scene, version).job.status in ("queued", "running"):
+                time.sleep(0.01)
+            time.sleep(0.05)  # and it leaves ``live``
+        return s
+
+    for ask in (lambda: c.get(url), lambda: c.get(f"/projects/{PID}/backgrounds"), lambda: c.post(url, headers=AUTH)):
+        gate.clear()
+        shutil.rmtree(tmp_path / "backgrounds", ignore_errors=True)
+        assert c.post(url, headers=AUTH).status_code == 202
+        with monkeypatch.context() as m:
+            m.setattr(BackgroundStore, "load", slow_load)
+            r = ask()
+        if r.request.method == "POST":
+            assert r.status_code == 409 and "already rendering" in r.json()["detail"]
+        else:
+            assert (r.json()["sets"][0] if "sets" in r.json() else r.json())["job"]["status"] in ("queued", "running")
+
+
+def test_a_damaged_background_is_a_server_error_not_a_missing_one(app, tmp_path):
+    build, _stub, root = app
+    c = build()
+    rendered_background(BackgroundStore(tmp_path / "backgrounds"), root, "lamp-room", approved=False)
+    (tmp_path / "backgrounds" / PID / "lamp-room-v1" / "manifest.json").write_text("{bad")
+    bg = f"/projects/{PID}/backgrounds/lamp-room-v1-01"
+    review = {"decision": "approve", "by": "m"}
+    for r in (
+        c.get(f"{bg}/image"),
+        c.post(f"{bg}/review", json=review, headers=AUTH),
+        c.get(f"/projects/{PID}/scenes/lamp-room/1/backgrounds"),
+        c.post(f"/projects/{PID}/scenes/lamp-room/1/backgrounds", headers=AUTH),
+    ):
+        assert r.status_code == 500 and "manifest.json" in r.json()["detail"], r.request.url
+    assert c.get(f"/projects/{PID}/backgrounds/nope-v1-01/image").status_code == 404
 
 
 def _wait(c, path):
@@ -613,6 +694,7 @@ def test_background_job_review_and_teaser_draft_over_http(app):
         "lamp-room-v1-01", "lamp-room-v1-02", "lamp-room-v1-03"
     ]  # fmt: skip
     assert all(b["status"] == "pending" for b in s["backgrounds"])
+    assert {req.loras for req, _ in stub.calls} == {()}  # the project has no style LoRA
     assert {req.prompt for req, _ in stub.calls} == {load_bundle(root).scenes[("lamp-room", 1)][0].prompt}
     assert c.post(url, headers=AUTH).status_code == 409  # nothing left to render
     listed = c.get(f"/projects/{PID}/backgrounds").json()["sets"]
@@ -673,10 +755,7 @@ def test_background_jobs_run_at_batch_priority_and_only_for_approved_scenes(app,
     _wait(c2, f"/projects/{PID}/scenes/lamp-room/1/backgrounds")
     assert seen == ["batch"]
 
-    no_darkroom = TestClient(create_app(Settings(
-        drafts_dir=tmp_path / "d3", projects_dir=root.parent, backgrounds_dir=tmp_path / "bg3",
-        templates_dir=REPO / "templates", frames_dir=REPO / "frames", bios_dir=REPO / "bios", moderator_token=TOKEN,
-    ), probe_fn=lambda url: False))  # fmt: skip
+    no_darkroom = build(darkroom=None, backgrounds_dir=tmp_path / "bg3")
     assert no_darkroom.get("/health").json()["capabilities"]["backgrounds"] is False
     assert no_darkroom.post(f"/projects/{PID}/scenes/lamp-room/1/backgrounds", headers=AUTH).status_code == 503
 
@@ -702,9 +781,9 @@ def test_an_interrupted_job_reads_as_failed(world, tmp_path):
 
     store.set_job(PID, scene, BackgroundJob(id="ab" * 8, status="running", created_at=datetime.now(UTC), numbers=(1,)))
     runner = BackgroundRunner(store, root.parent)
-    shown = runner.shown(store.load(PID, "lamp-room", 1))  # type: ignore[arg-type]
+    shown = runner.shown(store.load(PID, "lamp-room", 1), set())  # type: ignore[arg-type]
     assert shown.job.status == "failed" and "interrupted" in shown.job.error  # type: ignore[union-attr,operator]
-    assert not runner.busy(shown)
+    assert not runner.busy(shown, set())
 
 
 def test_background_model_keeps_status_and_review_together(world):
@@ -749,8 +828,6 @@ def test_only_approved_teaser_links_with_fresh_singguard_verdicts_make_teasers(w
 
 
 def test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts(app):
-    from eth_account.messages import encode_defunct
-
     build, _stub, root = app
     c = build()
     t = c.get(f"/projects/{PID}/tracker").json()
@@ -773,10 +850,7 @@ def test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts(app):
     assert state["current"] is True and state["links_version"] == 1
 
     c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
-    ch = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()
-    sig = OWNER_KEY.sign_message(encode_defunct(text=ch["message"])).signature.hex()
-    r = c.post(f"/drafts/{draft_id}/review", json={"role": "owner", "approve": True, "message": ch["message"],
-                                                   "signature": sig})  # fmt: skip
+    r = _owner_review(c, draft_id, OWNER_KEY)
     assert r.status_code == 200 and r.json()["status"] == "approved"
     first = c.get(f"/projects/{PID}/tracker").json()["teasers"][0]
     assert first["stages"]["image_made"] is True and first["stages"]["posted"] is False
@@ -812,37 +886,9 @@ def test_backgrounds_take_the_projects_style_lora_when_it_has_one(app, tmp_path)
     assert stub.render_asks == [(load_bundle(root).scenes[("lamp-room", 1)][0].model, 1)]
 
 
-def test_without_a_style_lora_backgrounds_take_none():
-    b = load_bundle(REPO / "projects" / PID)
-    assert b.project.style_lora is None
-    assert scene_request(b.scenes[("lamp-room", 1)][0], 1).loras == ()
-
-
 def test_check_render_reads_darkrooms_workflows():
     model = "sdxl/juggernautXL_ragnarokBy/juggernautXL_ragnarokBy.safetensors"
     models = {"checkpoints": [{"name": model, "lora_counts": [0, 1, 2]}]}
     assert check_render(models, model, 1) == []
     assert "with 1 LoRA" in check_render({"checkpoints": [{"name": model, "lora_counts": [0]}]}, model, 1)[0]
     assert "no such checkpoint" in check_render(models, "flux/x.safetensors", 0)[0]
-
-
-def test_a_batch_darkroom_is_the_same_darkroom():
-    """``batch()`` is darkroom at another priority, not another darkroom: what the stub refuses and records
-    holds for its batch too, so a batch path can't pass for want of the parent's configuration."""
-    d = Stub(render=["no workflow"], inpaint=["no inpaint workflow"])
-    b = d.batch()
-    assert b.check_render("m", 1) == ["no workflow"] and b.check_inpaint("m", 0) == ["no inpaint workflow"]
-    assert d.render_asks == [("m", 1)] and b.priority == "batch"
-
-
-@pytest.mark.parametrize("status", ["status: draft", 'status: "draft"', "status:   'draft'   # draft | approved"])
-def test_approving_a_frame_takes_or_fails_loudly(tmp_path, status):
-    f = tmp_path / "x-v1.yaml"
-    f.write_text(f"id: x\n{status}\n")
-    _approve_frame_file(f)
-    assert yaml.safe_load(f.read_text())["status"] == "approved"
-    _approve_frame_file(f)  # again: already approved, left as it is
-    assert f.read_text().count("approved_by") == 1
-    f.write_text("id: x\nstatus: retired\n")
-    with pytest.raises(AssertionError, match="no draft status line"):
-        _approve_frame_file(f)

@@ -6,40 +6,38 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import pytest
 import yaml
+from argus_cortex.hashing import sha256_hex
 from fastapi.testclient import TestClient
 from PIL import Image
 
-pytest.importorskip("better_profanity")
-
-from argus_cortex.hashing import sha256_hex  # noqa: E402
-
-from argus_mint.cards import IdentityCheck  # noqa: E402
-from argus_mint.identity_check import PROOF_MAJOR, check_identity  # noqa: E402
-from argus_mint.moderation import AUTO_OFF, AUTO_REVIEWER, WordFilter, auto_review  # noqa: E402
-from argus_mint.projects import Identity, Scene, load_bundle  # noqa: E402
-from argus_mint.server import Settings, create_app  # noqa: E402
-from argus_mint.server_training import TrainingClients  # noqa: E402
-from argus_mint.training_clients import ProofClient, TrainingClientError  # noqa: E402
-from tests.test_teasers import (  # noqa: E402
+from argus_mint.cards import IdentityCheck
+from argus_mint.identity_check import PROOF_MAJOR, check_identity
+from argus_mint.moderation import AUTO_OFF, AUTO_REVIEWER, WordFilter, auto_review
+from argus_mint.projects import Identity, Scene, load_bundle
+from argus_mint.server import create_app
+from argus_mint.server_training import TrainingClients
+from argus_mint.training_clients import ProofClient, TrainingClientError
+from tests.test_teasers import (
     AUTH,
     OWNER,
     PID,
     REPO,
-    TOKEN,
     Stub,
     _make,
     approve,
-    approve_frame,
     choose,
     png,
     rendered_background,
+    settings,
 )
+from tests.test_teasers import world as teaser_world  # noqa: F401 - a fixture
 
 SHA = "ab" * 32
 AREA = {"x": 128, "y": 256, "width": 272, "height": 768}  # lamp-room's character_area
@@ -80,19 +78,11 @@ def calibrate(root: Path, *, min_score: float | None = 0.6, metric: str = "liken
 
 
 @pytest.fixture
-def world(tmp_path):
-    import shutil
-
-    from argus_mint.backgrounds import BackgroundStore
-
-    root = tmp_path / "projects" / PID
-    shutil.copytree(REPO / "projects" / PID, root)
+def world(teaser_world):  # noqa: F811
+    root = teaser_world[0]
     calibrate(root)
     approve(root)
-    frames = tmp_path / "frames"
-    frames.mkdir()
-    approve_frame(frames)
-    return root, frames, BackgroundStore(tmp_path / "backgrounds")
+    return teaser_world
 
 
 def parts(root: Path, identity: str = "keeper", scene: str = "lamp-room") -> tuple[Identity, Scene]:
@@ -109,18 +99,21 @@ def art_for(scene: Scene) -> bytes:
 # -- the check --------------------------------------------------------------------------------------
 
 
-def test_proof_scores_the_unframed_art_cropped_to_the_character_area(world):
+@pytest.mark.parametrize(("metric", "scorer"), [("likeness", "dinov2"), ("identity", "arcface")])
+def test_proof_scores_the_unframed_art_cropped_to_the_character_area(world, metric, scorer):
     root, _frames, _store = world
+    calibrate(root, metric=metric)
+    approve(root)
     identity, scene = parts(root)
     art = art_for(scene)
     proof = Proof(0.71)
     c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
     ((images, request),) = proof.asked
     assert images == [("art.png", art)]
-    assert request == {"export": "keeper-refs", "scorers": ["likeness"], "target_category": "identity", "crops": [AREA]}
-    assert c.outcome == "passed" and not c.held and c.score == 0.71 and c.min_score == 0.6 and c.metric == "likeness"
+    assert request == {"export": "keeper-refs", "scorers": [metric], "target_category": "identity", "crops": [AREA]}
+    assert c.outcome == "passed" and not c.held and c.score == 0.71 and c.min_score == 0.6 and c.metric == metric
     assert c.art_sha256 == sha256_hex(art) and c.crop is not None and c.crop.model_dump() == AREA
-    assert c.proof_version == "1.9" and c.scorer == "dinov2" and c.scorer_version == "0.2.0"
+    assert c.proof_version == "1.9" and c.scorer == scorer and c.scorer_version == "0.2.0"
     assert c.model_file is not None and c.model_file.sha256 == SHA and c.export == "keeper-refs"
     assert IdentityCheck.model_validate_json(c.model_dump_json()) == c
 
@@ -178,8 +171,6 @@ def test_a_viewpoint_or_an_unexported_identity_skips_and_says_why(world, tmp_pat
     assert c.outcome == "skipped" and not c.held and "viewpoint" in c.reason and p.asked == []
 
     plain = tmp_path / "plain"
-    import shutil
-
     shutil.copytree(REPO / "projects" / PID, plain)
     approve(plain)
     keeper, scene = parts(plain)
@@ -221,8 +212,12 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
     art = art_for(scene)
     for proof, words in [
         (Proof(None), "no likeness score"),
+        (Proof(True), "no likeness score"),  # a bool is an int in Python: it would be a score of 1.0
         (Proof(proof_version="2.0"), "wire '2.0'"),
+        (Proof(proof_version=1), "wire 1"),
         (Proof(images=[]), "one image"),
+        (Proof(images={"a": 1}), "one image"),
+        (Proof(images=["x"]), "one image"),
         (
             Proof(images=[{"crop": AREA, "metrics": [0.9]}]),
             "no likeness score",
@@ -233,11 +228,17 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
             for mf in ({}, {"model_file": None}, {"model_file": "dinov2-base.safetensors"})
         ),
         (Proof(scorers=[]), "pins no weights"),
+        (Proof(scorers=["x"]), "pins no weights"),
+        (Proof(scorers=[{"metric": "likeness", "model_file": {"name": "a", "sha256": "zz"}}]), "aren't a pinned file"),
         (Proof(float("inf")), "non-finite likeness score"),
         (Proof(10**400), "non-finite likeness score"),  # json reads an int this big: past any float
     ]:
         c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
         assert c.outcome == "error" and c.held and words in c.reason, c.reason
+    proof = Proof()
+    proof.score = lambda images, request: []  # any JSON value can come back
+    c = check_identity(art=art, identity=identity, scene=scene, proof=proof)
+    assert c.outcome == "error" and c.held and "isn't a ScoreResult" in c.reason
     # unreadable art is a record too, never an exception (check_identity never raises for proof's sake)
     c = check_identity(art=b"not a png", identity=identity, scene=scene, proof=Proof())
     assert c.outcome == "error" and "can't be read" in c.reason
@@ -269,8 +270,8 @@ def _check(art: bytes, outcome: str, presence: str = "embodied") -> IdentityChec
         ("unavailable", 0.9, 0.5, r"doesn't fit score"),
         ("error", 0.9, None, r"doesn't fit score"),
         ("passed", float("inf"), 0.5, r"finite number"),  # inf passes any threshold
-        ("passed", float("nan"), None, r"finite number"),
-        ("below", 0.1, float("nan"), r"finite number"),  # NaN fails every comparison
+        ("uncalibrated", float("nan"), None, r"finite number"),
+        ("below", 0.1, float("inf"), r"finite number"),
     ],
 )
 def test_an_identity_record_whose_outcome_its_numbers_deny_doesnt_validate(outcome, score, min_score, match):
@@ -338,12 +339,7 @@ def serve(tmp_path, world):
     choose(root, "T2", shore.id)
 
     def build(proof, **over):
-        cfg = Settings(**({
-            "drafts_dir": tmp_path / "drafts", "samples_dir": tmp_path / "samples",
-            "templates_dir": REPO / "templates", "frames_dir": frames, "bios_dir": REPO / "bios",
-            "projects_dir": root.parent, "backgrounds_dir": tmp_path / "backgrounds", "moderator_token": TOKEN,
-            "siwe_domain": "localhost:3108",
-        } | over))  # fmt: skip
+        cfg = settings(tmp_path, root, frames, **over)
         app = create_app(cfg, darkroom=Stub(), probe_fn=lambda url: False, training=TrainingClients(proof=proof))
         return TestClient(app)
 
