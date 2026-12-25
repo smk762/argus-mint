@@ -29,6 +29,7 @@ import copy
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Iterator
 from typing import Any
 
@@ -79,12 +80,14 @@ def final_prompt(req: RenderRequest) -> str:
 
 
 def _has_phrase(text: str, phrase: str) -> bool:
-    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case. An edge is
-    checked only where the phrase has a word character there: ``<sks>`` is in ``a<sks>``."""
-    folded = phrase.casefold()
+    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case and Unicode
+    compatibility/composition form. An edge is checked only where the phrase has a word character there:
+    ``<sks>`` is in ``a<sks>``."""
+    folded = unicodedata.normalize("NFKC", phrase).casefold()
+    haystack = unicodedata.normalize("NFKC", text).casefold()
     before = r"(?<!\w)" if re.match(r"\w", folded) else ""
     after = r"(?!\w)" if re.search(r"\w\Z", folded) else ""
-    return re.search(before + re.escape(folded) + after, text.casefold()) is not None
+    return re.search(before + re.escape(folded) + after, haystack) is not None
 
 
 def request_body(

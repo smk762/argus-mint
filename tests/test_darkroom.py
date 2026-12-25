@@ -327,6 +327,25 @@ def test_trigger_words_match_darkroom_assemble_prompt(tdoc):
     assert final_prompt(req) == req.prompt + ", <other>"
 
 
+def test_trigger_words_normalize_compatibility_and_decomposed_unicode(tdoc):
+    # Fullwidth characters (NFKC) and decomposed accents (NFD vs NFC) match the phrase, while a combining mark on an
+    # otherwise matching stem folds to an accented letter rather than being treated as a non-\w boundary.
+    doc = {
+        **tdoc,
+        "loras": [
+            {"name": "a.safetensors", "weight": 1, "trigger_words": ["sks", "caf\u00e9", "anime\u0301"]},
+            {"name": "b.safetensors", "weight": 1, "trigger_words": ["\uff53\uff4b\uff53", "cafe\u0301", "keep"]},
+        ],
+    }
+    prompt = "\uff53\uff4b\uff53 {role}, cafe\u0301, anim\u00e9, keeps\u0301 {colour} {pose}"
+    req = fill(Template.model_validate({**doc, "prompt": prompt}), VALUES, 1)
+    assert final_prompt(req) == req.prompt + ", keep"
+    # A combining mark attached to the trigger in the prompt produces a different letter after NFKC, not a match.
+    doc["loras"] = [{"name": "a.safetensors", "weight": 1, "trigger_words": ["sks"]}]
+    req = fill(Template.model_validate({**doc, "prompt": "sks\u0301 {role}, {colour} {pose}"}), VALUES, 1)
+    assert final_prompt(req) == req.prompt + ", sks"
+
+
 @pytest.mark.parametrize(
     "response",
     [
