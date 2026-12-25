@@ -22,11 +22,8 @@ What the siblings can't do, which ``training`` works around:
   ``require_adult`` needs ``faces.mivolo``.
 - lens: ``/caption/folder`` and its sidecars hold the ``identity`` caption (``target_category``
   can't name ``training``), so mint uses ``/caption/batch`` and writes ``<stem>.txt`` itself.
-- forge: ``/run`` only runs a config ``/config`` wrote (``dry_run: false``); with training off
-  (``ARGUS_FORGE_READONLY``, its default) ``/config`` silently previews and ``/run`` is 403. No
-  route returns the LoRA: it is ``<export>/forge/kohya/output/<output_name>.safetensors``. Runs
-  live in memory, and forge trains every image under the export, so references live in a
-  separate export.
+- forge: ``/run`` only runs a config ``/config`` wrote (``dry_run: false``), and forge trains every
+  image under the export, so references live in a separate export.
 - proof: no ``POST /run`` and no job route, so mint passes its own ``run_id`` and reads
   ``/report/{run}``. References are ``<export>/references/`` of an export under
   ``ARGUS_PROOF_EXPORTS_DIR``. Scorers and gate can't be chosen per run.
@@ -121,21 +118,13 @@ class _Http:
 
     def _maybe(self, path: str) -> dict[str, Any] | None:
         try:
-            resp = self.client.get(f"{self.base_url}{path}", timeout=_SHORT, headers=self._auth)
-        except httpx.HTTPError as e:
-            raise TrainingClientError(self._redact(f"{self.service}: {e}")) from e
-        if resp.status_code == 404:
-            return None
-        if resp.status_code >= 400:
-            raise TrainingClientError(
-                self._redact(f"{self.service} GET {path}: {resp.status_code} {resp.text[:500]}"), resp.status_code
-            )
-        try:
-            body = resp.json()
-        except ValueError as e:
-            raise TrainingClientError(f"{self.service} GET {path}: not JSON", resp.status_code) from e
+            body = self._json("GET", path)
+        except TrainingClientError as e:
+            if e.status == 404:
+                return None
+            raise
         if not isinstance(body, dict):
-            raise TrainingClientError(f"{self.service} GET {path}: not a JSON object", resp.status_code)
+            raise TrainingClientError(f"{self.service} GET {path}: not a JSON object", 200)
         return body
 
 
@@ -155,8 +144,7 @@ def _files(field: str, files: list[tuple[str, bytes]]) -> list[tuple[str, tuple[
 class CuratorClient(_Http):
     """argus-curator (:8101). ``POST /upload`` (multipart ``files`` + ``folder``), ``POST /scan/folder``
     (``ScanRequest`` -> ``ScanSummary``, synchronous), ``POST /scan/{id}/select`` (``SelectRequest``
-    -> ``SelectResult``), ``POST /export`` (``ExportRequest`` -> ``ExportResult``). Sent
-    ``ARGUS_CURATOR_API_TOKEN`` when set (cortex ADR-0012)."""
+    -> ``SelectResult``), ``POST /export`` (``ExportRequest`` -> ``ExportResult``)."""
 
     service = "curator"
 
@@ -183,7 +171,6 @@ class LensClient(_Http):
     (``trigger_word``, ``target_style``, ``target_category``, ``target_backend``…) ->
     ``{results: {name: CaptionResult}, errors: {name: str}}``.
 
-    Sent lens's API token (:data:`LENS_TOKEN_ENV`, then ``ARGUS_LENS_API_TOKEN``) as a bearer header.
     Lens answers 401 to a missing or wrong token and 503 when it has none configured; both name the
     variable, not the value."""
 
@@ -208,8 +195,7 @@ class ForgeClient(_Http):
     """argus-forge (:8103). ``GET /health`` (``training``: enabled|disabled), ``POST /config``
     (``ForgeRequest`` -> ``ForgeResult``), ``POST /run`` (``RunRequest`` -> 202 ``RunState``),
     ``GET /run/{id}`` (``RunState``, with ``lora`` once it succeeded; 404 once a forge without a state
-    directory restarts). With training disabled, a ``/config`` that isn't a dry run is a 403. Sent
-    ``ARGUS_FORGE_API_TOKEN`` when set (cortex ADR-0012)."""
+    directory restarts). With training disabled, a ``/config`` that isn't a dry run is a 403."""
 
     service = "forge"
 

@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from argus_cortex.fs import PathRefused, safe_join, safe_name
-from argus_cortex.hashing import sha256_file
+from argus_cortex.hashing import sha256_file, sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint._codec import hex0x
@@ -342,8 +342,6 @@ class TrainingStore:
         r = self.load(project, identity.id, identity.version)
         want = hex0x(identity.hash())
         if r is None:
-            if identity.check_metric is None:
-                raise TrainingError(f"identity {identity.id} v{identity.version} has no `check_metric`")
             r = TrainingRecord(
                 project=project, identity=identity.id, identity_version=identity.version,
                 identity_hash=want, metric=identity.check_metric,
@@ -377,8 +375,6 @@ class TrainingStore:
 
     def all(self) -> list[TrainingRecord]:
         out = []
-        if not self.root.is_dir():
-            return out
         for f in sorted(self.root.glob(f"*/*/{RECORD}")):
             try:
                 out.append(TrainingRecord.model_validate(json.loads(f.read_text(encoding="utf-8"))))
@@ -391,7 +387,7 @@ class TrainingStore:
         if c is None:
             raise TrainingError(f"{r.identity} v{r.identity_version} has no candidate {n}")
         data = (self.dir(r.project, r.identity, r.identity_version) / c.file).read_bytes()
-        if hashlib.sha256(data).hexdigest() != c.sha256:
+        if sha256_hex(data) != c.sha256:
             raise TrainingError(f"candidate {n} on disk differs from the one rendered")
         return data
 
@@ -414,8 +410,6 @@ def step_state(r: TrainingRecord | None, live: set[str]) -> dict[str, str]:
 def refusal(r: TrainingRecord | None, step: str, live: set[str]) -> str | None:
     """Why ``step`` can't start now, or None: the step before it must be done, nothing of this
     training may be queued or running, and a done step never runs again."""
-    if step not in STEPS:
-        return f"no training step {step!r} (steps: {', '.join(STEPS)})"
     state = step_state(r, live)
     busy = [s for s, v in state.items() if v in ("queued", "running")]
     if busy:
@@ -523,12 +517,12 @@ class TrainingContext:
     identity_dir: Path  # where the identity file is: its references are relative to it
     exports_dir: Path  # the exports volume, as mint sees it
     loras_dir: Path  # the LoRA directory darkroom and proof load from, as mint sees it
-    renderer: Darklight | None = None
-    curator: Curator | None = None
-    lens: Lens | None = None
-    forge: Forge | None = None
-    proof: Proof | None = None
-    save_identity: Callable[[dict[str, Any]], int] | None = None
+    renderer: Darklight
+    curator: Curator
+    lens: Lens
+    forge: Forge
+    proof: Proof
+    save_identity: Callable[[dict[str, Any]], int]
     # references.ConsentStore: a real person's consent, checked again whenever references are used
     # (it can be revoked after approval). None: no records here, so such a reference is refused.
     consent: Any = None
@@ -565,14 +559,8 @@ def run_step(step: str, ctx: TrainingContext, note: Callable[..., None]) -> dict
     return fn(ctx, note)
 
 
-def _need(client: Any, name: str) -> Any:
-    if client is None:
-        raise TrainingError(f"no {name} is configured")
-    return client
-
-
 def _candidates(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    renderer = _need(ctx.renderer, "darkroom")
+    renderer = ctx.renderer
     ident, t = ctx.identity, _training(ctx.identity)
     r = ctx.record()
     finally_failed = {f.n for f in r.failed if f.final}
@@ -630,7 +618,7 @@ def _references_cleared(ctx: TrainingContext) -> None:
 
 
 def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    curator = _need(ctx.curator, "curator")
+    curator = ctx.curator
     _references_cleared(ctx)  # before any reference reaches curator or proof's export
     ident, t = ctx.identity, _training(ctx.identity)
     if ctx.record().metric != "identity":
@@ -647,15 +635,11 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     anchors: list[str] = []
     for i, ref in enumerate((x for x in ident.references if not x.held_out), 1):
         data = (ctx.identity_dir / ref.file).read_bytes()
-        if hashlib.sha256(data).hexdigest() != ref.sha256:
+        if sha256_hex(data) != ref.sha256:
             raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
         name = f"anchor-{i:02d}{Path(ref.file).suffix.lower() or '.png'}"
         files.append((name, data))
         anchors.append(name)
-    names_up = [n for n, _ in files]
-    clash = sorted({n for n in names_up if names_up.count(n) > 1})
-    if clash:  # one flat folder in curator: a clash would replace an image or pass a candidate off as an anchor
-        raise TrainingError(f"candidate files clash by name in curator's folder: {', '.join(clash)}")
     note(inputs={"folder": folder, "candidates": len(r.candidates), "anchors": anchors})
     uploaded = curator.upload(folder, files)
     if uploaded.get("errors"):
@@ -689,7 +673,7 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     shutil.copyfile(manifest, proof_dir / "manifest.jsonl")
     for ref in (x for x in ident.references if x.held_out):  # the identity's own held-out references
         data = (ctx.identity_dir / ref.file).read_bytes()
-        if hashlib.sha256(data).hexdigest() != ref.sha256:
+        if sha256_hex(data) != ref.sha256:
             raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
         (proof_dir / "references" / f"identity-{Path(ref.file).name}").write_bytes(data)  # the bytes checked
     check_held_out(train_dir, proof_dir / "references")
@@ -712,7 +696,7 @@ def _selection(ctx: TrainingContext) -> Selection:
 
 
 def _caption(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    lens = _need(ctx.lens, "lens")
+    lens = ctx.lens
     t = _training(ctx.identity)
     sel = _selection(ctx)
     train_dir = ctx.exports_dir / sel.train_export
@@ -740,24 +724,12 @@ def _caption(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     return {"captioned": len(captions)}
 
 
-def _lora_names(ctx: TrainingContext) -> tuple[str, str]:
-    """(forge's output_name, the LoRA's name in the shared LoRA directory)."""
-    train_export, _ = export_names(*ctx.key)
-    return train_export, f"mint/{train_export}.safetensors"
-
-
 def _export_dir(ctx: TrainingContext, name: str) -> Path:
     """The export ``name`` on the shared volume, resolved, refused unless it is a directory under it."""
-    root = ctx.exports_dir.resolve()
-    # checked before resolving, which raises a bare ValueError on a NUL
-    if not name or "\x00" in name or Path(name).is_absolute() or ".." in Path(name).parts:
-        raise TrainingError(f"export {name!r} is not under the shared exports directory")
-    export = (root / name).resolve()
-    if not export.is_relative_to(root):
-        raise TrainingError(f"export {name!r} is not under the shared exports directory")
-    if export == root:
-        raise TrainingError(f"export {name!r} is the shared exports directory itself")
-    return export
+    try:
+        return safe_join(ctx.exports_dir, name)
+    except PathRefused as e:
+        raise TrainingError(f"export {name!r} is not under the shared exports directory: {e}") from e
 
 
 FORGED_FILES = ("config.toml", "dataset.toml")  # what forge's kohya emitter writes and its trainer runs
@@ -799,12 +771,12 @@ def _config_hashes(forged: dict[str, Any]) -> dict[str, str]:
             raise TrainingError(
                 f"forge's /config answer doesn't show the {name} it wrote, so the run's can't be checked"
             )
-        out[name] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        out[name] = sha256_hex(content.encode("utf-8"))
     return out
 
 
 def _check_forged_config(
-    export: Path, config: dict[str, Any], run_id: str, base_model: str, hashes: dict[str, str] | None = None
+    export: Path, config: dict[str, Any], run_id: str, base_model: str, hashes: dict[str, str]
 ) -> None:
     """Refuse a run unless the kohya config it executed is the one mint asked ``/config`` for.
 
@@ -813,8 +785,8 @@ def _check_forged_config(
     carry the recorded ``output_name``, ``base_model`` (the one mint's ``/config`` resolved to, as
     forge answered it: the identity's own, or forge's default when it sets none) and ``trigger``
     (kohya's fallback caption), so another ``/config`` for the export landing in between is refused,
-    on a forge that reports its LoRA and on one that doesn't. With ``hashes`` (the sha256 of each file
-    as forge's answer to mint's ``/config`` showed it), the files must also be byte for byte those, so
+    on a forge that reports its LoRA and on one that doesn't. The files must also be byte for byte the
+    ones in ``hashes`` (the sha256 of each file as forge's answer to mint's ``/config`` showed it), so
     another ``/config`` that differs only in, say, its learning rate is refused too.
 
     This reads the files after the run: one swapped during the run and put back before this read
@@ -835,8 +807,8 @@ def _check_forged_config(
     triggers = sorted({str(s.get("class_tokens")) for s in subsets})  # kohya's fallback caption: the trigger word
     if triggers != [config["trigger"]]:
         raise TrainingError(f"forge run {run_id} ran a config with trigger {triggers}, not {config['trigger']!r}")
-    for name, want in (hashes or {}).items():
-        if hashlib.sha256(data[name]).hexdigest() != want:
+    for name, want in hashes.items():
+        if sha256_hex(data[name]) != want:
             raise TrainingError(f"forge run {run_id} ran a {name} other than the one mint's /config wrote")
 
 
@@ -847,7 +819,7 @@ def _forge_lora(
     state: dict[str, Any],
     *,
     base_model: str,
-    hashes: dict[str, str] | None = None,
+    hashes: dict[str, str],
 ) -> tuple[Path, str | None]:
     """(the LoRA a succeeded forge run trained, as mint sees the shared volume; forge's sha256 of it).
 
@@ -856,10 +828,6 @@ def _forge_lora(
     check of the file against forge's hash can't be dropped. A forge from before that field has no
     ``lora`` key at all: then the path is kohya's layout and there is no sha256 to check against
     (the forged config, read back, still ties the file to the run's ``output_name``).
-
-    forge's ``/run`` takes no config: it runs the one ``/config`` last wrote for the export. So the run
-    is checked against the ``config`` mint wrote and recorded: the same export, the forged files it
-    executed (:func:`_check_forged_config`), and a LoRA by its ``output_name``.
     """
     train_export, output_name = config["export_dir"], config["output_name"]
     ran = state.get("export_dir")  # always on forge's RunState: a run that doesn't say isn't checked, so refused
@@ -893,13 +861,14 @@ def _forge_lora(
 
 
 def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    forge = _need(ctx.forge, "forge")
+    forge = ctx.forge
     t = _training(ctx.identity)
     sel = _selection(ctx)
     check_held_out(ctx.exports_dir / sel.train_export, ctx.exports_dir / sel.proof_export / "references")
     if (forge.health() or {}).get("training") != "enabled":
         raise TrainingError("forge's training is disabled: it trains only on the trusted GPU host")
-    output_name, lora_name = _lora_names(ctx)
+    output_name = sel.train_export
+    lora_name = f"mint/{output_name}.safetensors"
     run_id = None
     config = {
         "export_dir": sel.train_export, "trainer": "kohya", "trigger": t.trigger, "output_name": output_name,
@@ -922,10 +891,9 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             active = state is not None and state.get("status") not in ("succeeded", "failed", "cancelled")
             if prev.get("forge_base_model") and (active or (state or {}).get("status") == "succeeded"):
                 run_id, base_model = prev["forge_run"], prev["forge_base_model"]
-                # unset on a try from before mint recorded them
-                hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES if prev.get(_hash_key(n))} or None
+                hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES}
                 # on this try's record too: the next try reads only the latest one
-                note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in (hashes or {}).items()})
+                note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in hashes.items()})
             elif active:
                 raise TrainingError(
                     f"forge run {prev['forge_run']} an earlier try started is still running, and that try didn't"
@@ -938,19 +906,12 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             if prev.get("forge_base_model"):
                 # /config had answered: that run is checked against what it wrote then, so it isn't written again
                 base_model = prev["forge_base_model"]
-                hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES if prev.get(_hash_key(n))}
+                hashes = {n: prev[_hash_key(n)] for n in FORGED_FILES}
     if run_id is None:
         key = key or uuid.uuid4().hex
         note(sibling={"forge_key": key})  # recorded before the run can start, so no try loses track of one
         if base_model is None:
             forged = forge.config(config)
-            # forge >= smk762/argus-forge#52 refuses this with a 403 when its training is disabled; an older
-            # one rendered a dry run and said so only in a warning.
-            if forged.get("dry_run") is True or any(
-                "dry" in str(w).lower() and "run" in str(w).lower() for w in forged.get("warnings") or []
-            ):
-                raise TrainingError(f"forge only previewed the config: {forged.get('warnings') or 'dry_run'}")
-            # forge's answer names the base model it wrote: the identity's, or its own default when it sets none
             base_model = forged.get("base_model") or config.get("base_model")
             if not isinstance(base_model, str) or not base_model:
                 raise TrainingError("forge's /config answer names no base model, so the run's can't be checked")
@@ -958,7 +919,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
                 raise TrainingError(f"forge wrote a config for base model {base_model!r}, not {config['base_model']!r}")
             hashes = _config_hashes(forged)
         # before the run, so a later try can check one it adopts
-        note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in (hashes or {}).items()})
+        note(sibling={"forge_base_model": base_model} | {_hash_key(n): h for n, h in hashes.items()})
         started = forge.run({"export_dir": sel.train_export, "trainer": "kohya"}, idempotency_key=key)
         run_id = str(started["run_id"])
     note(sibling={"forge_run": run_id})
@@ -976,7 +937,8 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             raise TrainingError(f"forge run {run_id} is still {status} after {waited:.0f}s")
         ctx.sleep(ctx.poll_seconds)
         waited += ctx.poll_seconds
-    assert base_model is not None  # recorded with run_id: adopted together, or resolved before /run
+    # recorded with run_id: adopted together, or resolved before /run
+    assert base_model is not None and hashes is not None
     out, forge_sha = _forge_lora(ctx, config, run_id, state, base_model=base_model, hashes=hashes)
     if not out.is_file():
         raise TrainingError(f"forge run {run_id} succeeded but left no {out.name} in its output")
@@ -1000,7 +962,7 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
 
 
 def _evaluate(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    proof = _need(ctx.proof, "proof")
+    proof = ctx.proof
     _references_cleared(ctx)  # proof scores against them: consent may have changed since select
     ident, t = ctx.identity, _training(ctx.identity)
     sel = _selection(ctx)
@@ -1048,9 +1010,7 @@ def _evaluate(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]
 
 
 def _pin(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
-    proof = _need(ctx.proof, "proof")
-    if ctx.save_identity is None:
-        raise TrainingError("identity files can't be saved here")
+    proof = ctx.proof
     r = ctx.record()
     ident = ctx.identity
     if r.evaluation is None or r.lora is None or r.selection is None:
