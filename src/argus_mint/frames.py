@@ -305,15 +305,13 @@ def require_approved(f: LoadedFrame) -> LoadedFrame:
 LUMA = (0.299, 0.587, 0.114)
 
 
-def tint_matrix(tint: Tint | None) -> tuple[float, ...]:
+def tint_matrix(tint: Tint) -> tuple[float, ...]:
     """The 3x4 colour matrix of ``tint`` (row-major, offsets zero), as Pillow's ``convert`` takes it.
 
     Each channel moves toward ``colour`` scaled by the pixel's luma, by ``strength``: the
     texture survives, the hue changes. The browser applies the same numbers as an SVG
     ``feColorMatrix`` (with ``color-interpolation-filters="sRGB"``), so its preview matches.
     """
-    if tint is None:
-        return (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
     s = tint.strength
     target = [int(tint.colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
     rows: list[float] = []

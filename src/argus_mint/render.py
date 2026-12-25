@@ -18,8 +18,7 @@ from typing import Any, Protocol
 import structlog
 from argus_cortex.hashing import sha256_hex
 
-from argus_mint._codec import Bytes32, canonical
-from argus_mint.metadata import Provenance
+from argus_mint._codec import canonical
 from argus_mint.templates import (
     SEED_MAX,
     InitImageRef,
@@ -151,10 +150,6 @@ class Rendered:
     @property
     def image_sha256(self) -> str:
         return sha256_hex(self.image)
-
-    def provenance(self, *, asset_id: Bytes32 | bytes | str, consumer: str) -> Provenance:
-        """The card provenance for this render (what the voucher's contentHash covers)."""
-        return Provenance.for_render(self.request, attempts=len(self.attempts), asset_id=asset_id, consumer=consumer)
 
 
 class RenderError(Exception):

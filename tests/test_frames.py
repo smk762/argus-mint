@@ -194,7 +194,6 @@ def test_style_tints_and_paints_slots_deterministically(tmp_path):
     assert r > g and r > b and plain.getpixel((2, 2)) != styled.getpixel((2, 2))
     assert styled.getpixel((11, 301)) == (0x12, 0x34, 0x56, 255)  # the name slot's background corner
     assert styled.getpixel((150, 150)) == plain.getpixel((150, 150))  # the art isn't tinted
-    assert tint_matrix(None) == (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
     assert tint_matrix(style.tint)[:4] == (0.299, 0.587, 0.114, 0.0)
 
 

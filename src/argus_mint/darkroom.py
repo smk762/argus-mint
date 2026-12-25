@@ -91,8 +91,6 @@ def request_body(
     req: RenderRequest,
     *,
     policy: str = "default",
-    advisory_policies: tuple[str, ...] = (),
-    thinking: str | None = None,
     for_preflight: bool = False,
     init: InitImage | None = None,
 ) -> dict[str, Any]:
@@ -122,10 +120,7 @@ def request_body(
         else None,
         "loras": [{"name": lo.name, "weight": lo.weight, "trigger_words": list(lo.trigger_words)} for lo in req.loras],
         "enforcing_policy": policy,
-        "advisory_policies": list(advisory_policies),
     }
-    if thinking is not None:
-        body["thinking"] = thinking
     if init is not None:
         body["init_image"] = {
             "data_base64": base64.b64encode(init.image).decode("ascii"),
@@ -349,8 +344,6 @@ class DarkroomClient:
         base_url: str = "http://localhost:8106",
         *,
         policy: str = "default",
-        advisory_policies: tuple[str, ...] = (),
-        thinking: str | None = None,
         accept_review: bool = False,
         busy_wait: float = 5.0,
         busy_timeout: float = 600.0,
@@ -360,8 +353,6 @@ class DarkroomClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.policy = policy
-        self.advisory_policies = advisory_policies
-        self.thinking = thinking
         self.accept_review = accept_review
         self.busy_wait = busy_wait
         self.busy_timeout = busy_timeout
@@ -379,14 +370,7 @@ class DarkroomClient:
     def _body(
         self, req: RenderRequest, *, for_preflight: bool = False, init: InitImage | None = None
     ) -> dict[str, Any]:
-        return request_body(
-            req,
-            policy=self.policy,
-            advisory_policies=self.advisory_policies,
-            thinking=self.thinking,
-            for_preflight=for_preflight,
-            init=init,
-        )
+        return request_body(req, policy=self.policy, for_preflight=for_preflight, init=init)
 
     # -- checks ---------------------------------------------------------------------------------
 
@@ -439,7 +423,6 @@ class DarkroomClient:
             "negative_prompt": "",
             "expand": False,
             "enforcing_policy": policy or self.policy,
-            "advisory_policies": list(self.advisory_policies),
         }
         verdict = self._preflight(body)
         if verdict.get("outcome") == "ok":

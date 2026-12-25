@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from argus_mint.metadata import canonical
+from argus_mint.metadata import Provenance, canonical
 from argus_mint.render import GenResult, Outcome, RenderError, RenderFailed, derive_seed, render, render_for_review
 from argus_mint.templates import LoraChoice, NotApprovedError, RenderRequest, Template, fill
 
@@ -77,7 +77,7 @@ def test_derive_seed_is_deterministic_and_in_range():
 def test_provenance_from_render(template_doc):
     t = Template.model_validate(template_doc)
     r = render(ScriptedDarklight(GenResult.safety_rejected(), GenResult.ok(b"png")), t, VALUES, seed=9)
-    p = r.provenance(asset_id=b"\x01" * 32, consumer="atlas-realms")
+    p = Provenance.for_render(r.request, attempts=len(r.attempts), asset_id=b"\x01" * 32, consumer="atlas-realms")
     assert (p.template, p.template_version, p.template_hash) == (t.id, t.version, t.hash())
     assert (p.seed, p.attempts) == (derive_seed(9, 1), 2)
     # The render's choices are recorded, so anyone can rebuild the request from the metadata.
@@ -104,12 +104,11 @@ def test_provenance_records_chosen_loras_and_checkpoint(template_doc):
         model=alt,
         loras=[LoraChoice(name="style.safetensors")],
     )
-    j = r.provenance(asset_id=b"\x01" * 32, consumer="c").to_json()
+    j = Provenance.for_render(r.request, attempts=len(r.attempts), asset_id=b"\x01" * 32, consumer="c").to_json()
     assert j["model"] == alt and j["loras"] == [{"name": "style.safetensors", "weight": 0.7}]
-    plain = render(ScriptedDarklight(GenResult.ok(b"png")), t, VALUES, seed=3).provenance(
-        asset_id=b"\x01" * 32, consumer="c"
-    )
-    assert "loras" not in plain.to_json()  # none applied: left out
+    plain = render(ScriptedDarklight(GenResult.ok(b"png")), t, VALUES, seed=3)
+    plain_prov = Provenance.for_render(plain.request, attempts=1, asset_id=b"\x01" * 32, consumer="c")
+    assert "loras" not in plain_prov.to_json()  # none applied: left out
 
 
 def test_request_is_rebuilt_from_provenance_with_fixed_and_chosen_loras(template_doc):
@@ -119,7 +118,7 @@ def test_request_is_rebuilt_from_provenance_with_fixed_and_chosen_loras(template
     assert t.loras  # the template's own LoRA comes first in the provenance, the chosen one after it
     choice = LoraChoice(name="style.safetensors", weight=1.0)
     r = render(ScriptedDarklight(GenResult.ok(b"png")), t, VALUES, seed=3, loras=(choice,))
-    p = r.provenance(asset_id=b"\x01" * 32, consumer="c")
+    p = Provenance.for_render(r.request, attempts=len(r.attempts), asset_id=b"\x01" * 32, consumer="c")
     assert [x.name for x in p.loras or ()] == [*(x.name for x in t.loras), "style.safetensors"]
     chosen = tuple(LoraChoice(name=x.name, weight=x.weight) for x in (p.loras or ())[len(t.loras) :])
     assert fill(t, p.variables, p.seed, p.model, chosen) == r.request
