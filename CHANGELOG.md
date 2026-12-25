@@ -16,6 +16,11 @@ All notable changes to this project are documented here. Versions come from git 
 - **`make deploy`'s variables moved to `deploy.env.example`** (`cat deploy.env.example >> .env`). An existing `.env`
   works as it is.
 
+### Fixed
+
+- **A public `GET /projects/{id}` no longer reports spoiler hits from the project's frame files**, which could be
+  drafts. `checks.spoiler_rules` covers only the files it shows; the moderator's read still scans the frames.
+
 ## [0.6.0] - 2026-12-25
 
 **Before upgrading:**
