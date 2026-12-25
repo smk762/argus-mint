@@ -325,7 +325,7 @@ def step(c: TestClient, name: str, *, expect: str = "done") -> dict:
     r = c.post(f"{URL}/{name}", headers=AUTH)
     assert r.status_code == 202, r.text
     for _ in range(500):
-        v = c.get(URL).json()
+        v = c.get(URL, headers=AUTH).json()
         if v["steps"][name] in ("done", "failed"):
             assert v["steps"][name] == expect, v["record"]["runs"][-1]
             return v
@@ -340,7 +340,7 @@ def test_training_runs_one_step_at_a_time_and_pins_a_draft_version(world):
     tmp_path, root, exports, loras = world
     c, sib, darkroom = make(world)
     assert c.get("/health").json()["capabilities"]["identity_training"] is True
-    v = c.get(URL).json()
+    v = c.get(URL, headers=AUTH).json()
     assert v["record"] is None and v["next"] == "candidates" and set(v["steps"].values()) == {"not_started"}
     assert c.post(f"{URL}/candidates").status_code == 401
     assert c.post(f"{URL}/select", headers=AUTH).status_code == 409  # candidates first
@@ -611,7 +611,7 @@ def test_train_refuses_a_lora_a_symlink_leads_out_of_the_export(world, report, t
     c, sib, _ = make(world, forge=FakeForge(exports, report=report))
     for s in STEPS[:3]:
         step(c, s)
-    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    train_export = c.get(URL, headers=AUTH).json()["record"]["selection"]["train_export"]
     sub = "output" if report == "legacy" else "elsewhere"
     (exports / train_export / "forge" / "kohya").mkdir(parents=True, exist_ok=True)
     (exports / train_export / "forge" / "kohya" / sub).symlink_to(elsewhere, target_is_directory=True)
@@ -835,7 +835,7 @@ def test_train_refuses_an_export_a_symlink_leads_off_the_volume(world, tmp_path_
     c, _sib, _ = make(world)
     for s in STEPS[:3]:
         step(c, s)
-    train_export = c.get(URL).json()["record"]["selection"]["train_export"]
+    train_export = c.get(URL, headers=AUTH).json()["record"]["selection"]["train_export"]
     elsewhere = tmp_path_factory.mktemp("elsewhere") / "export"
     shutil.move(exports / train_export, elsewhere)
     (exports / train_export).symlink_to(elsewhere, target_is_directory=True)
@@ -924,7 +924,7 @@ def test_caption_refuses_an_image_lens_left_out(world):
     c, sib, _ = make(world)
     for s in STEPS[:2]:
         step(c, s)
-    sib["lens"].miss = c.get(URL).json()["record"]["selection"]["train"][0]
+    sib["lens"].miss = c.get(URL, headers=AUTH).json()["record"]["selection"]["train"][0]
     v = step(c, "caption", expect="failed")
     assert "lens didn't caption" in v["record"]["runs"][-1]["error"]
 

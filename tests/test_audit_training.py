@@ -231,6 +231,18 @@ def test_a_candidate_image_needs_the_moderator_token(world):
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
 
 
+def test_the_training_record_needs_the_moderator_token(world):
+    from tests.test_teasers import AUTH
+
+    c, _sib, _ = make(world)
+    step(c, "candidates")
+    url = f"/projects/{PID}/identities/keeper/1/training"
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        r = c.get(url, headers=headers)
+        assert r.status_code == 401 and set(r.json()) == {"detail"}
+    assert c.get(url, headers=AUTH).json()["record"]["candidates"]
+
+
 # -- identity check and clients --------------------------------------------------------------------------
 
 

@@ -40,13 +40,22 @@ with a plain `<img src>`, which can't send one, so that had to change first (smk
 anything up, so a refusal doesn't say whether a candidate exists. Checked by
 `test_audit_training::test_a_candidate_image_needs_the_moderator_token` (INVARIANTS.md).
 
-The training record (`GET .../training`) stays open: it holds render requests, hashes and scores, and no images. Background and
-sample images, and their lists, stay open.
+The training record (`GET .../training`) needs the token too, by the same check
+(`::test_the_training_record_needs_the_moderator_token`). It holds no images, but it does hold the training images'
+captions, which can describe a real person, and each run's error, which can say that someone's consent was revoked or
+has expired. `GET /projects/{id}` already keeps consent problems from a caller without the token. The whole record is
+closed rather than those fields alone, so a field added later isn't public by default, and only the moderator acts on
+training.
+
+Background and sample images, and their lists, stay open.
 
 ## Consequences
 
-- Good: a consented person's likeness in training renders is shown to the moderator only.
-- Bad: an argus-assay from before smk762/argus-assay#135 shows no candidate images until it is updated.
+- Good: a consented person's likeness in training renders, and what is written about it, is shown to the moderator
+  only.
+- Bad: an older argus-assay shows no training until it is updated: candidate images need smk762/argus-assay#135, and
+  the record needs smk762/argus-assay#137.
+- Bad: nobody can follow a training's progress without the token.
 - Bad: anyone who can reach the server can see a teaser project's settings, rejected and unused ones included, and
   trial cards from unapproved templates.
 
@@ -58,4 +67,6 @@ do that: drafts would have to be closed as well (ADR-0016).
 ## Sources
 
 - The owner's decision of 2026-12-25; audit pack `pack-argus-mint-651241ed02`; this change's PR.
-- smk762/argus-assay#128, #135; ADR-0014; ADR-0016; docs/api.md.
+- smk762/argus-assay#128, #135, #137; ADR-0014; ADR-0016; docs/api.md.
+- smk762/argus-mint#155, whose review found that this record first described the training record wrongly, as holding
+  no more than requests, hashes and scores, and left it open.

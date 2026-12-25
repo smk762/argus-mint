@@ -97,7 +97,7 @@ An approved or retired file never changes, except the server-written `guard` blo
 | `POST /projects/{id}/backgrounds/{bg}/review` | moderator | `{decision: "approve" \| "reject", by, note}` |
 | `POST /projects/{id}/teasers/{n}/draft` | moderator | `{to}`: a teaser draft (201) |
 | `GET /projects/{id}/tracker` | | `{project, links_version, teasers}`: each teaser's stages and drafts |
-| `GET /projects/{id}/identities/{identity}/{version}/training` | | the training record and each step's status |
+| `GET /projects/{id}/identities/{identity}/{version}/training` | moderator | the training record and each step's status |
 | `POST /projects/{id}/identities/{identity}/{version}/training/{step}` | moderator | start one training step (202) |
 | `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | moderator | a candidate's PNG |
 | `GET /posts/ready` | poster or moderator | approved teaser drafts to post ([below](#posting)) |
@@ -263,7 +263,7 @@ An identity needs no real references: proof may score its LoRA against held-out 
 
 ### The record
 
-`GET /projects/{id}/identities/{identity}/{version}/training` returns `{project, identity, version, steps, next, record}`. `steps` is each step's status as mint works it out (`not_started`, `queued`, `running`, `done`, `failed`; a job a restart cut off reads as failed) and `next` is the one step the moderator may start now. The record keeps every run of every step (`runs`: its inputs, the sibling's scan or run id, its outputs and error), the candidates (seed, request, attempts, sha256), the selection (curator's scan id, the training and held-out files and their sha256), the captions, the LoRA (name, sha256, forge's run), proof's evaluation (run, score, verdict, reasons) and what was pinned. Records live under `ARGUS_MINT_TRAINING_DIR` (default `training`): `<project>/<identity>-v<version>/record.json` and `candidates/`.
+`GET /projects/{id}/identities/{identity}/{version}/training` (moderator) returns `{project, identity, version, steps, next, record}`. `steps` is each step's status as mint works it out (`not_started`, `queued`, `running`, `done`, `failed`; a job a restart cut off reads as failed) and `next` is the one step the moderator may start now. The record keeps every run of every step (`runs`: its inputs, the sibling's scan or run id, its outputs and error), the candidates (seed, request, attempts, sha256), the selection (curator's scan id, the training and held-out files and their sha256), the captions, the LoRA (name, sha256, forge's run), proof's evaluation (run, score, verdict, reasons) and what was pinned. Records live under `ARGUS_MINT_TRAINING_DIR` (default `training`): `<project>/<identity>-v<version>/record.json` and `candidates/`.
 
 ### Deployment: the shared volumes
 
