@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 from typer.testing import CliRunner
@@ -70,3 +72,46 @@ def test_rpc_errors_never_carry_the_provider_key():
     assert "SECRET" not in "".join(traceback.format_exception(e.value))
     assert redact_url("https://eth-mainnet.g.alchemy.com/v2/KEY") == "https://eth-mainnet.g.alchemy.com"
     assert redact_url("not a url") == "<rpc url>"
+
+
+@pytest.mark.parametrize("failing", ["eth_call", "eth_sendRawTransaction", "eth_getTransactionReceipt"])
+def test_a_failure_after_connect_never_carries_the_provider_key(failing, monkeypatch):
+    """A contract read, a send and the wait for its receipt: each against a node that then rate-limits it."""
+    pytest.importorskip("web3")
+    monkeypatch.setattr("time.sleep", lambda s: None)  # web3 backs off and retries reads
+    answers = {
+        "eth_chainId": hex(31337), "eth_call": "0x" + "00" * 32, "eth_getTransactionCount": "0x0",
+        "eth_estimateGas": "0x5208", "eth_gasPrice": "0x1", "eth_maxPriorityFeePerGas": "0x1",
+        "eth_getBlockByNumber": {"number": "0x1", "baseFeePerGas": "0x1"},
+        "eth_feeHistory": {"baseFeePerGas": ["0x1"], "gasUsedRatio": [0], "oldestBlock": "0x1", "reward": [["0x1"]]},
+        "eth_sendRawTransaction": "0x" + "ab" * 32,
+    }  # fmt: skip
+    asked = []
+
+    class Node(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked.append(body["method"])
+            self.send_response(429 if body["method"] == failing else 200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": answers.get(body["method"])}).encode()
+            )
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Node)
+    Thread(target=server.serve_forever, daemon=True).start()
+    host = f"http://127.0.0.1:{server.server_port}"
+    args = ["freeze", "--card", "0x5FbDB2315678afecb367f032d93F642f64180aa3", "--token-id", "1", "--network", "anvil",
+            "--uri", "bafkreif3iky42eg7i5ipwrs47kxqvk5l4gfq5ucyxja4pmsddchc2mu7dm"]  # fmt: skip
+    try:
+        result = CliRunner().invoke(app, [*args, "--rpc-url", f"{host}/v2/SECRETKEY"], env={"ARGUS_MINT_SIGNER_KEY": "0x" + "11" * 32})  # fmt: skip
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asked[-1] == failing and result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert f"{host}: HTTPError 429 on {failing}" in result.output
+    assert ("was sent but isn't confirmed" in result.output) == (failing == "eth_getTransactionReceipt")
+    assert "SECRET" not in result.output + "".join(traceback.format_exception(result.exception))

@@ -586,6 +586,8 @@ def _transact(chain: Any, w3: Any, c: Any, fn: Any, sender: Any, value: int = 0)
         return chain.send(w3, fn, sender, value=value)
     except ContractLogicError as e:
         raise _fail(f"the contract refused: {chain.explain_revert(c, e)}") from e
+    except chain.TxPending as e:
+        raise _fail(f"{e}. It may still land: look it up before sending it again") from e
     except (chain.TxFailed, Web3Exception, ValueError) as e:  # e.g. insufficient funds for gas
         raise _fail(f"transaction failed: {e}") from e
 
@@ -924,6 +926,12 @@ def teasers_anchor(
         f"{tree_out} holds the tree of epoch {held.epoch}'s anchor ({held.ledger} on {held.network}, "
         f"tx {held.tx}); pass --tree to write this one elsewhere"
     )
+    # An earlier run's anchor may have been sent and land without a record here: keep its tree too.
+    if not taken and tree_out.exists() and json.loads(tree_out.read_text()) != tree.dump():
+        taken = (
+            f"{tree_out} holds a different tree, from a run that recorded no anchor. If its transaction landed, or "
+            "still may, keep the file and pass --tree with another path; else delete it"
+        )
     out = _anchor_tree(tree, ledger, epoch, tree_out, network, rpc_url, account, tree_taken=taken)
     from datetime import UTC, datetime
 
