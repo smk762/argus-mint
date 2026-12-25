@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from datetime import UTC
 from pathlib import Path
 
 import pytest
+import structlog
 import yaml
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -18,7 +20,7 @@ from argus_mint import wire
 from argus_mint.cards import CardDraft, DraftError, DraftStore
 from argus_mint.pin import LocalPinner
 from argus_mint.render import GenResult
-from argus_mint.server import Settings, create_app
+from argus_mint.server import Settings, create_app, probe
 
 from .test_frames import ART, _frame
 
@@ -288,7 +290,10 @@ def test_rejection_and_bad_requests(setup, owner):
     assert _create(c, owner, template={"id": "nope", "version": 1}).status_code == 404
     assert _create(c, owner, texts={"stats": "3/2"}).status_code == 422  # the test frame has no stats slot
     assert _create(c, owner, variables={"role": "wizard", "colour": "none", "pose": "standing"}).status_code == 422
-    assert c.get("/drafts/NOT-A-DRAFT-ID").status_code == 400
+    bad = "/drafts/NOT-A-DRAFT-ID"
+    assert c.get(bad).status_code == c.post(f"{bad}/publish", json={}, headers=AUTH).status_code == 400
+    assert _moderate(c, "NOT-A-DRAFT-ID").status_code == 400
+    assert c.post("/drafts/no-such-draft/publish", json={}, headers=AUTH).status_code == 404
     draft_id = _create(c, owner).json()["id"]
     r = c.post(
         f"/drafts/{draft_id}/review",
@@ -318,10 +323,60 @@ def test_settings_from_env():
     assert s.cors_origins == ("https://a", "https://b") and s.read_only is True
 
 
-def test_a_wildcard_cors_origin_stops_startup(tmp_path):
-    settings = Settings(drafts_dir=tmp_path, cors_origins=("https://a", "*"))
-    with pytest.raises(ValueError, match="CORS_ORIGINS may not be"):
-        create_app(settings)
+@pytest.mark.parametrize("name", ["READ_ONLY", "AUTO_MODERATE"])
+def test_a_flag_is_on_or_off_and_a_typo_stops_startup(name):
+    def read(value):
+        return getattr(Settings.from_env({f"ARGUS_MINT_{name}": value}), name.lower())
+
+    assert all(read(v) for v in ("1", "true", "YES", "on"))
+    assert not any(read(v) for v in ("0", "false", "no", "OFF", ""))
+    with pytest.raises(ValueError, match=f"ARGUS_MINT_{name}"):
+        read("enabled")
+
+
+@pytest.mark.parametrize(
+    ("over", "message"),
+    [
+        ({"cors_origins": ("https://a", "*")}, "CORS_ORIGINS may not be"),
+        ({"voucher_ttl": 0}, "VOUCHER_TTL"),
+        ({"siwe_domain": "https://ui.example"}, "SIWE_DOMAIN"),
+        ({"siwe_domain": "ui.example", "siwe_uri": "ui.example"}, "SIWE_URI"),
+    ],
+)
+def test_a_setting_that_cant_work_stops_startup(tmp_path, over, message):
+    with pytest.raises(ValueError, match=message):
+        create_app(Settings(drafts_dir=tmp_path, **over))
+
+
+def test_publish_is_offered_only_with_a_signer_that_is_there(tmp_path, monkeypatch):
+    def offered(**over):
+        cfg = Settings(drafts_dir=tmp_path, moderator_token=TOKEN, card=CARD, **over)
+        app = create_app(cfg, pinner=LocalPinner(), probe_fn=lambda url: True)
+        return TestClient(app).get("/health").json()["capabilities"]["publish"]
+
+    monkeypatch.setenv("ARGUS_MINT_KEYSTORE_DIR", str(tmp_path))
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", " ")
+    assert offered() is False
+    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", SIGNER.key.hex())
+    assert offered() is True
+    assert offered(account="deployer") is False  # the account comes first, and there is no such keystore
+    (tmp_path / "deployer").write_text("{}")
+    assert offered(account="deployer") is True
+
+
+def test_a_port_that_does_not_speak_http_is_a_backend_that_is_down():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def answer():
+            conn, _peer = listener.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"SSH-2.0-x\r\n")
+
+        t = threading.Thread(target=answer, daemon=True)
+        t.start()
+        assert probe(f"http://127.0.0.1:{listener.getsockname()[1]}/") is False
+        t.join(timeout=5)
 
 
 PEERS = ("darkroom", "curator", "lens", "forge", "proof")
@@ -524,6 +579,21 @@ def test_templates_are_checked_against_darkroom_before_approval(setup, tmp_path)
     assert r.status_code == 409 and "takes no negative prompt" in r.text and "status: draft" in t.read_text()
     dark.problems = []
     assert c.post(url, json={"decision": "approve", "by": "mod"}, headers=AUTH).json()["status"] == "approved"
+
+
+@pytest.mark.parametrize("change", [("portrait of", "painting of"), ("id: test-portrait", "# note\nid: test-portrait")])
+def test_an_approval_covers_only_the_file_that_was_checked(setup, tmp_path, change):
+    """A template whose content or comments change while darkroom checks it stays a draft."""
+    t = tmp_path / "templates" / "t.yaml"
+    draft = t.read_text().replace("status: approved", "status: draft").replace("approved_by: reviewer\n", "")
+    t.write_text(draft.replace("approved_at: '2026-11-08'\n", ""))
+    dark = FakeDarkroom()
+    dark.check_template = lambda _t: t.write_text(t.read_text().replace(*change)) and []
+    r = setup(darkroom=dark).post(
+        "/templates/test-portrait/1/review", json={"decision": "approve", "by": "mod"}, headers=AUTH
+    )
+    assert r.status_code == 409 and "changed while it was checked" in r.json()["detail"]
+    assert "status: draft" in t.read_text()
 
 
 def _edit_as_owner(c, draft_id, wallet, edit):
@@ -737,6 +807,48 @@ def test_a_damaged_draft_is_the_servers_fault_on_every_read(setup, owner, tmp_pa
     preview = {"art": {"draft": draft_id}, "name": "Hana"}
     assert c.post("/frames/test-frame/1/preview", json=preview).status_code == 500
     assert c.post("/frames/test-frame/0/preview", json=preview).status_code == 404  # no such version
+
+
+def test_a_damaged_draft_or_sample_job_is_logged_and_left_out_of_its_list(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner, name="Zorvathine").json()["id"]
+    good = _create(c, owner, asset="unit-18").json()["id"]
+    f = tmp_path / "drafts" / draft_id / "draft.json"
+    f.write_text(f.read_text().replace('"seed"', '"sead"'), encoding="utf-8")
+    body = {"template": {"id": "test-portrait", "version": 1}, "count": 1}
+    job = _wait(c, c.post("/samples", json=body, headers=AUTH).json()["id"])["id"]
+    damaged = tmp_path / "samples" / ("ab" * 8)
+    damaged.mkdir()
+    (damaged / "job.json").write_text("{}")
+    with structlog.testing.capture_logs() as logs:
+        assert [d["id"] for d in c.get("/drafts").json()["items"]] == [good]
+        assert [j["id"] for j in c.get("/samples").json()["items"]] == [job]
+    assert [(e["event"], e.get("draft") or e.get("job")) for e in logs] == [
+        ("draft_unreadable", draft_id),
+        ("sample_job_unreadable", damaged.name),
+    ]
+    assert "Zorvathine" not in str(logs)
+    assert c.get(f"/samples/{damaged.name}").status_code == 500
+
+
+def test_a_review_is_refused_when_the_image_on_disk_was_changed(setup, owner, tmp_path):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    (tmp_path / "drafts" / draft_id / "card.png").write_bytes(b"x")
+    r = _moderate(c, draft_id)
+    assert r.status_code == 409 and "on disk differs" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("body", [{"price": 2**256}, {"deadline": 2**64}])
+def test_a_voucher_value_out_of_range_is_refused_before_anything_is_pinned(setup, owner, monkeypatch, body):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    _moderate(c, draft_id)
+    _owner_review(c, draft_id, owner)
+    pins = []
+    monkeypatch.setattr(LocalPinner, "pin_bytes", lambda *a: pins.append(a))
+    assert c.post(f"/drafts/{draft_id}/publish", json=body, headers=AUTH).status_code == 422
+    assert pins == []
 
 
 def test_corrupt_publish_json_returns_handled_error(setup, owner, tmp_path):

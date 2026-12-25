@@ -13,8 +13,9 @@ Writes from any other browser origin are refused (cortex's ``WriteGuard``: CORS 
 a write boundary), and with ``ARGUS_MINT_READ_ONLY=1`` every write is refused. The server binds to localhost by default.
 
 State a deployment should know: open owner challenges live in memory (single use, ten minutes),
-so a restart voids them. Samples and background jobs run on one background thread and are never
-pinned; a job a restart left queued or running reads as failed. Approving a catalogue file
+so a restart voids them. Samples, teaser backgrounds and training steps each run one at a time on
+their own background thread, and samples and backgrounds are never pinned; a job a restart left
+queued or running reads as failed. Approving a catalogue file
 rewrites its YAML (``catalogue``), so the served directories must be writable, and the approval
 leaves a file change to commit.
 """
@@ -22,6 +23,7 @@ leaves a file change to commit.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import math
 import os
 import queue
@@ -42,7 +44,7 @@ from typing import Annotated, Any, Literal
 import structlog
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
-from argus_cortex.server import WriteGuard, constant_refuse, cross_site_refuse
+from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
@@ -52,7 +54,7 @@ from starlette.convertors import PathConvertor, register_url_convertor
 
 import argus_mint
 from argus_mint import gpu, networks, siwe
-from argus_mint._codec import canonical, hex0x, keccak256, to_bytes32
+from argus_mint._codec import UINT64_MAX, UINT256_MAX, canonical, hex0x, keccak256, to_bytes32
 from argus_mint.bios import BioError, BioFailed, BioTemplate, ChatWriter, load_bio
 from argus_mint.cards import (
     REVIEWERS,
@@ -67,7 +69,7 @@ from argus_mint.cards import (
 from argus_mint.catalogue import CatalogueError, record_decision
 from argus_mint.darkroom import DarkroomClient, DarkroomError
 from argus_mint.frames import FrameError, LoadedFrame, compose, layout, load_frame, project_frame_files
-from argus_mint.keys import KeyLoadError, load_signer
+from argus_mint.keys import KEY_ENV, KeyLoadError, keystore_path, load_signer
 from argus_mint.library import Library, LibraryError
 from argus_mint.moderation import WordFilter, auto_review
 from argus_mint.pin import KuboPinner, PinError
@@ -183,6 +185,13 @@ class Settings:
             # Set but empty (compose's ${VAR:-}) counts as unset: the default applies.
             return env.get(PREFIX + name, "").strip() or default
 
+        def flag(name: str) -> bool:
+            # As argus_cortex.server.env_flag: a typo stops startup rather than leaving read-only off.
+            value = get(name).lower()
+            if value not in TRUTHY | FALSY:
+                raise ValueError(f"{PREFIX}{name} is {value!r}: use 1 or 0 (true/false, yes/no, on/off)")
+            return value in TRUTHY
+
         def peer(name: str) -> str:
             # Another Argus service: mint's own ARGUS_MINT_<PEER>_URL, then the suite-wide ARGUS_<PEER>_URL, each
             # from the process environment and then the suite file (argus_cortex.peers). "off" leaves it unset; a
@@ -214,8 +223,8 @@ class Settings:
             siwe_domain=get("SIWE_DOMAIN"),
             siwe_uri=get("SIWE_URI"),
             cors_origins=origins or LOCAL_ORIGINS,
-            read_only=get("READ_ONLY").lower() in ("1", "true", "yes"),
-            auto_moderate=get("AUTO_MODERATE").lower() in ("1", "true", "yes"),
+            read_only=flag("READ_ONLY"),
+            auto_moderate=flag("AUTO_MODERATE"),
             blocklist=Path(get("BLOCKLIST")) if get("BLOCKLIST") else None,
             projects_dir=Path(get("PROJECTS_DIR", "projects")),
             spoilers=Path(get("SPOILERS")) if get("SPOILERS") else None,
@@ -240,7 +249,7 @@ def probe(url: str) -> bool:
             pass
     except urllib.error.HTTPError:
         return True
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):  # the last: it answers, but not in HTTP
         return False
     return True
 
@@ -305,7 +314,18 @@ def create_app(
         raise ValueError("the poster token must differ from the moderator token: it only records posts")
     if "*" in cfg.cors_origins:
         raise ValueError("ARGUS_MINT_CORS_ORIGINS may not be '*': name each origin the server serves")
+    if cfg.voucher_ttl <= 0:
+        raise ValueError("ARGUS_MINT_VOUCHER_TTL must be positive: a voucher would be signed already expired")
     net = networks.get(cfg.network)
+    siwe_uri = cfg.siwe_uri or f"https://{cfg.siwe_domain}"
+    if cfg.siwe_domain:  # fail at start, not on every owner challenge
+        try:
+            siwe.create_message(
+                domain=cfg.siwe_domain, uri=siwe_uri, address="0x" + "00" * 20, chain_id=net.chain_id,
+                nonce=siwe.make_nonce(), issued_at=datetime.now(UTC),
+            )  # fmt: skip
+        except ValueError as e:
+            raise ValueError(f"ARGUS_MINT_SIWE_DOMAIN or ARGUS_MINT_SIWE_URI can't be used: {e}") from e
     store = DraftStore(cfg.drafts_dir)
     lock = threading.Lock()  # one writer at a time over the drafts directory
     publishing: set[str] = set()  # drafts being pinned, which happens outside the lock; read and added to under it
@@ -340,7 +360,11 @@ def create_app(
     # mounted: fail at start, not on the first draft, if the list can't load.
     words = WordFilter.from_file(cfg.blocklist)
 
-    signer_configured = signer is not None or bool(cfg.account or os.environ.get("ARGUS_MINT_SIGNER_KEY"))
+    def signer_configured() -> bool:
+        if signer is not None:
+            return True
+        return keystore_path(cfg.account).is_file() if cfg.account else bool(os.environ.get(KEY_ENV, "").strip())
+
     writable = not cfg.read_only
     has_token = bool(cfg.moderator_token)
     has_poster = bool(cfg.poster_token)
@@ -352,7 +376,7 @@ def create_app(
             write_bios=writable and has_token and darkroom is not None and writer is not None,
             moderate=writable and has_token,
             owner_review=writable and bool(cfg.siwe_domain),
-            publish=writable and has_token and pinner is not None and signer_configured and bool(cfg.card),
+            publish=writable and has_token and pinner is not None and signer_configured() and bool(cfg.card),
             sample=writable and has_token and darkroom is not None,
             edit_text=writable and bool(cfg.siwe_domain),
             auto_moderate=cfg.auto_moderate,
@@ -650,9 +674,10 @@ def create_app(
         for draft_id in store.ids():
             try:
                 d, _a, _i = store.load(draft_id)
+                s = status_of(draft_id, d)
             except DraftError:
+                log.warning("draft_unreadable", draft=draft_id)  # not the error: it can quote the draft's text
                 continue
-            s = status_of(draft_id, d)
             if status and s != status:
                 continue
             items.append(
@@ -727,9 +752,9 @@ def create_app(
         if bt is not None:
             if writer is None:
                 raise HTTPException(503, "no bio writer is configured (ARGUS_MINT_WRITER_URL)")
+            if darkroom is None:
+                raise HTTPException(503, "a bio needs darkroom's text check: set ARGUS_MINT_DARKROOM_URL")
             try:
-                if darkroom is None:
-                    raise BioError("a bio needs darkroom's text check, and no darkroom is configured")
                 check_bio(bt, entry.variables if entry else body.variables, t)  # the request's fault
             except BioError as e:
                 raise HTTPException(422, str(e)) from e
@@ -780,7 +805,7 @@ def create_app(
         msg = siwe.create_message(
             domain=cfg.siwe_domain,
             address=d.draft.to,
-            uri=cfg.siwe_uri or f"https://{cfg.siwe_domain}",
+            uri=siwe_uri,
             chain_id=net.chain_id,
             nonce=nonce,
             issued_at=now,
@@ -815,7 +840,7 @@ def create_app(
         by, signed_image = _verify_owner(draft_id, body.message, body.signature, f"edit:{_edit_hash(edit)}")
         with lock:
             try:
-                d, art, _image = store.load(draft_id)
+                d, art, _image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("a published card can't be edited")
                 not_publishing(draft_id)
@@ -830,8 +855,6 @@ def create_app(
                 )
                 d = moderate_automatically(d, image)
                 store.save(draft_id, d, image=image)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
             except (DraftError, FrameError) as e:
                 raise HTTPException(409, str(e)) from e
         return detail(draft_id)
@@ -851,7 +874,7 @@ def create_app(
             )
         with lock:
             try:
-                d, _art, image = store.load(draft_id)
+                d, _art, image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
                 not_publishing(draft_id)
@@ -861,8 +884,6 @@ def create_app(
                     raise DraftError("the card image on disk differs from the one rendered for this draft")
                 d = review(d, role=body.role, approve=body.approve, by=by, note=body.note)
                 store.save(draft_id, d)
-            except DraftNotFound as e:
-                raise HTTPException(404, str(e)) from e
             except DraftError as e:
                 raise HTTPException(409, str(e)) from e
         return detail(draft_id)
@@ -913,13 +934,15 @@ def create_app(
         if body.deadline is not None and body.deadline <= time.time():
             # a draft publishes once: an already expired voucher would close it for good
             raise HTTPException(422, "deadline is in the past: the voucher would already be expired")
+        if body.price > UINT256_MAX or (body.deadline or 0) > UINT64_MAX:
+            raise HTTPException(422, "price or deadline is more than a voucher can hold")
         signer_now = get_signer()
         try:
             with lock:
+                d, art, image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
                 not_publishing(draft_id)
-                d, art, image = store.load(draft_id)
                 if d.renderer == "placeholder":
                     raise DraftError("this draft has placeholder art and can't be published")
                 publishing.add(draft_id)
@@ -930,13 +953,11 @@ def create_app(
                     price=body.price, deadline=body.deadline, ttl=cfg.voucher_ttl,
                 )  # fmt: skip
                 with lock:
-                    if store.load(draft_id) != (d, art, image):  # changed on disk, by something but this server
+                    if load_draft(draft_id) != (d, art, image):  # changed on disk, by something but this server
                         raise DraftError("the draft changed while it was being published")
                     store.save_published(draft_id, result)
             finally:
                 publishing.discard(draft_id)
-        except DraftNotFound as e:
-            raise HTTPException(404, str(e)) from e
         except DraftError as e:  # NotApproved included
             raise HTTPException(409, str(e)) from e
         except PinError as e:
@@ -963,24 +984,28 @@ def create_app(
             item_id: str, version: int, body: CatalogueDecision, authorization: Annotated[str | None, Header()] = None
         ) -> CatalogueEntry:
             require_token(authorization)
-            _obj, path = pick(load_kind(kind), item_id, version, kind)
+            obj, path = pick(load_kind(kind), item_id, version, kind)
             if not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{rel(kind, path)} is not writable on this server")
-            loader = kinds[kind][1]
+            _root, loader, error = kinds[kind]
+            text = path.read_text(encoding="utf-8", errors="replace")
             # A project's frame is held while a spoiler rule matches its file: any string or comment in it.
-            if kind == "frame" and body.decision == "approve" and _obj.frame.project is not None:
-                hits = spoiler_list.hits(path.read_text(encoding="utf-8", errors="replace"))
+            if kind == "frame" and body.decision == "approve" and obj.frame.project is not None:
+                hits = spoiler_list.hits(text)
                 if hits:
                     raise HTTPException(409, "held by spoiler rule " + ", ".join(map(str, hits)))
             # A template darkroom can't render isn't approved; with no darkroom here, nothing to check.
             if kind == "template" and body.decision == "approve" and hasattr(darkroom, "check_template"):
-                problems = template_problems(_obj)
+                problems = template_problems(obj)
                 if problems:
                     raise HTTPException(409, "darkroom can't render this template: " + "; ".join(problems))
             with lock:
                 try:
+                    # Decide only on what was checked: the parsed file, and its comments (a spoiler may be in one).
+                    if loader(path).hash() != obj.hash() or path.read_text(encoding="utf-8", errors="replace") != text:
+                        raise CatalogueError("the file changed while it was checked; review it again")
                     record_decision(path, body.decision, by=body.by, today=datetime.now(UTC).date(), validate=loader)
-                except CatalogueError as e:
+                except (CatalogueError, error) as e:
                     raise HTTPException(409, str(e)) from e
             return catalogue_entry(kind, loader(path), path)
 
@@ -1165,7 +1190,10 @@ class _SampleRunner:
         # Ask before reading: a job that finishes between the two (its last save, then leaving
         # `live`) would otherwise be read as running, found not live, and reported as interrupted.
         live = job_id in self.live
-        job = SampleJob.model_validate_json(f.read_text(encoding="utf-8"))
+        try:
+            job = SampleJob.model_validate_json(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise HTTPException(500, f"sample job {job_id} can't be read: its job.json is damaged") from e
         if job.status in ("queued", "running") and not live:
             job = job.model_copy(update={"status": "failed", "error": "interrupted: the server stopped"})
         return job
@@ -1175,7 +1203,13 @@ class _SampleRunner:
             return []
         found = [p for p in self.root.iterdir() if is_safe_name(p.name, _JOB_ID) and (p / "job.json").is_file()]
         ordered = sorted(found, key=lambda p: (p / "job.json").stat().st_mtime, reverse=True)
-        return [self.get(p.name) for p in ordered]
+        jobs = []
+        for p in ordered:
+            try:
+                jobs.append(self.get(p.name))
+            except HTTPException as e:
+                log.warning("sample_job_unreadable", job=p.name, error=e.detail)
+        return jobs
 
     def image(self, job_id: str, n: int, which: str) -> bytes:
         f = self._dir(job_id) / f"{int(n)}-{which}.png"
