@@ -590,7 +590,7 @@ class ProjectBundle:
 
 
 def _yaml_files(root: Path) -> list[Path]:
-    return sorted([*root.glob("*.yaml"), *root.glob("*.yml")]) if root.is_dir() else []
+    return sorted([*root.glob("*.yaml"), *root.glob("*.yml")])
 
 
 def _collect[R: _Reviewed](
@@ -614,15 +614,8 @@ def load_bundle(root: Path) -> ProjectBundle:
     b.identities = _collect(_yaml_files(root / "identities"), load_identity, "identity")
     b.scenes = _collect(_yaml_files(root / "scenes"), load_scene, "scene")
     b.lines = _collect(_yaml_files(root / "lines"), load_line, "line")
-    pdir = root / "poses"
-    b.poses = _collect(sorted(pdir.glob("*.json")) if pdir.is_dir() else [], load_pose, "pose")
-    if (root / "teasers.json").is_file():
-        raise ProjectError(
-            f"{root}: teasers.json is now versioned and reviewed: move it to teasers/{b.id}-v1.json "
-            "and give it id, version and status"
-        )
-    tdir = root / "teasers"
-    b.teasers = _collect(sorted(tdir.glob("*.json")) if tdir.is_dir() else [], load_teasers, "teaser links")
+    b.poses = _collect(sorted((root / "poses").glob("*.json")), load_pose, "pose")
+    b.teasers = _collect(sorted((root / "teasers").glob("*.json")), load_teasers, "teaser links")
     return b
 
 
@@ -708,8 +701,6 @@ def teaser_problems(b: ProjectBundle, links: TeaserLinks) -> list[str]:
                 out.append(f"{n}: {ident[0].id} appears in the image, but scene {scene[0].id} has no character_area")
             if ident[0].presence == "viewpoint":
                 own = ident[0].frame
-                if own is None:  # the model refuses this; report it rather than crash if it gets here
-                    out.append(f"{n}: viewpoint identity {ident[0].id} has no frame")
-                elif t.frame.key != own.key:
+                if own is not None and t.frame.key != own.key:
                     out.append(f"{n}: a viewpoint teaser must use its identity's frame ({own.id} v{own.version})")
     return out

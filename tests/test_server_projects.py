@@ -178,12 +178,14 @@ def test_a_new_project_starts_from_its_project_yaml(make):
 
 
 def test_project_ids_are_checked_before_any_path_is_built(make):
-    c, _, _ = make()
+    c, _, root = make()
+    # A project where each bad id would lead, so only the id check can refuse it.
+    shutil.copy(root / "project.yaml", root.parent.parent)
+    shutil.copytree(root, root.parent / "Bad_Id")
     assert c.get(f"/projects/{PID}").status_code == 200  # a valid id reaches the handler
     # Percent-encoded, so the client can't drop the dot segment and send GET / instead.
     for bad in ("%2E%2E", "Bad_Id"):
         r = c.get(f"/projects/{bad}")
-        # The validator's message quotes the id (repr); the later "no project.yaml" one doesn't.
         assert r.status_code == 404 and r.json()["detail"] in ("no project '..'", "no project 'Bad_Id'"), r.text
 
 

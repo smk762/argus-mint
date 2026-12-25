@@ -39,9 +39,6 @@ class SpoilerList:
         """
         return [n for n, rule in enumerate(self.rules, start=1) if any(rule.search(t) for t in texts)]
 
-    def __len__(self) -> int:
-        return len(self.rules)
-
 
 EMPTY = SpoilerList(())
 

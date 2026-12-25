@@ -18,16 +18,13 @@ def _draft(tmp_path, template_doc):
     return path
 
 
-def test_the_original_is_never_written_in_place(tmp_path, template_doc, monkeypatch):
+def test_the_original_is_never_written_in_place(tmp_path, template_doc):
     path = _draft(tmp_path, template_doc)
     original = path.read_text()
-    written: list[str] = []
-    real = type(path).write_text
-    monkeypatch.setattr(
-        type(path), "write_text", lambda self, *a, **k: (written.append(self.name), real(self, *a, **k))[1]
-    )
-    assert record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template) == "approved"
-    assert "t.yaml" not in written  # replaced by rename, never truncated and rewritten
+    with path.open() as before:
+        new = record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template)
+        assert before.read() == original  # replaced by rename: a reader who had it open still sees the old file
+    assert new == "approved"
     assert path.read_text() != original and "approved_by" in path.read_text()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["t.yaml"]
 

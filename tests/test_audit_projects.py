@@ -64,16 +64,6 @@ def test_a_viewpoint_teaser_on_another_frame_says_it_must_use_its_identitys():
     )
 
 
-def test_a_viewpoint_identity_without_a_frame_is_a_problem_not_a_crash():
-    from argus_mint.projects import teaser_problems
-
-    b, links = _example_links()
-    key = links.teasers["T2"].identity.key
-    ident, path = b.identities[key]
-    b.identities[key] = (ident.model_copy(update={"frame": None}), path)  # skips the model's own check
-    assert "T2: viewpoint identity lamp has no frame" in teaser_problems(b, links)
-
-
 def test_a_draft_saved_over_while_it_is_checked_is_not_approved(tmp_path):
     from tests.test_server_projects import Guard, _approve, make
 

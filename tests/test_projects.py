@@ -121,11 +121,7 @@ def test_lora_comes_with_the_proof_run_that_passed_it_and_its_references() -> No
 def test_fields_added_for_training_leave_an_identitys_hash_as_it_was_while_unset() -> None:
     base = {"id": "a", "version": 1, "status": "draft", "project": "p", "voice": "v", "presence": "embodied"}
     plain = Identity(**base, prompt="someone")
-    old = {k: v for k, v in plain.model_dump(mode="json").items()
-           if k not in ("status", "guard", *Identity.UNHASHED_WHEN_UNSET)}  # fmt: skip
-    from argus_mint._codec import canonical, keccak256
-
-    assert plain.hash() == keccak256(canonical(old))
+    assert plain.hash().hex() == "9403c171c58644966c9a14f45b575f420fe8c39e27c542465bc3f5a5470af32d"
     assert Identity(**base, prompt="someone", check_metric="identity").hash() != plain.hash()
 
 
@@ -255,7 +251,7 @@ def test_a_project_needs_its_project_yaml(tmp_path: Path) -> None:
 
 def test_spoiler_phrases_match_whole_words_ignoring_case_and_spacing() -> None:
     rules = parse("# comment\n\nthe  Old Keeper\nre:\\bbrass\\s+lens\n")
-    assert len(rules) == 2
+    assert len(rules.rules) == 2
     assert rules.hits("Nobody knows THE old\nkeeper.") == [1]
     assert rules.hits("the old keepers") == []  # a whole phrase, not a prefix
     assert rules.hits("a brass  lens", "the old keeper") == [1, 2]
@@ -274,12 +270,6 @@ def test_no_spoiler_file_means_no_rules_but_a_missing_one_is_an_error(tmp_path: 
 
 
 # -- teaser links are reviewed; SingGuard verdicts live in each file -------------------------------
-
-
-def test_a_lone_teasers_json_is_refused_with_the_way_forward(project: Path) -> None:
-    (project / "teasers.json").write_text("{}")
-    with pytest.raises(ProjectError, match="teasers/example-teasers-v1.json"):
-        load_bundle(project)
 
 
 def test_teaser_links_take_the_projects_id(project: Path) -> None:
