@@ -41,7 +41,7 @@ Not recorded: no other option is recorded as considered.
   decisions"; smk762/argus-mint#57).
 - Every field added to provenance or templates is left out while unset, so earlier cards hash as before. This held for
   `frame` and `art` ("tested against all seven minted cards", smk762/argus-mint#2), for `variables`, `model` and
-  `loras` (smk762/argus-mint#15), and for teaser `pose` (CHANGELOG Unreleased). New fields must keep it so (CLAUDE.md
+  `loras` (smk762/argus-mint#15), and for teaser `pose` (CHANGELOG 0.4.0). New fields must keep it so (CLAUDE.md
   "Facts the code doesn't show", "Hash stability").
 - Whole numbers serialize as integers (`_whole_as_int`) so a JS verifier gets the same bytes (smk762/argus-mint#18).
 - Checked by `test_metadata::test_canonical_is_byte_stable`, `::test_canonical_known_bytes`,
@@ -64,4 +64,4 @@ Not recorded.
 
 - Commit a41fe96 (2026-11-08), CLAUDE.md "Hard rules", rule 7, and "Settled decisions".
 - smk762/argus-mint#2 (frame and art), #15 (render choices), #18 (whole numbers), #57 (teasers share `content_hash`).
-- CLAUDE.md "Must never happen", "Facts the code doesn't show"; CHANGELOG.md Unreleased.
+- CLAUDE.md "Must never happen", "Facts the code doesn't show"; CHANGELOG.md 0.4.0.

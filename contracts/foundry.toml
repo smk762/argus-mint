@@ -1,9 +1,4 @@
 [profile.default]
-src = "src"
-out = "out"
-libs = ["lib"]
-test = "test"
-script = "script"
 solc_version = "0.8.38"
 evm_version = "cancun"
 optimizer = true
@@ -16,13 +11,10 @@ remappings = [
     "forge-std/=lib/forge-std/src/",
 ]
 # Python-built fixtures (vouchers, Merkle proofs) are read by the forge tests.
-fs_permissions = [{ access = "read", path = "../tests/fixtures" }, { access = "read", path = "./out" }]
+fs_permissions = [{ access = "read", path = "../tests/fixtures" }]
 
 [fuzz]
 runs = 512
-
-[fmt]
-line_length = 120
 
 # Target chain: Base (OP Stack). Mainnet 8453, testnet Base Sepolia 84532.
 # URLs come from the environment (`make deploy` loads ../.env).

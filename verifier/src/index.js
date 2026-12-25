@@ -37,10 +37,6 @@ function compareBytes(a, b) {
   return a.length - b.length;
 }
 
-function equalBytes(a, b) {
-  return a.length === b.length && compareBytes(a, b) === 0;
-}
-
 // --- Merkle --------------------------------------------------------------------------------
 
 /** Leaf hash of a 32-byte value: keccak256(keccak256(abi.encode(bytes32))). */
@@ -56,7 +52,7 @@ function hashPair(a, b) {
 export function verifyMerkleProof(rootHex, valueHex, proofHex) {
   let node = fromHex(merkleLeaf(valueHex));
   for (const p of proofHex) node = hashPair(node, bytes32(p));
-  return equalBytes(node, bytes32(rootHex));
+  return compareBytes(node, bytes32(rootHex)) === 0;
 }
 
 // --- commit / reveal -----------------------------------------------------------------------
@@ -68,7 +64,7 @@ export function commitmentFor(secretHex) {
 
 /** True when `secret` is the preimage of `commitment` (sha256). */
 export function verifyReveal(commitmentHex, secretHex) {
-  return equalBytes(bytes32(commitmentHex), sha256(fromHex(secretHex)));
+  return compareBytes(bytes32(commitmentHex), sha256(fromHex(secretHex))) === 0;
 }
 
 // --- drand quicknet ------------------------------------------------------------------------
@@ -161,13 +157,19 @@ async function rpc(url, method, params, fetchImpl) {
   return body.result;
 }
 
-async function call(url, to, data, block, fetchImpl) {
-  return fromHex(await rpc(url, "eth_call", [{ to, data: toHex(data) }, block], fetchImpl));
+/** A block for JSON-RPC: a number becomes a hex quantity; a tag ("latest", "safe"…) or hex stays as it is. */
+const blockTag = (b) => (typeof b === "number" || typeof b === "bigint" ? "0x" + BigInt(b).toString(16) : b);
+
+/** eth_call for a function that returns `words` 32-byte words. An address with no such contract returns none. */
+async function call(url, to, data, words, block, fetchImpl) {
+  const out = fromHex(await rpc(url, "eth_call", [{ to, data: toHex(data) }, blockTag(block)], fetchImpl));
+  if (out.length < words * 32) throw new Error(`no Ledger at ${to}: eth_call returned ${out.length} bytes`);
+  return out;
 }
 
 /** Ledger.root(epoch) -> {root, count, anchoredAt}; root is 0x00…00 when nothing is anchored. */
 export async function readRoot(rpcUrl, ledger, epoch, { fetch: f = fetch, block = "latest" } = {}) {
-  const out = await call(rpcUrl, ledger, concatBytes(SEL_ROOT, word(checkEpoch(epoch))), block, f);
+  const out = await call(rpcUrl, ledger, concatBytes(SEL_ROOT, word(checkEpoch(epoch))), 3, block, f);
   return {
     root: toHex(wordAt(out, 0)),
     count: Number(toBigInt(wordAt(out, 1))),
@@ -177,12 +179,9 @@ export async function readRoot(rpcUrl, ledger, epoch, { fetch: f = fetch, block 
 
 /** Ledger.commitment(epoch) -> {hash, committedAt}. */
 export async function readCommitment(rpcUrl, ledger, epoch, { fetch: f = fetch, block = "latest" } = {}) {
-  const out = await call(rpcUrl, ledger, concatBytes(SEL_COMMITMENT, word(checkEpoch(epoch))), block, f);
+  const out = await call(rpcUrl, ledger, concatBytes(SEL_COMMITMENT, word(checkEpoch(epoch))), 2, block, f);
   return { hash: toHex(wordAt(out, 0)), committedAt: Number(toBigInt(wordAt(out, 1))) };
 }
-
-/** A block for JSON-RPC: a number becomes a hex quantity; a tag ("latest", "safe"…) or hex stays as it is. */
-const blockTag = (b) => (typeof b === "number" || typeof b === "bigint" ? "0x" + BigInt(b).toString(16) : b);
 
 /**
  * The secret from the epoch's Revealed event, or null if it hasn't been revealed (as of `block`,
@@ -225,7 +224,7 @@ export async function ledgerVerify(rpcUrl, ledger, epoch, valueHex, proofHex, { 
     word(proofHex.length),
     ...proofHex.map(bytes32),
   );
-  const out = await call(rpcUrl, ledger, data, "latest", f);
+  const out = await call(rpcUrl, ledger, data, 1, "latest", f);
   return toBigInt(wordAt(out, 0)) === 1n;
 }
 

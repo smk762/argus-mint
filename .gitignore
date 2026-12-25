@@ -26,6 +26,8 @@ keystore/
 *.keystore
 contracts/broadcast/**/*.lock
 contracts/broadcast/**/dry-run/
+# copies of the run-latest.json beside them
+contracts/broadcast/**/run-[0-9]*.json
 
 # local card work
 /drafts/

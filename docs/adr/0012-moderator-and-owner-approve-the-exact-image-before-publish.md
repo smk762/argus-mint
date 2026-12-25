@@ -37,7 +37,7 @@ Two parties sign off a card: the moderator for the platform, and the owner, whos
 ## Decision
 
 - `cards.check_publishable` refuses a draft that lacks either approval, was rejected, or whose files changed; a
-  rejection closes the draft; nothing reaches IPFS or a voucher before both approvals (CLAUDE.md "Hard rules", rule 9;
+  rejection closes that image; nothing reaches IPFS or a voucher before both approvals (CLAUDE.md "Hard rules", rule 9;
   smk762/argus-mint#2).
 - The owner signs an EIP-4361 (SIWE) challenge naming the draft, the decision and the image hash. The signer must be the
   card's `to`; a nonce is single use, lives in memory and expires in 10 minutes (smk762/argus-mint#2; CLAUDE.md "Facts

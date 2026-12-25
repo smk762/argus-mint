@@ -16,7 +16,6 @@ import sys
 import time
 from pathlib import Path
 
-from eth_abi import encode
 from web3 import Web3
 
 from argus_mint._codec import keccak256
@@ -26,10 +25,6 @@ OUT = ROOT / "tests" / "fixtures" / "ledger_rpc.json"
 SECRET = bytes(range(32))
 
 
-def sel(sig: str) -> bytes:
-    return keccak256(sig.encode())[:4]
-
-
 def main() -> int:
     anvil = shutil.which("anvil") or str(Path.home() / ".foundry/bin/anvil")
     with socket.socket() as s:
@@ -37,8 +32,12 @@ def main() -> int:
         port = s.getsockname()[1]
     proc = subprocess.Popen([anvil, "--port", str(port), "--silent"], stdout=subprocess.DEVNULL)
     try:
-        time.sleep(1)
         w3 = Web3(Web3.HTTPProvider(f"http://127.0.0.1:{port}"))
+        deadline = time.monotonic() + 10
+        while not w3.is_connected():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                raise SystemExit("anvil didn't start")
+            time.sleep(0.05)
         art = json.loads((ROOT / "contracts/out/Ledger.sol/Ledger.json").read_text())
         admin = w3.eth.accounts[0]
         tx = w3.eth.contract(abi=art["abi"], bytecode=art["bytecode"]["object"]).constructor(admin, admin)
@@ -62,20 +61,16 @@ def main() -> int:
 
         lower = addr.lower()
         for epoch in (20400, 20401, 20402):
-            e = encode(["uint64"], [epoch])
-            record("eth_call", [{"to": lower, "data": "0x" + (sel("root(uint64)") + e).hex()}, "latest"])
-            record("eth_call", [{"to": lower, "data": "0x" + (sel("commitment(uint64)") + e).hex()}, "latest"])
+            for fn in ("root", "commitment"):
+                record("eth_call", [{"to": lower, "data": ledger.encode_abi(fn, [epoch])}, "latest"])
             topic = "0x" + keccak256(b"Revealed(uint64,bytes)").hex()
             record(
                 "eth_getLogs",
-                [{"address": lower, "fromBlock": "0x0", "toBlock": "latest", "topics": [topic, "0x" + e.hex()]}],
+                [{"address": lower, "fromBlock": "0x0", "toBlock": "latest", "topics": [topic, f"0x{epoch:064x}"]}],
             )
         for i in (0, 3):
-            data = sel("verify(uint64,bytes32,bytes32[])") + encode(
-                ["uint64", "bytes32", "bytes32[]"],
-                [20400, bytes.fromhex(proofs["values"][i][2:]), [bytes.fromhex(p[2:]) for p in proofs["proofs"][i]]],
-            )
-            record("eth_call", [{"to": lower, "data": "0x" + data.hex()}, "latest"])
+            data = ledger.encode_abi("verify", [20400, proofs["values"][i], proofs["proofs"][i]])
+            record("eth_call", [{"to": lower, "data": data}, "latest"])
         doc = {
             "ledger": lower,
             "secret": "0x" + SECRET.hex(),

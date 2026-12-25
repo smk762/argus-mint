@@ -71,11 +71,12 @@ All positions are overlay pixels. `y` is the top of the line (the font's ascende
 The bake (`frames.compose`) draws, bottom to top:
 
 1. the art, scaled to **cover** the frame's window, centred, overflow cropped;
-2. the overlay, tinted if the style has a tint (its alpha is kept);
-3. each slot's background: a rounded rectangle around the slot's box, grown by `padding`, at `opacity`;
-4. for `glow`: the text in the effect colour, stroked at the outline width, blurred by the glow radius;
-5. for `shadow`: the text in the effect colour, offset by the shadow size;
-6. the text in its colour, stroked in the effect colour at the outline width for `outline`.
+2. the frame's [effects](catalogue.md#effects), if any, in order, on the art inside the window;
+3. the overlay, tinted if the style has a tint (its alpha is kept);
+4. each slot's background: a rounded rectangle around the slot's box, grown by `padding`, at `opacity`;
+5. for `glow`: the text in the effect colour, stroked at the outline width, blurred by the glow radius;
+6. for `shadow`: the text in the effect colour, offset by the shadow size;
+7. the text in its colour, stroked in the effect colour at the outline width for `outline`.
 
 Slots are drawn in name order.
 

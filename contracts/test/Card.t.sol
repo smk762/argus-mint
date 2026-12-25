@@ -6,6 +6,7 @@ import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol"
 import {IERC4906} from "@openzeppelin/contracts/interfaces/IERC4906.sol";
 import {IERC2981} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
 import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Card} from "../src/Card.sol";
 
@@ -18,9 +19,6 @@ contract CardTest is Test {
     address player = makeAddr("player");
     address signer;
     uint256 signerKey;
-
-    event Minted(uint256 indexed tokenId, bytes32 indexed assetId, bytes32 contentHash, address indexed to);
-    event PermanentURI(string value, uint256 indexed id);
 
     function setUp() public {
         (signer, signerKey) = makeAddrAndKey("signer");
@@ -58,7 +56,7 @@ contract CardTest is Test {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
         bytes memory sig = _sign(v, signerKey);
         vm.expectEmit(address(card));
-        emit Minted(1, v.assetId, v.contentHash, player);
+        emit Card.Minted(1, v.assetId, v.contentHash, player);
         vm.prank(relayer); // anyone may submit a voucher
         uint256 id = card.mint(v, sig);
         assertEq(id, 1);
@@ -150,7 +148,7 @@ contract CardTest is Test {
 
     function test_revertMalformedSignature() public {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
-        vm.expectRevert(); // ECDSAInvalidSignatureLength
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureLength.selector, 2));
         card.mint(v, hex"1234");
     }
 
@@ -158,8 +156,9 @@ contract CardTest is Test {
         Card.MintVoucher memory v = _voucher(keccak256("asset-1"), 0);
         (uint8 sv, bytes32 r, bytes32 s) = vm.sign(signerKey, card.voucherDigest(v));
         uint256 n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
-        bytes memory malleated = abi.encodePacked(r, bytes32(n - uint256(s)), sv == 27 ? uint8(28) : uint8(27));
-        vm.expectRevert(); // ECDSAInvalidSignatureS
+        bytes32 highS = bytes32(n - uint256(s));
+        bytes memory malleated = abi.encodePacked(r, highS, sv == 27 ? uint8(28) : uint8(27));
+        vm.expectRevert(abi.encodeWithSelector(ECDSA.ECDSAInvalidSignatureS.selector, highS));
         card.mint(v, malleated);
     }
 
@@ -208,7 +207,7 @@ contract CardTest is Test {
         vm.expectEmit(address(card));
         emit IERC4906.MetadataUpdate(1);
         vm.expectEmit(address(card));
-        emit PermanentURI("ipfs://bafyfinal", 1);
+        emit Card.PermanentURI("ipfs://bafyfinal", 1);
         vm.prank(metadataOp);
         card.freeze(1, "ipfs://bafyfinal");
         assertTrue(card.isFrozen(1));
@@ -287,6 +286,22 @@ contract CardTest is Test {
         card.setDefaultRoyalty(address(0), 0);
         (receiver, amount) = card.royaltyInfo(1, 10_000);
         assertEq(amount, 0);
+    }
+
+    function test_setDefaultRoyalty() public {
+        address other = makeAddr("other");
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, metadataOp, card.DEFAULT_ADMIN_ROLE()
+            )
+        );
+        vm.prank(metadataOp);
+        card.setDefaultRoyalty(other, 500);
+        vm.prank(admin);
+        card.setDefaultRoyalty(other, 500);
+        (address receiver, uint256 amount) = card.royaltyInfo(1, 10_000);
+        assertEq(receiver, other);
+        assertEq(amount, 500);
     }
 
     function test_noRoyaltyByDefault() public {

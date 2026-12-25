@@ -4,8 +4,6 @@ A teaser is an image with a quote on it, made to show an upcoming story before t
 
 A teaser is drawn in layers: a **background** from a scene, then the **identity** painted into it (or, for a viewpoint identity, its frame over the top), then the **quote**.
 
-> Checking a teaser's identity is on the way ([epic #47](https://github.com/smk762/argus-mint/issues/47)). This page covers the project's files, the checks on them, their review, backgrounds, teaser drafts, training an identity's LoRA, posting, anchoring, minting and the export, which are here now.
-
 ## Files
 
 One directory per project, under `ARGUS_MINT_PROJECTS_DIR` (default `projects`). A real project usually lives outside any repository. [projects/example-teasers](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers) is a neutral example.
@@ -26,9 +24,9 @@ A scene or identity prompt is fixed text written by the author. A teaser never t
 
 ## Checks
 
-Each save (and `GET /projects/{id}`) reports:
+Each save (and `GET /projects/{id}`) reports the three below. A file that fails its schema is refused instead with a 422 naming the file and field: on a save, and on `GET /projects/{id}` when it is already on disk.
 
-- **Problems**: schema errors, and what one file says about another: a teaser naming a file or frame that doesn't exist, or a frame that isn't one of the project's; a frame of another project (a project uses global frames and its own); a line whose voice isn't the identity's; an embodied identity in a scene with no `character_area`; a viewpoint teaser not using its identity's frame; a teaser naming a pose that doesn't exist, or a pose for a viewpoint identity (nobody is painted in); a scene outside the project's checkpoint family; a file belonging to another project.
+- **Problems**: what one file says about another, and an identity's [references](#references): a teaser naming a file or frame that doesn't exist, or a frame that isn't one of the project's; a frame of another project (a project uses global frames and its own); a line whose voice isn't the identity's; an embodied identity in a scene with no `character_area`; a viewpoint teaser not using its identity's frame; a teaser naming a pose that doesn't exist, or a pose for a viewpoint identity (nobody is painted in); a scene outside the project's checkpoint family; a file belonging to another project.
 - **Spoilers**: rule numbers from the private spoiler list that match any text in the file, negatives and sources included. `GET /projects/{id}` also reads the project's own frame files as raw text: every string in the YAML **and its comments** (a capture's comments name its sources). Approving such a frame through the frame review route is refused (409, `held by spoiler rule N`). Text drawn into an overlay PNG can't be read: the reviewer checks the overlay by eye.
 - **SingGuard**: darkroom's text pre-flight, under the project's `policy`, on the title and attribution, each identity and scene prompt, each line's text and published text, each pose's description, and each teaser's alt text. Negative prompts are left out, since they name what to avoid.
 
@@ -90,18 +88,8 @@ An approved or retired file never changes, except the server-written `guard` blo
 | `GET /projects/{id}` | | `{id, files, checks}`. Each file is `{kind, id, version, status, hash, file, doc}`; the teaser links are kind `teasers`. `checks.guard` holds the stored verdicts that still hold. Without the moderator token, draft files are left out, a consented reference's `subject` and `release_sha256` are omitted, and `checks.problems` is empty (bundle-wide problems and consent status stay with the moderator). The moderator token returns every file as stored |
 | `POST /projects/{id}/files/{kind}/{item}/{version}` | moderator | `{doc}` writes a draft `project`, `identity`, `scene`, `line`, `pose` or `teasers` (the links; `item` is the project's id). Leave out `status`, `approved_by`, `approved_at` and `guard`. SingGuard judges the texts first and its verdicts are saved with the file. Returns `{file, checks}`. A new project starts with `files/project/{id}/1` |
 | `POST /projects/{id}/files/{kind}/{item}/{version}/review` | moderator | `{decision: "approve" \| "retire", by}` |
-| `POST /projects/{id}/scenes/{scene}/{version}/backgrounds` | moderator | start a background job (202): the scene's set, with its `job` |
-| `GET /projects/{id}/backgrounds` | | `{sets}`, one per scene version |
-| `GET /projects/{id}/scenes/{scene}/{version}/backgrounds` | | one set |
-| `GET /projects/{id}/backgrounds/{bg}/image` | | a background's PNG |
-| `POST /projects/{id}/backgrounds/{bg}/review` | moderator | `{decision: "approve" \| "reject", by, note}` |
-| `POST /projects/{id}/teasers/{n}/draft` | moderator | `{to}`: a teaser draft (201) |
-| `GET /projects/{id}/tracker` | | `{project, links_version, teasers}`: each teaser's stages and drafts |
-| `GET /projects/{id}/identities/{identity}/{version}/training` | | the training record and each step's status |
-| `POST /projects/{id}/identities/{identity}/{version}/training/{step}` | moderator | start one training step (202) |
-| `GET /projects/{id}/identities/{identity}/{version}/training/candidates/{n}` | | a candidate's PNG |
-| `GET /posts/ready` | poster or moderator | approved teaser drafts to post ([below](#posting)) |
-| `POST /drafts/{id}/posted` | poster or moderator | `{where, url, at, sha256}`: record a post |
+
+The routes for backgrounds, teaser drafts, the tracker, training and posting are in [api.md](api.md#teaser-projects).
 
 ## Backgrounds
 
@@ -149,7 +137,7 @@ argus-mint teasers pose poses.library.json projects/my-project \
   --id arm-raised --entry <pose id> --description "standing, one arm raised"
 ```
 
-It records where the keypoints came from in `source`, and whether the library was built with argus-puppet's age check. Use an age-checked library for poses taken from photos of real people; a pose of a synthetic figure needs none. [projects/example-teasers/poses/hand-raised-v1.json](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers/poses/hand-raised-v1.json) is a synthetic example. Like every project file, a pose never changes once written: a change is a new version.
+It records where the keypoints came from in `source`, and whether the library was built with argus-puppet's age check. Use an age-checked library for poses taken from photos of real people; a pose of a synthetic figure needs none. [projects/example-teasers/poses/hand-raised-v1.json](https://github.com/smk762/argus-mint/tree/dev/projects/example-teasers/poses/hand-raised-v1.json) is a synthetic example. An approved or retired pose never changes: a change is a new version. The command never overwrites a file; saving over HTTP can replace a draft.
 
 **Reviewing one.** A pose is saved and approved through the project file routes (kind `pose`), like a scene. SingGuard reads its `description`, and the spoiler list reads its `description` and `source`. A reviewer who wants to see the pose can draw it: `argus-puppet render` takes the same keypoints.
 
@@ -205,7 +193,7 @@ The check never approves on its own. Auto-moderation records the moderator's app
 | Stage | Reached when |
 |---|---|
 | `quote_final` | the teaser's line is approved |
-| `concept_chosen` | its identity and its scene are approved |
+| `concept_chosen` | its identity, its scene and, when it names one, its pose are approved |
 | `image_made` | a teaser draft made from the current line, identity and scene is approved (or published) |
 | `posted` | a draft of the teaser (current or not) has a post recorded |
 | `minted` | a draft of the teaser (current or not) is published: pinned, with metadata and a signed voucher. Whether the voucher was then sent on-chain is the Card contract's to say |
@@ -263,7 +251,7 @@ An identity needs no real references: proof may score its LoRA against held-out 
 
 ### The record
 
-`GET /projects/{id}/identities/{identity}/{version}/training` returns `{project, identity, version, steps, next, record}`. `steps` is each step's status as mint works it out (`not_started`, `queued`, `running`, `done`, `failed`; a job a restart cut off reads as failed) and `next` is the one step the moderator may start now. The record keeps every run of every step (`runs`: its inputs, the sibling's scan or run id, its outputs and error), the candidates (seed, request, attempts, sha256), the selection (curator's scan id, the training and held-out files and their sha256), the captions, the LoRA (name, sha256, forge's run), proof's evaluation (run, score, verdict, reasons) and what was pinned. Records live under `ARGUS_MINT_TRAINING_DIR` (default `training`): `<project>/<identity>-v<version>/record.json` and `candidates/`.
+`GET /projects/{id}/identities/{identity}/{version}/training` returns `{project, identity, version, steps, next, record}`. `steps` is each step's status as mint works it out (`not_started`, `queued`, `running`, `done`, `failed`; a job a restart cut off reads as failed) and `next` is the one step the moderator may start now. The record keeps every run of every step (`runs`: its inputs, the sibling's scan or run id, its outputs and error), the candidates (seed, request, attempts, sha256), the selection (curator's scan id, the training and held-out files and their sha256), the captions, the LoRA (name, sha256, forge's run), proof's evaluation (run, score, verdict, reasons) and what was pinned. Records live under `ARGUS_MINT_TRAINING_DIR` (default `training`; `/data/training` in the image, on the data volume): `<project>/<identity>-v<version>/record.json` and `candidates/`.
 
 ### Deployment: the shared volumes
 
@@ -377,15 +365,3 @@ Publishing is optional for any approved draft, a card or a teaser: `POST /drafts
 ## Export
 
 `argus-mint export <project> --out DIR` writes, for each teaser number with an approved draft, `T<n>.png` (byte for byte the reviewed image) and `T<n>.json`, its record: the draft id and status, each linked file by id, version and hash, the background (with its seeds, checkpoint and LoRAs when `--backgrounds` or `ARGUS_MINT_BACKGROUNDS_DIR` is given), the frame and texts, the render (template, final seed, every attempt's seed, checkpoint, LoRAs, the inpainting input), `made_with`, the reviews, the posts and each anchor holding the image, with its Merkle proof. For a number with several approved drafts, the newest posted one is written, else the newest.
-
-## Capabilities
-
-`capabilities.post` is true when a poster or moderator token is set and the server isn't read-only.
-
-`capabilities.backgrounds` is true when the moderator token and a darkroom are set and the server isn't read-only. `capabilities.teasers` is true when the moderator token is set and the server isn't read-only (an embodied teaser also needs darkroom).
-
-`capabilities.author_catalogue` is true when the moderator token is set, the projects directory is writable, and the server isn't read-only.
-
-`capabilities.identity_training`: see [Training an identity](#training-an-identity).
-
-`capabilities.identity_check` is true when `ARGUS_MINT_PROOF_URL` is set and the server isn't read-only: an embodied identity's teasers are scored ([The identity check](#the-identity-check)). Without it they are held as unchecked.

@@ -46,7 +46,7 @@ rule's row moves from CLAUDE.md's gaps to INVARIANTS.md.
 
 - Good: no `.env` or shell value can expose the admin API, and the rule is fully checked.
 - Bad: an existing `IPFS_API_PUBLISH` is now ignored without a warning, so a setup that used it only for the port
-  must set `IPFS_API_PORT` instead (CHANGELOG "Unreleased").
+  must set `IPFS_API_PORT` instead (CHANGELOG 0.4.0).
 - Bad: reaching a compose node's RPC from another machine now needs a tunnel. That was already the documented way.
 
 ## When to revisit

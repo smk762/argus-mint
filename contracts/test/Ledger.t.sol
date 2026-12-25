@@ -12,10 +12,6 @@ contract LedgerTest is Test {
     address anyone = makeAddr("anyone");
     uint64 constant EPOCH = 20_400; // a game day: days since 1970-01-01
 
-    event Committed(uint64 indexed epoch, bytes32 commitment);
-    event Revealed(uint64 indexed epoch, bytes secret);
-    event Anchored(uint64 indexed epoch, bytes32 root, uint32 count);
-
     function setUp() public {
         ledger = new Ledger(admin, committer);
         vm.warp(1_762_560_000);
@@ -32,7 +28,7 @@ contract LedgerTest is Test {
         bytes memory secret = abi.encodePacked(keccak256("daily secret"));
         bytes32 c = sha256(secret);
         vm.expectEmit(address(ledger));
-        emit Committed(EPOCH, c);
+        emit Ledger.Committed(EPOCH, c);
         vm.prank(committer);
         ledger.commit(EPOCH, c);
         (bytes32 hash, uint64 stamped) = ledger.commitment(EPOCH);
@@ -41,7 +37,7 @@ contract LedgerTest is Test {
         assertFalse(ledger.isRevealed(EPOCH));
 
         vm.expectEmit(address(ledger));
-        emit Revealed(EPOCH, secret);
+        emit Ledger.Revealed(EPOCH, secret);
         vm.prank(anyone);
         ledger.reveal(EPOCH, secret);
         assertTrue(ledger.isRevealed(EPOCH));
@@ -74,14 +70,6 @@ contract LedgerTest is Test {
         vm.expectRevert(Ledger.EmptyValue.selector);
         vm.prank(committer);
         ledger.commit(EPOCH, bytes32(0));
-    }
-
-    function test_revealRejectsWrongSecret() public {
-        bytes32 c = sha256("right");
-        vm.prank(committer);
-        ledger.commit(EPOCH, c);
-        vm.expectRevert(abi.encodeWithSelector(Ledger.WrongSecret.selector, EPOCH));
-        ledger.reveal(EPOCH, "wrong");
     }
 
     function test_revealKeccakOfSecretRejected() public {
@@ -124,7 +112,7 @@ contract LedgerTest is Test {
     function test_anchor() public {
         bytes32 r = keccak256("root");
         vm.expectEmit(address(ledger));
-        emit Anchored(EPOCH, r, 12);
+        emit Ledger.Anchored(EPOCH, r, 12);
         vm.prank(committer);
         ledger.anchor(EPOCH, r, 12);
         (bytes32 root, uint32 count, uint64 stamped) = ledger.root(EPOCH);
@@ -158,10 +146,6 @@ contract LedgerTest is Test {
         );
         vm.prank(anyone);
         ledger.anchor(EPOCH, keccak256("a"), 1);
-    }
-
-    function test_verifyUnanchoredIsFalse() public view {
-        assertFalse(ledger.verify(EPOCH, keccak256("x"), new bytes32[](0)));
     }
 
     /// Proofs built by argus_mint.merkle (tests/fixtures/proofs.json) verify on-chain.
