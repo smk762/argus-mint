@@ -16,6 +16,7 @@ from argus_mint.templates import (
 )
 
 VALUES = {"role": "ranger", "colour": "crimson", "pose": "on guard"}
+SAMPLING = {"sampler": "euler", "scheduler": "normal", "steps": 25, "cfg": 6.0}
 REPO_TEMPLATES = Path(__file__).parent.parent / "templates"
 
 
@@ -74,6 +75,8 @@ def test_bad_seed_rejected(template_doc, seed):
         ({"variables": {"role": ["{x}"], "colour": ["x"], "pose": ["y"]}}, "braces"),
         ({"id": "Bad ID"}, "id"),
         ({"surprise": 1}, "surprise"),
+        ({"negative_by_family": {"fluks": ""}}, "families none of"),
+        ({"sampling_by_family": {"fluks": SAMPLING}}, "families none of"),
     ],
 )
 def test_invalid_templates(template_doc, change, match):
@@ -121,6 +124,8 @@ def test_load_registry_rejects_duplicates(tmp_path, template_doc):
     (tmp_path / "b.yaml").write_text(yaml.safe_dump(template_doc))
     with pytest.raises(TemplateError, match="duplicate"):
         load_registry(tmp_path)
+    with pytest.raises(TemplateError, match="no such directory"):
+        load_registry(tmp_path / "typo")
 
 
 def test_load_template_errors(tmp_path):

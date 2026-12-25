@@ -78,9 +78,9 @@ def test_where_a_frame_lives_decides_its_scope(tmp_path):
     f.write_text(f.read_text().replace("id: harbour-feed", "id: elsewhere/harbour-feed"))
     with pytest.raises(FrameError, match=f"is named {PID}/<name>, not 'elsewhere/harbour-feed'"):
         load_frame(f)
-    for bad in ("a/b/c", "/x", "x/", "Upper/x"):
+    for bad in (f"{PID}/b/c", f"{PID}/", f"{PID}/Upper"):
         f.write_text(re.sub(r"^id: .*$", f"id: {bad}", f.read_text(), flags=re.MULTILINE))
-        with pytest.raises(FrameError):
+        with pytest.raises(FrameError, match="should match pattern"):
             load_frame(f)
 
 
@@ -216,12 +216,16 @@ def spec(tmp_path):
     return src / "capture.json"
 
 
+def _loaded(html: Path) -> dict[Path, str]:
+    return {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in (html, html.parent / "page.css")}
+
+
 def stub_renderer(size=(200, 100), calls=None):
     def render(html: Path, width: int, height: int):
         if calls is not None:
             calls.append((html, width, height))
         return capture_frame.Rendered(
-            png=_png(size), loaded=[html.parent / "page.css"], versions={"playwright": "9.9", "chromium": "999.0"}
+            png=_png(size), loaded=_loaded(html), versions={"playwright": "9.9", "chromium": "999.0"}
         )
 
     return render
@@ -252,6 +256,19 @@ def test_capture_writes_the_overlay_and_a_frame_that_records_its_sources(spec):
     again_png, _ = capture_frame.capture(spec, renderer=stub_renderer())  # a draft is updated in place
     assert load_frame(frame).hash() == lf.hash()
     assert again_png == png and again_png.read_bytes() == first
+
+
+def test_a_source_saved_during_the_capture_is_recorded_as_the_page_got_it(spec):
+    css = spec.parent / "page.css"
+    served = hashlib.sha256(css.read_bytes()).hexdigest()
+
+    def render(html: Path, width: int, height: int):
+        out = stub_renderer()(html, width, height)
+        css.write_text("div { color: red }")
+        return out
+
+    _, frame = capture_frame.capture(spec, renderer=render)
+    assert f"# capture.source: src/page.css sha256 {served}" in frame.read_text()
 
 
 def test_capture_never_overwrites_a_reviewed_frame(spec):
@@ -340,7 +357,7 @@ def test_capture_rolls_the_png_back_when_it_fails_before_the_yaml_is_written(spe
         im = Image.new("RGBA", (width, height), (200, 10, 10, 255))
         out = io.BytesIO()
         im.save(out, format="PNG")
-        return capture_frame.Rendered(png=out.getvalue(), loaded=[html.parent / "page.css"], versions={})
+        return capture_frame.Rendered(png=out.getvalue(), loaded=_loaded(html), versions={})
 
     monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_temp)
     with pytest.raises(OSError, match="No space left"):

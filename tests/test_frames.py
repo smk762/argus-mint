@@ -78,6 +78,9 @@ def test_text_slots_shrink_wrap_and_clip(tmp_path):
     font, lines = fit_text(load, long, slot)
     assert font.size == slot.min_size and lines[-1].endswith("…")  # clipped at the smallest size
     assert all(font.getlength(line) <= slot.width for line in lines)
+    unbroken = slot.model_copy(update={"width": 100, "height": 200})
+    font, lines = fit_text(load, "Supercalifragilisticexpialidocious foo", unbroken)
+    assert lines[0].endswith("…") and font.getlength(lines[0]) <= 100 and lines[1:] == ["foo"]
     name_slot = f.frame.texts["name"]
     font, lines = fit_text(load, "an extremely long name that cannot possibly fit on one line at all", name_slot)
     assert len(lines) == 1 and lines[0].endswith("…") and font.getlength(lines[0]) <= name_slot.width
@@ -90,6 +93,11 @@ def test_frame_validation(tmp_path):
         load_frame(_frame(tmp_path, approved_by=None))
     with pytest.raises(FrameError, match="cannot read"):
         load_frame(_frame(tmp_path, overlay="missing.png"))
+    path = _frame(tmp_path)
+    overlay = tmp_path / "f.png"
+    overlay.write_bytes(overlay.read_bytes()[: overlay.stat().st_size // 2])
+    with pytest.raises(FrameError, match="overlay is not a readable image"):
+        load_frame(path)
     with pytest.raises(FrameError, match="only approved frames"):
         require_approved(load_frame(_frame(tmp_path, status="draft")))
 
@@ -224,7 +232,7 @@ def test_unreadable_or_oversized_art_is_a_frame_error(tmp_path, monkeypatch):
     import argus_mint.frames as frames_mod
 
     f = load_frame(_frame(tmp_path))
-    with pytest.raises(FrameError, match="larger than"):
+    with pytest.raises(FrameError, match="^the render is 64x64"):
         monkeypatch.setattr(frames_mod, "MAX_ART_PIXELS", 63 * 63)
         compose(f, ART)
     monkeypatch.undo()

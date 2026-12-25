@@ -67,6 +67,10 @@ class FakeDarkroom:
                 "final_prompt": final,
                 "expanded_prompt": None,
                 "seed": body["seed"],
+                "negative_prompt": body["negative_prompt"],
+                "checkpoint": {"name": body["checkpoint"], "sha256": "cd" * 32},
+                "sampling": {"guidance": None, **body["sampling"]},
+                "loras": [{**lo, "sha256": "ef" * 32} for lo in body["loras"]],
                 "workflow": f"sdxl+lora{len(body['loras'])}" if body["loras"] else "sdxl",
                 "workflow_sha256": "ab" * 32,
             },  # fmt: skip
@@ -77,8 +81,16 @@ class FakeDarkroom:
         if outcome in ("passed", "review"):
             self.images[rid] = PNG
             record["image"] = {"sha256": hashlib.sha256(PNG).hexdigest()}
-        if self.tamper == "seed":
-            record["request"]["seed"] = body["seed"] + 1
+        request_tampers = {
+            "seed": body["seed"] + 1,
+            "init_image": {"source_sha256": "00" * 32},
+            "negative_prompt": "x",
+            "checkpoint": {"name": "flux/other.safetensors"},
+            "sampling": body["sampling"] | {"steps": 1},
+            "loras": [],
+        }
+        if self.tamper in request_tampers:
+            record["request"][self.tamper] = request_tampers[self.tamper]
         if self.tamper == "image":
             self.images[rid] = b"something else"
         if self.tamper == "no_guard":
@@ -216,6 +228,11 @@ def test_non_safety_outcomes_are_errors(tdoc, outcome, match):
     ("tamper", "match"),
     [
         ("seed", "seed"),
+        ("init_image", "nobody sent"),
+        ("negative_prompt", "different negative prompt"),
+        ("checkpoint", "different checkpoint"),
+        ("sampling", "different sampling"),
+        ("loras", "different LoRAs"),
         ("image", "sha256"),
         ("no_guard", "does not state its enforcing policy"),
         ("no_policy", "does not state its enforcing policy"),
@@ -279,8 +296,8 @@ def test_batch_sends_the_priority_and_shares_the_connection(tdoc):
     c = client(fake, busy_wait=0)
     batch = c.batch()
     assert batch.client is c.client and c.priority is None
-    assert batch.generate(fill(Template.model_validate(tdoc), VALUES, 1)).ok
-    assert c.generate(fill(Template.model_validate(tdoc), VALUES, 2)).ok
+    assert batch.generate(fill(Template.model_validate(tdoc), VALUES, 1)).outcome is Outcome.OK
+    assert c.generate(fill(Template.model_validate(tdoc), VALUES, 2)).outcome is Outcome.OK
     # the 409 retry still runs, and keeps the header
     assert fake.priorities == ["batch", "batch", None]
 
@@ -297,13 +314,23 @@ def test_trigger_words_match_darkroom_assemble_prompt(tdoc):
     req = fill(Template.model_validate(doc), VALUES, 1)
     assert "ranger" in req.prompt and "warrior" in req.prompt
     assert final_prompt(req) == req.prompt + ", MyStyle, sks, rang"
+    # an edge without a word character needs no boundary
+    doc["loras"] = [{"name": "a.safetensors", "weight": 1, "trigger_words": ["<sks>", "style:", "<other>"]}]
+    req = fill(Template.model_validate({**doc, "prompt": "a<sks> {role}, style:ink, {colour} {pose}"}), VALUES, 1)
+    assert final_prompt(req) == req.prompt + ", <other>"
 
 
 @pytest.mark.parametrize(
     "response",
-    [httpx.Response(200, text="<html>bad gateway</html>"), httpx.Response(200, json=["not", "an", "object"])],
+    [
+        httpx.Response(200, text="<html>bad gateway</html>"),
+        httpx.Response(200, json=["not", "an", "object"]),
+        httpx.Response(503),
+    ],
 )
-def test_text_check_turns_a_bad_answer_into_a_darkroom_error(response):
+def test_text_check_turns_a_bad_answer_into_a_darkroom_error(tdoc, response):
     c = DarkroomClient("http://darkroom:8106", client=httpx.Client(transport=httpx.MockTransport(lambda r: response)))
     with pytest.raises(DarkroomError, match="text check"):
         c.check_text("{name} hums")
+    with pytest.raises(DarkroomError, match="text check"):
+        c.preflight(fill(Template.model_validate(tdoc), VALUES, 1))

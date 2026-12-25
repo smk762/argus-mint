@@ -16,6 +16,7 @@ Thumbnails are previews only, never a card's image.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import math
 import os
@@ -31,7 +32,7 @@ from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field
 
 from argus_mint.render import Darklight, RenderError, RenderFailed, render_for_review
-from argus_mint.templates import RenderRequest, Template, TemplateError, fill
+from argus_mint.templates import RenderRequest, Template, TemplateError, fill, fill_for_review
 
 __all__ = ["Library", "LibraryEntry", "LibraryError", "build", "check_entry", "model_slug", "pick_variable_sets"]
 
@@ -185,7 +186,8 @@ class Library:
             tmp.write_bytes(buf.getvalue())
             os.replace(tmp, cached)
         except OSError:
-            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         return buf.getvalue()
 
 
@@ -195,8 +197,12 @@ def check_entry(entry: LibraryEntry, t: Template) -> RenderRequest:
     ``t`` must be approved (``fill`` refuses otherwise). Everything in the request must match
     the entry's except the template hash.
     """
+    return _same_request(entry, t, fill)
+
+
+def _same_request(entry: LibraryEntry, t: Template, fill_fn: Callable[..., RenderRequest]) -> RenderRequest:
     try:
-        req = fill(t, entry.variables, entry.request.seed, entry.model)
+        req = fill_fn(t, entry.variables, entry.request.seed, entry.model)
     except TemplateError as e:
         raise LibraryError(f"library entry {entry.id} doesn't fit template {t.id} v{t.version}: {e}") from e
     ours = req.model_dump(mode="json", exclude={"template_hash"})
@@ -233,7 +239,7 @@ def build(
     sets = pick_variable_sets(t, count, seed)
     path = root / MANIFEST
     manifest = (
-        Manifest.model_validate_json(path.read_text(encoding="utf-8"))
+        Library(root).manifest
         if path.is_file()
         else Manifest(
             template=t.id,
@@ -258,6 +264,11 @@ def build(
             )
     # An entry whose file is gone is rendered again, so it leaves the manifest: no id is listed twice.
     manifest.entries = [e for e in manifest.entries if (root / e.file).is_file()]
+    for e in manifest.entries:  # a draft template may be edited without a new version
+        try:
+            _same_request(e, t, fill_for_review)
+        except LibraryError as err:
+            raise LibraryError(f"{err}: the template changed, so use a new directory") from err
     done = {e.id for e in manifest.entries}
     # Only a safety rejection is final; an error is tried again.
     manifest.failed = [f for f in manifest.failed if f["rejected"]]

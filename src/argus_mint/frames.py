@@ -273,7 +273,10 @@ def load_frame(path: Path) -> LoadedFrame:
             if im.format != "PNG":
                 raise FrameError(f"{path}: overlay must be a PNG, got {im.format}")
             size = im.size
-    except OSError as e:
+            im.load()
+    except FrameError:
+        raise
+    except (OSError, ValueError, SyntaxError, image_mod.DecompressionBombError) as e:
         raise FrameError(f"{path}: overlay is not a readable image: {e}") from e
     for rel, data in fonts.items():
         try:
@@ -415,6 +418,8 @@ def compose(f: LoadedFrame, art: bytes, texts: dict[str, str] | None = None, sty
         if src.width * src.height > MAX_ART_PIXELS:
             raise FrameError(f"the render is {src.width}x{src.height}: larger than any template renders")
         src.load()
+    except FrameError:
+        raise
     except (OSError, ValueError, SyntaxError, image_mod.DecompressionBombError) as e:
         raise FrameError(f"the render is not a readable image: {e}") from e
 
@@ -502,8 +507,8 @@ def fit_text(load: Any, text: str, slot: TextSlot) -> tuple[Any, list[str]]:
     line_h = round((ascent + descent) * slot.line_spacing)
     max_lines = max(1, 1 + (slot.height - ascent - descent) // line_h) if slot.wrap else 1
     kept = lines[:max_lines]
-    kept[-1] = _ellipsize(font, " ".join([kept[-1], *lines[max_lines:]]), slot.width)
-    return font, kept
+    kept[-1] = " ".join([kept[-1], *lines[max_lines:]])
+    return font, [_ellipsize(font, line, slot.width) for line in kept]
 
 
 def _fits(font: Any, lines: list[str], slot: TextSlot) -> bool:

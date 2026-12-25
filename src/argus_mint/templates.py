@@ -221,6 +221,14 @@ class Template(BaseModel):
         stray = [m for m in self.sampling_by_model if m not in allowed]
         if stray:
             raise ValueError(f"sampling_by_model names checkpoints the template doesn't allow: {stray}")
+        families = {family(m) for m in allowed}
+        for name, by_family in (
+            ("sampling_by_family", self.sampling_by_family),
+            ("negative_by_family", self.negative_by_family),
+        ):
+            stray = [f for f in by_family if f not in families]
+            if stray:
+                raise ValueError(f"{name} names families none of the template's checkpoints are in: {stray}")
         return self
 
     @property
@@ -394,6 +402,8 @@ def load_registry(path: Path) -> dict[tuple[str, int], Template]:
     are an error.
     """
     root = Path(path)
+    if not root.is_dir():
+        raise TemplateError(f"{root}: no such directory")
     files = sorted([*root.rglob("*.yaml"), *root.rglob("*.yml")])
     registry: dict[tuple[str, int], Template] = {}
     origin: dict[tuple[str, int], Path] = {}

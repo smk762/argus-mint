@@ -67,10 +67,11 @@ class CaptureError(RuntimeError):
 
 @dataclass
 class Rendered:
-    """What a renderer returns: the PNG, the local files the page loaded, and what rendered it."""
+    """What a renderer returns: the PNG, the sha256 of each local file as the page got it (the page itself
+    included), and what rendered it."""
 
     png: bytes
-    loaded: list[Path] = field(default_factory=list)
+    loaded: dict[Path, str] = field(default_factory=dict)
     versions: dict[str, str] = field(default_factory=dict)  # e.g. {"playwright": "1.65.1", "chromium": "158…"}
 
 
@@ -128,13 +129,13 @@ def _read_checked(path: Path) -> bytes | None:
         return f.read()
 
 
-def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> Callable[[Any], None]:
+def _router(allowed: Sequence[Path], loaded: dict[Path, str], refused: list[str]) -> Callable[[Any], None]:
     """The Playwright route handler: a ``file://`` request for a page asset (``PAGE_ASSETS``) inside
     ``allowed`` is answered with that file.
 
     The path is resolved once; that one path is checked, read once (without following a symlink at any
     component, so a file or directory swapped for one after the check is refused, not followed),
-    recorded in ``loaded``, and its bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
+    recorded in ``loaded`` with its sha256, and its bytes are served (``fulfill(body=…)``): Chromium never reads the request's own path, and nothing
     reopens the file by name. Anything else is recorded in ``refused`` and aborted.
     """
 
@@ -152,7 +153,7 @@ def _router(allowed: Sequence[Path], loaded: list[Path], refused: list[str]) -> 
                     if data is None:  # missing: it fails to load, as it would have from disk
                         r.abort()
                     else:
-                        loaded.append(path)
+                        loaded[path] = sha256_hex(data)
                         r.fulfill(status=200, body=data, content_type=PAGE_ASSETS[path.suffix.lower()])
                     return
         refused.append(url)
@@ -174,7 +175,7 @@ def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path]
         from playwright.sync_api import sync_playwright
     except ImportError:
         raise CaptureError(INSTALL) from None
-    loaded: list[Path] = []
+    loaded: dict[Path, str] = {}
     refused: list[str] = []
     allowed = [html.resolve().parent, *(Path(r).resolve() for r in roots)]
     route = _router(allowed, loaded, refused)
@@ -187,6 +188,8 @@ def playwright_render(html: Path, width: int, height: int, roots: Sequence[Path]
         try:
             ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
             ctx.route("**/*", route)
+            # Playwright's route() never sees a WebSocket.
+            ctx.route_web_socket("**/*", lambda ws: (refused.append(ws.url), ws.close()))
             page = ctx.new_page()
             page.goto(html.resolve().as_uri(), wait_until="load")
             page.evaluate("document.fonts.ready")
@@ -380,13 +383,12 @@ def capture(spec_path: Path, renderer: Renderer | None = None) -> tuple[Path, Pa
     png = _clean_png(out.png, width, height)
 
     rel = partial(_rel, yaml_path)
-    sources = {rel(html): sha256_hex(html.read_bytes())}
-    for f in out.loaded:
+    sources: dict[str, str] = {}
+    for f, digest in out.loaded.items():
         f = f.resolve()
         if not _inside(f, roots):
             raise CaptureError(f"the page loaded {f}, outside {sorted(map(str, roots))}; nothing was written")
-        if f.is_file():
-            sources[rel(f)] = sha256_hex(f.read_bytes())
+        sources[rel(f)] = digest
     header = _header(spec_path, yaml_path, html, sources, spec.get("kit"), out.versions)
     text = _frame_yaml(header, spec["frame"], png_path.name)
 

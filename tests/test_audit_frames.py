@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from argus_cortex.hashing import sha256_hex
 from PIL import Image
 
 from argus_mint.backgrounds import Background
@@ -40,8 +41,12 @@ def _chunks(png: bytes) -> list[bytes]:
 
 
 def renderer(png: bytes | None = None, loaded=()):
+    """A page that loaded itself and ``loaded``."""
+
     def render(html: Path, width: int, height: int):
-        return capture_frame.Rendered(png=png or _png(), loaded=[Path(p) for p in loaded], versions={})
+        return capture_frame.Rendered(
+            png=png or _png(), loaded={Path(p): sha256_hex(Path(p).read_bytes()) for p in (html, *loaded)}, versions={}
+        )
 
     return render
 
@@ -142,13 +147,17 @@ def test_the_route_serves_and_records_the_resolved_file_it_checked(tmp_path):
     (root / "font.ttf").write_bytes(b"font")
     (outside / "wallet").write_text("key")
     (root / "link.ttf").symlink_to(root / "font.ttf")
-    loaded, refused = [], []
+    loaded, refused = {}, []
     route = capture_frame._router([root.resolve()], loaded, refused)
 
     r = _Route((root / "src" / ".." / "link.ttf").as_uri().replace("/src/../", "/src/%2E%2E/"))
     route(r)
     # Chromium is handed the bytes of the file that was checked, and its resolved path is what is recorded
-    assert r.served == b"font" and r.content_type == "font/ttf" and loaded == [(root / "font.ttf").resolve()]
+    assert (
+        r.served == b"font"
+        and r.content_type == "font/ttf"
+        and loaded == {(root / "font.ttf").resolve(): sha256_hex(b"font")}
+    )
     assert r.status == 200
 
     # a symlink inside the root that points out of it is refused, not followed
@@ -183,7 +192,8 @@ def test_a_catalogue_edit_keeps_the_files_mode(tmp_path, template_doc):
     os.chmod(path, 0o604)  # neither mkstemp's 0600 nor what a umask-respecting open() makes
     from datetime import date
 
-    record_decision(path, "approved", by="moderator", today=date(2026, 11, 21), validate=lambda p: None)
+    decided = record_decision(path, "approve", by="moderator", today=date(2026, 11, 21), validate=lambda p: None)
+    assert decided == "approved"
     assert stat.S_IMODE(path.stat().st_mode) == 0o604
 
 
@@ -205,21 +215,26 @@ def test_the_capture_never_serves_a_secret_beside_the_page(tmp_path, name):
     """The page's own directory is allowed, but only for what a page renders: a key or keystore beside it
     is refused (and recorded, so the capture fails), not served into the PNG."""
     (tmp_path / name).write_text("0x" + "11" * 32)
-    loaded, refused = [], []
+    loaded, refused = {}, []
     route = capture_frame._router([tmp_path], loaded, refused)
     r = _Route((tmp_path / name).as_uri())
     route(r)
-    assert r.aborted and r.served is None and loaded == [] and refused == [(tmp_path / name).as_uri()]
+    assert r.aborted and r.served is None and loaded == {} and refused == [(tmp_path / name).as_uri()]
 
 
 @pytest.mark.parametrize("name", ["page.html", "page.css", "font.woff2", "Overlay.PNG", "icon.svg"])
 def test_the_capture_serves_page_assets_inside_its_roots(tmp_path, name):
     (tmp_path / name).write_bytes(b"x")
-    loaded, refused = [], []
+    loaded, refused = {}, []
     route = capture_frame._router([tmp_path], loaded, refused)
     r = _Route((tmp_path / name).as_uri())
     route(r)
-    assert r.served == b"x" and r.status == 200 and loaded == [(tmp_path / name).resolve()] and refused == []
+    assert (
+        r.served == b"x"
+        and r.status == 200
+        and loaded == {(tmp_path / name).resolve(): sha256_hex(b"x")}
+        and refused == []
+    )
 
 
 @pytest.mark.parametrize("swapped", ["fonts/font.woff2", "fonts"])
@@ -241,10 +256,10 @@ def test_a_path_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tm
         return ok
 
     monkeypatch.setattr(capture_frame, "_inside", swap_after_check)
-    loaded, refused = [], []
+    loaded, refused = {}, []
     r = _Route(page.as_uri())
     capture_frame._router([root], loaded, refused)(r)
-    assert r.aborted and r.served is None and loaded == [] and refused == [page.as_uri()]
+    assert r.aborted and r.served is None and loaded == {} and refused == [page.as_uri()]
 
 
 @pytest.mark.parametrize("overlay", ["bad\x00name.png", "loop.png"])

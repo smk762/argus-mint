@@ -63,7 +63,7 @@ class DarkroomError(Exception):
 
 def final_prompt(req: RenderRequest) -> str:
     """The prompt darkroom will send to ComfyUI: the template prompt, then trigger words not
-    already present, comma-separated (darkroom's ``assemble_prompt``, from 0.2.0).
+    already present, comma-separated (darkroom's ``assemble_prompt``, from 0.3.0).
 
     Present means as a whole word or phrase, in any case, in the prompt or the trigger words
     already added: ``sks`` inside ``tasks`` is not the trigger, and ``Foo`` after ``foo`` is the same one.
@@ -79,8 +79,12 @@ def final_prompt(req: RenderRequest) -> str:
 
 
 def _has_phrase(text: str, phrase: str) -> bool:
-    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case."""
-    return re.search(rf"(?<!\w){re.escape(phrase.casefold())}(?!\w)", text.casefold()) is not None
+    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case. An edge is
+    checked only where the phrase has a word character there: ``<sks>`` is in ``a<sks>``."""
+    folded = phrase.casefold()
+    before = r"(?<!\w)" if re.match(r"\w", folded) else ""
+    after = r"(?!\w)" if re.search(r"\w\Z", folded) else ""
+    return re.search(before + re.escape(folded) + after, text.casefold()) is not None
 
 
 def request_body(
@@ -409,11 +413,20 @@ class DarkroomClient:
 
     def preflight(self, req: RenderRequest) -> dict[str, Any]:
         """darkroom's text check alone (no render). ``outcome`` is ``"ok"`` or a refusal."""
-        resp = self.client.post(f"{self.base_url}/preflight", json=self._body(req, for_preflight=True))
-        if resp.status_code == 400:
-            raise DarkroomError(f"darkroom refused the request: {resp.text}")
-        resp.raise_for_status()
-        return resp.json()
+        return self._preflight(self._body(req, for_preflight=True))
+
+    def _preflight(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            resp = self.client.post(f"{self.base_url}/preflight", json=body)
+            if resp.status_code == 400:
+                raise DarkroomError(f"darkroom refused the request: {resp.text}")
+            resp.raise_for_status()
+            verdict = resp.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise DarkroomError(f"darkroom text check failed: {e}") from e
+        if not isinstance(verdict, dict):
+            raise DarkroomError(f"darkroom's text check answered with a {type(verdict).__name__}, not an object")
+        return verdict
 
     def check_text(self, text: str, policy: str | None = None) -> tuple[bool, str]:
         """Screen text (a bio, or a teaser project's prompt or quote) with darkroom's text pre-flight.
@@ -428,16 +441,7 @@ class DarkroomClient:
             "enforcing_policy": policy or self.policy,
             "advisory_policies": list(self.advisory_policies),
         }
-        try:
-            resp = self.client.post(f"{self.base_url}/preflight", json=body)
-            if resp.status_code == 400:
-                raise DarkroomError(f"darkroom refused the request: {resp.text}")
-            resp.raise_for_status()
-            verdict = resp.json()
-        except (httpx.HTTPError, ValueError) as e:
-            raise DarkroomError(f"darkroom text check failed: {e}") from e
-        if not isinstance(verdict, dict):
-            raise DarkroomError(f"darkroom's text check answered with a {type(verdict).__name__}, not an object")
+        verdict = self._preflight(body)
         if verdict.get("outcome") == "ok":
             return True, ""
         refusal = verdict.get("refusal") or {}
@@ -495,6 +499,18 @@ class DarkroomClient:
             return "darkroom rendered a different prompt"
         if r.get("seed") != req.seed:
             return f"darkroom used seed {r.get('seed')}, not {req.seed}"
+        if r.get("negative_prompt") != req.negative:
+            return "darkroom used a different negative prompt"
+        checkpoint = r.get("checkpoint")
+        if not isinstance(checkpoint, dict) or checkpoint.get("name") != req.model:
+            return "darkroom used a different checkpoint"
+        sampling, asked = r.get("sampling"), req.sampling.model_dump() if req.sampling else {}
+        asked |= {"width": req.width, "height": req.height}
+        if not isinstance(sampling, dict) or any(sampling.get(k) != v for k, v in asked.items()):
+            return "darkroom used different sampling settings"
+        used = [(x.get("name"), x.get("weight")) for x in r.get("loras") or [] if isinstance(x, dict)]
+        if used != [(x.name, x.weight) for x in req.loras]:
+            return "darkroom used different LoRAs"
         guard = record.get("guard")
         enforced = guard.get("enforcing_policy") if isinstance(guard, dict) else None
         if enforced is None:
