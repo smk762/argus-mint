@@ -48,13 +48,20 @@ class WordFilter:
     def __init__(self, extra_terms: list[str] | None = None):
         try:
             from better_profanity import Profanity
+            from better_profanity.constants import ALLOWED_CHARACTERS
         except ImportError as e:  # pragma: no cover - depends on the environment
             raise RuntimeError('the word filter needs better-profanity: pip install "argus-mint[server]"') from e
         self._filter = Profanity()
         # better-profanity compares lower-cased words with its list as stored: store ours lower-cased too.
-        terms = [t.strip().lower() for t in extra_terms or [] if t.strip() and not t.strip().startswith("#")]
-        if terms:
-            self._filter.add_censor_words(terms)
+        # It never compares the characters around a word ("acme!"), and add_censor_words doesn't widen how many
+        # words it looks ahead.
+        lines = [" ".join(t.lower().split()) for t in extra_terms or []]
+        terms = {t: t.strip("".join(set(t) - ALLOWED_CHARACTERS)) for t in lines if t and not t.startswith("#")}
+        self._filter.add_censor_words(list(terms.values()))
+        breaks = (sum(c not in ALLOWED_CHARACTERS for c in term) for term in terms.values())
+        self._filter.MAX_NUMBER_COMBINATIONS = max([self._filter.MAX_NUMBER_COMBINATIONS, *breaks])
+        if dead := [line for line in terms if not self.flags(line)]:
+            raise ValueError(f"these blocklist terms can never match: {dead}")
 
     @classmethod
     def from_file(cls, path: Path | None) -> WordFilter:
@@ -62,7 +69,8 @@ class WordFilter:
         return cls(terms)
 
     def flags(self, text: str) -> bool:
-        return bool(text) and self._filter.contains_profanity(re.sub(r"\s+", " ", text))
+        # The trailing space: better-profanity skips a one-letter word that ends the text.
+        return bool(text) and self._filter.contains_profanity(re.sub(r"\s+", " ", text) + " ")
 
 
 def auto_check(

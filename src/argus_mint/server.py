@@ -973,7 +973,7 @@ def create_app(
                     raise HTTPException(409, "darkroom can't render this template: " + "; ".join(problems))
             with lock:
                 try:
-                    # Decide only on what was checked: the parsed file, and its comments (a spoiler may be in one).
+                    # Decide only on what was checked: the hash (a frame's overlay too), and the text with its comments.
                     if loader(path).hash() != obj.hash() or path.read_text(encoding="utf-8", errors="replace") != text:
                         raise CatalogueError("the file changed while it was checked; review it again")
                     record_decision(path, body.decision, by=body.by, today=datetime.now(UTC).date(), validate=loader)

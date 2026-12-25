@@ -274,6 +274,45 @@ def test_owner_must_sign_with_the_cards_wallet(setup, owner):
     assert _owner_review(c, draft_id, owner).status_code == 200
 
 
+def _signed_review(c, draft_id, wallet, message):
+    sig = wallet.sign_message(encode_defunct(text=message)).signature.hex()
+    body = {"role": "owner", "approve": True, "message": message, "signature": sig}
+    return c.post(f"/drafts/{draft_id}/review", json=body)
+
+
+@pytest.mark.parametrize("changed", ["domain", "chain", "statement", "image"])
+def test_the_owner_must_sign_the_very_challenge_that_was_issued(setup, owner, changed):
+    """The owner's own wallet and a live nonce, on a message a page altered before it was signed."""
+    c = setup()
+    d = _create(c, owner).json()
+    message = c.post(f"/drafts/{d['id']}/challenge", json={"approve": True}).json()["message"]
+    old, new = {
+        "domain": ("assay.example wants", "evil.example wants"),
+        "chain": ("Chain ID: 84532", "Chain ID: 1"),
+        "statement": ("Approve the card", "Reject the card"),
+        "image": (d["draft"]["image_sha256"], "0" * 64),
+    }[changed]
+    assert old in message
+    assert _signed_review(c, d["id"], owner, message.replace(old, new)).status_code == 401
+    assert c.get(f"/drafts/{d['id']}").json()["draft"]["reviews"] == []
+
+
+def test_a_stranger_cant_put_their_own_wallet_in_the_challenge(setup, owner):
+    c = setup()
+    draft_id, stranger = _create(c, owner).json()["id"], Account.create()
+    message = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()["message"]
+    r = _signed_review(c, draft_id, stranger, message.replace(owner.address, stranger.address))
+    assert r.status_code == 403 and c.get(f"/drafts/{draft_id}").json()["draft"]["reviews"] == []
+
+
+def test_a_challenge_for_an_image_since_redrawn_is_refused(setup, owner):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    message = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()["message"]
+    assert _edit_as_owner(c, draft_id, owner, {"name": "Someone else"}).status_code == 200
+    assert _signed_review(c, draft_id, owner, message).status_code == 401
+
+
 def test_tokens_and_roles(setup, owner):
     c = setup()
     assert _create(c, owner).status_code == 201
