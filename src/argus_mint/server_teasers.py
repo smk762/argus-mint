@@ -57,7 +57,7 @@ from argus_mint.cards import CardDraft, DraftError, DraftNotFound, DraftStore, I
 from argus_mint.darkroom import DarkroomError
 from argus_mint.frames import FrameError, LoadedFrame
 from argus_mint.identity_check import Scorer, check_identity
-from argus_mint.posting import is_current
+from argus_mint.posting import is_current, teaser_drafts
 from argus_mint.projects import (
     Identity,
     ProjectBundle,
@@ -70,7 +70,7 @@ from argus_mint.projects import (
 from argus_mint.render import RenderError, RenderFailed
 from argus_mint.server_projects import is_id
 from argus_mint.spoilers import SpoilerList
-from argus_mint.teasers import TeaserError, TeaserNotFound, make_teaser
+from argus_mint.teasers import TeaserError, make_teaser
 from argus_mint.wire import (
     BackgroundDecision,
     BackgroundSetList,
@@ -341,8 +341,6 @@ def add_teaser_routes(
                 bundle=b, number=number, frame=lf, background=bg, background_image=bg_image, to=to,
                 renderer=darkroom, spoilers=spoilers, frames=set(table),
             )  # fmt: skip
-        except TeaserNotFound as e:
-            raise HTTPException(404, str(e)) from e
         except TeaserError as e:
             raise HTTPException(409, str(e)) from e
         except RenderError as e:
@@ -416,18 +414,12 @@ def add_teaser_routes(
         ``image_made``: a draft made from these same files is approved (or published). ``posted``:
         a draft of the teaser has a post recorded. ``minted``: a draft of it is published (pinned,
         with metadata and a signed voucher). Those two count any draft of the number, current or
-        not: a post or a voucher that happened stays a fact.
+        not: a post or a voucher that happened stays a fact. A draft whose posts can't be read is
+        still listed, but doesn't count as posted.
         """
         b = bundle(pid)
         links = b.current_teasers()
-        mine: list[tuple[str, CardDraft]] = []
-        for draft_id in drafts.ids():
-            try:
-                d, _a, _i = drafts.load(draft_id)
-            except DraftError:
-                continue
-            if d.kind == "teaser" and d.teaser is not None and d.teaser.project.id == pid:
-                mine.append((draft_id, d))
+        mine = teaser_drafts(drafts, pid)
 
         def approved(table: dict[tuple[str, int], tuple[Any, Path]], key: tuple[str, int]) -> bool:
             found = table.get(key)
@@ -435,27 +427,19 @@ def add_teaser_routes(
 
         items: list[TeaserProgress] = []
         for number, link in sorted((links.teasers if links else {}).items(), key=lambda kv: int(kv[0][1:])):
-            states = []
-            posted = False
-            for draft_id, d in mine:
-                t = d.teaser
-                assert t is not None
-                if t.number != number:
-                    continue
-                current = is_current(t, links)
-                if drafts.posts(draft_id):
-                    posted = True
-                states.append(
-                    TeaserDraftState(
-                        id=draft_id,
-                        status=status_of(draft_id, d),
-                        awaiting=d.awaiting(),  # type: ignore[arg-type]
-                        created_at=d.created_at,
-                        links_version=t.links.version,
-                        background=t.background.id,
-                        current=current,
-                    )  # fmt: skip
+            made = [t for t in mine if t.teaser.number == number]
+            states = [
+                TeaserDraftState(
+                    id=t.id,
+                    status=t.status,  # type: ignore[arg-type]
+                    awaiting=t.draft.awaiting(),  # type: ignore[arg-type]
+                    created_at=t.draft.created_at,
+                    links_version=t.teaser.links.version,
+                    background=t.teaser.background.id,
+                    current=is_current(t.teaser, links),
                 )
+                for t in made
+            ]
             items.append(
                 TeaserProgress(
                     number=number,
@@ -465,7 +449,7 @@ def add_teaser_routes(
                         and approved(b.scenes, link.scene.key)
                         and (link.pose is None or approved(b.poses, link.pose.key)),
                         image_made=any(s.current and s.status in ("approved", "published") for s in states),
-                        posted=posted,
+                        posted=any(t.posts for t in made),
                         minted=any(s.status == "published" for s in states),
                     ),
                     background=link.background,

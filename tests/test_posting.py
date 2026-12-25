@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from argus_mint import cli, merkle, networks
 from argus_mint._codec import keccak256
 from argus_mint.backgrounds import BackgroundStore
-from argus_mint.cards import CardDraft, DraftStore
+from argus_mint.cards import CardDraft, DraftError, DraftStore
 from argus_mint.keys import KEY_ENV
 from argus_mint.metadata import Provenance, TeaserProvenance, canonical, content_hash, teaser_asset_id
 from argus_mint.pin import LocalPinner
@@ -319,6 +319,24 @@ def test_the_tracker_fills_posted_and_minted_from_the_record(mint):
     assert r.status_code == 200, r.text
     assert stages()["minted"] is True
     assert c.get("/posts/ready", headers=POSTER_AUTH).json()["items"][0]["status"] == "published"
+
+
+def test_the_tracker_lists_a_teasers_drafts_newest_first_and_one_whose_posts_cant_be_read(mint):
+    build, root, store, tmp = mint
+    c = build()
+    first, second = teaser(c, root, store, approve=False), teaser(c, root, store, n=2)
+    c.post(f"/drafts/{first['id']}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+
+    def listed():
+        t = c.get(f"/projects/{PID}/tracker").json()["teasers"][0]
+        return [d["id"] for d in t["drafts"]], t["stages"]["posted"]
+
+    assert listed() == ([second["id"], first["id"]], False)  # the review of the older one doesn't move it up
+    (tmp / "drafts" / second["id"] / "posts.json").write_text("{bad")
+    assert listed() == ([second["id"], first["id"]], False)
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 0  # it may be posted already
+    with pytest.raises(DraftError, match="posts can't be read"):
+        export_teasers(teaser_drafts(DraftStore(tmp / "drafts"), PID), (), tmp / "x")
 
 
 # -- publishing (optional, for either kind) ---------------------------------------------------------

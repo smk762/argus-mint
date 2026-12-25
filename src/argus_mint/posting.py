@@ -66,9 +66,9 @@ class AnchorError(ValueError):
 
 
 class TeaserDraft:
-    """A teaser draft as read from the store: its id, record, status, posts and image."""
+    """A teaser draft as read from the store: its id, record, status, posts (None: they can't be read) and image."""
 
-    def __init__(self, draft_id: str, draft: CardDraft, status: str, posts: tuple[Post, ...], image: bytes):
+    def __init__(self, draft_id: str, draft: CardDraft, status: str, posts: tuple[Post, ...] | None, image: bytes):
         self.id, self.draft, self.status, self.posts, self.image = draft_id, draft, status, posts, image
 
     @property
@@ -91,9 +91,15 @@ def teaser_drafts(store: DraftStore, project: str | None = None) -> list[TeaserD
             if d.kind != "teaser" or d.teaser is None or (project is not None and d.teaser.project.id != project):
                 continue
             status = "published" if store.published(draft_id) else d.status
-            out.append(TeaserDraft(draft_id, d, status, store.posts(draft_id), image))
         except DraftError as e:
             log.warning("teaser_draft_unreadable", draft=draft_id, error=str(e))
+            continue
+        try:
+            posts = store.posts(draft_id)
+        except DraftError as e:
+            log.warning("teaser_posts_unreadable", draft=draft_id, error=str(e))
+            posts = None
+        out.append(TeaserDraft(draft_id, d, status, posts, image))
     return sorted(out, key=lambda t: (t.draft.created_at, t.id), reverse=True)
 
 
@@ -258,6 +264,8 @@ def export_record(t: TeaserDraft, anchors: tuple[AnchorRecord, ...], background:
     d, req = t.draft, t.draft.request
     if sha256_hex(t.image) != d.image_sha256:
         raise DraftError(f"draft {t.id}'s image on disk differs from the one reviewed")
+    if t.posts is None:
+        raise DraftError(f"draft {t.id}'s posts can't be read")
     return {
         "format": 1,
         "project": t.teaser.project.id,

@@ -63,7 +63,6 @@ __all__ = [
     "INPAINT_DENOISE",
     "MAX_LORAS",
     "TeaserError",
-    "TeaserNotFound",
     "bake_png",
     "inpaint_request",
     "make_teaser",
@@ -84,10 +83,6 @@ _KEPT_CHUNKS = (b"IHDR", b"PLTE", b"IDAT", b"IEND")  # the critical chunks; ever
 
 class TeaserError(ValueError):
     """A teaser can't be made as asked: a part isn't approved, a spoiler rule holds it, a slot is missing."""
-
-
-class TeaserNotFound(TeaserError):
-    """No such teaser in the project's current teaser links."""
 
 
 # -- the PNG ----------------------------------------------------------------------------------------
@@ -269,7 +264,7 @@ def make_teaser(
 ) -> Made:
     """Make the draft for teaser ``number``. Nothing is posted, pinned or signed.
 
-    Raises :class:`TeaserNotFound`, :class:`TeaserError` (a refusal: something isn't approved,
+    Raises :class:`TeaserError` (a refusal: no such teaser, something isn't approved,
     a spoiler rule matches, a problem stands, the frame can't take the text, darkroom can't
     inpaint), ``RenderError``/``RenderFailed`` from the inpainting, and ``FrameError``.
     """
@@ -277,7 +272,7 @@ def make_teaser(
     if links is None:
         raise TeaserError(f"project {bundle.id} has no approved teaser links; only approved links make teasers")
     if number not in links.teasers:
-        raise TeaserNotFound(f"project {bundle.id} has no teaser {number} in its teaser links v{links.version}")
+        raise TeaserError(f"project {bundle.id} has no teaser {number} in its teaser links v{links.version}")
     link = links.teasers[number]
     found = problems(bundle, frames)
     if found:
