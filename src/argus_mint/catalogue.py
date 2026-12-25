@@ -80,7 +80,7 @@ def record_decision(path: Path, decision: Decision, *, by: str, today: date, val
     text, found = re.subn(
         r"^status:[ \t]*\w+",
         f"status: {new_status}",
-        original,
+        original if original.endswith("\n") else original + "\n",  # _set_key works on whole lines
         count=1,
         flags=re.MULTILINE,
     )
@@ -115,7 +115,7 @@ def record_guard(path: Path, verdicts: list[dict[str, Any]], *, validate: Callab
             doc["guard"] = verdicts
         _replace_validated(path, _json_text(doc), validate)
         return
-    text = _GUARD_BLOCK.sub("", original).rstrip("\n") + "\n"
+    text = _GUARD_BLOCK.sub("", original + "\n").rstrip("\n") + "\n"
     if verdicts:
         text += yaml.safe_dump({"guard": verdicts}, sort_keys=False, allow_unicode=True, width=float("inf"))
     _replace_validated(path, text, validate)

@@ -147,6 +147,17 @@ def test_approved_files_never_change(make):
     assert _save(c, "line", "tide", 2, {**LINE, "text": "Changed."}).status_code == 200
 
 
+def test_a_save_never_replaces_a_file_that_holds_another_item(make):
+    c, _, root = make()
+    _save(c, "line", "tide", 1, LINE)
+    assert _approve(c, "line", "tide", 1).status_code == 200
+    other = (root / "lines" / "tide-v1.yaml").rename(root / "lines" / "other-v1.yaml")
+    before = other.read_text()
+    r = _save(c, "line", "other", 1, LINE)
+    assert r.status_code == 409 and "lines/other-v1.yaml" in r.json()["detail"]
+    assert other.read_text() == before
+
+
 def test_spoiler_holds_approval_by_rule_number(make):
     c, _, _ = make()
     r = _approve(c, "scene", "lamp-room", 1)

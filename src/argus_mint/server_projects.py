@@ -375,6 +375,8 @@ def add_project_routes(
                 path = root / "project.yaml"
             else:
                 path = root / spec.subdir / f"{item_id}-v{version}.{spec.ext}"
+                if path.exists():  # a file's name is the author's choice: this one holds another id or version
+                    raise HTTPException(409, f"{path.relative_to(root)} already holds another file; rename it first")
             if path.exists() and not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{path.relative_to(projects_dir)} is not writable on this server")
             original = path.read_text(encoding="utf-8") if path.exists() else None

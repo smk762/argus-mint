@@ -40,8 +40,10 @@ class Writer:
         self.replies = list(replies)
         self.calls = []
 
-    def write(self, **kw):
-        self.calls.append(kw)
+    def write(self, *, model, system, prompt, temperature, max_tokens):  # ChatWriter's own signature
+        self.calls.append(
+            {"model": model, "system": system, "prompt": prompt, "temperature": temperature, "max_tokens": max_tokens}
+        )
         return self.replies.pop(0)
 
 
@@ -56,11 +58,13 @@ class Guard:
 
 
 def test_name_goes_in_after_the_model_and_never_to_it(bio_doc, template_doc):
-    bt, t = BioTemplate.model_validate(bio_doc), Template.model_validate(template_doc)
+    bt = BioTemplate.model_validate({**bio_doc, "temperature": 0.3, "max_tokens": 77})
+    t = Template.model_validate(template_doc)
     w, g = Writer("  “{Name} strides forth, {name}!”  "), Guard()
     b = write_bio(w, g, bt, VALUES, t, "Hana of the Strait")
     assert b.text == "Hana of the Strait strides forth, Hana of the Strait!"
     assert all("Hana" not in v for call in w.calls for v in map(str, call.values()))  # never sent to the writer
+    assert [w.calls[0][k] for k in ("model", "temperature", "max_tokens")] == ["mistral-nemo", 0.3, 77]
     assert w.calls[0]["system"] == "Fruity flavour text. Call the character {name} only."
     assert w.calls[0]["prompt"] == "Write about {name}, a ranger with none heraldry, standing."
     assert g.seen == ["{name} strides forth, {name}!"]  # screened with the token, not the name

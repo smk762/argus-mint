@@ -353,7 +353,8 @@ class Line(_Reviewed):
     """A quote, as the author wrote it.
 
     ``text`` is verbatim from the source and never edited; ``published`` is what goes on the
-    image (typos fixed, nothing else), and defaults to ``text``. No model ever writes or sees it.
+    image (typos fixed, nothing else), and defaults to ``text``. No model writes it or
+    renders from it; only SingGuard reads it, for the safety check.
     """
 
     project: str = Field(pattern=_ID_PATTERN)

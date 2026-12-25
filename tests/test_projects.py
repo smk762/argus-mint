@@ -267,6 +267,9 @@ def test_no_spoiler_file_means_no_rules_but_a_missing_one_is_an_error(tmp_path: 
     assert load_spoilers(None).hits("anything") == []
     with pytest.raises(SpoilerError):
         load_spoilers(tmp_path / "nope.txt")
+    (tmp_path / "latin-1.txt").write_bytes("café secret\n".encode("latin-1"))
+    with pytest.raises(SpoilerError, match="isn't UTF-8"):
+        load_spoilers(tmp_path / "latin-1.txt")
 
 
 # -- teaser links are reviewed; SingGuard verdicts live in each file -------------------------------
