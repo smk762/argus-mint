@@ -491,7 +491,7 @@ def judge(
     score = means.get(metric)
     scored = isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(score)
     score = float(score) if scored else None
-    reasons = [str(x) for x in verdict.get("reasons") or []]
+    reasons = []
     if not proof_passed:
         reasons.append("proof's verdict didn't pass")
     if pending:
@@ -502,9 +502,8 @@ def judge(
         reasons.append(f"{metric} {score:.3f} is under min_score {min_score}")
     if metric == "likeness" and min_score is None:
         reasons.append("likeness doesn't count in proof's verdict: the identity needs a min_score")
-    passed = proof_passed and not pending and score is not None
-    passed = passed and (min_score is None or score >= min_score) and not (metric == "likeness" and min_score is None)
-    return passed, proof_passed, pending, score, reasons
+    proofs_own = [str(x) for x in verdict.get("reasons") or []]
+    return not reasons, proof_passed, pending, score, proofs_own + reasons
 
 
 # -- running a step ----------------------------------------------------------------------------------
