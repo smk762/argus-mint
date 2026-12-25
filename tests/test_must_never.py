@@ -207,7 +207,7 @@ def _users(dockerfile: str) -> list[str]:
     return [args.split()[0] for keyword, args in _final_stage(dockerfile) if keyword == "USER" and args]
 
 
-WRITABLE = ("/app/templates", "/app/frames", "/app/bios", "/app/projects", "/app/library", "/app/training")
+WRITABLE = ("/app/templates", "/app/frames", "/app/bios", "/app/projects", "/app/library")
 
 
 def _is_mint(owner: str) -> bool:
@@ -237,7 +237,7 @@ def _under(p: str, parent: str) -> bool:
 
 def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfile-user-copy local uid/gid/home check
     """Why an image built from ``dockerfile`` would run as root, or its user couldn't write what the
-    service writes (the reviewed files, library/ and training/ under /app, and /data), or could write
+    service writes (the reviewed files, library/ under /app, and /data), or could write
     more (/app itself, where the code and gpu-tenant.yaml are). Only the final build stage counts.
     Ownership comes from ``chown`` in a RUN (each command of a ``&&``, ``||``, ``;`` or ``|`` chain)
     and from ``COPY/ADD --chown``; relative paths resolve against the WORKDIR in force."""
@@ -298,7 +298,7 @@ def _unprivileged_problems(dockerfile: str) -> list[str]:  # nosemgrep: dockerfi
 def test_the_image_runs_unprivileged():
     """The service image ends on a non-root USER, and that user owns what the service writes:
     the reviewed files under /app (reviews and guard verdicts go into them), its
-    library/ and training/, and /data; never /app itself."""
+    library/, and /data; never /app itself."""
     assert _unprivileged_problems((ROOT / "Dockerfile").read_text()) == []
 
 
@@ -348,7 +348,7 @@ COPY . .
 RUN useradd --uid 1000 --gid 1000 --create-home --home-dir /home/mint mint \\
     && mkdir -p /data && chown mint:mint /data \\
     && chown -R mint:mint /app/templates /app/frames /app/bios \\
-       /app/projects /app/library /app/training
+       /app/projects /app/library
 USER mint
 VOLUME /data
 CMD ["argus-mint", "serve"]
@@ -387,7 +387,7 @@ CMD ["argus-mint", "serve"]
         # only the final stage ships: a builder stage's chown and USER don't count
         (
             "FROM python:3.12-slim AS build\nRUN chown -R mint:mint /app/templates /app/frames /app/bios "
-            "/app/projects /app/library /app/training /data\nUSER mint\n"
+            "/app/projects /app/library /data\nUSER mint\n"
             + GOOD.replace("chown -R mint:mint /app/templates", "chown -R root /app/templates"),
             "/app/templates isn't chowned",
         ),

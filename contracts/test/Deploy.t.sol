@@ -26,14 +26,21 @@ contract DeployTest is Test {
         c.minter = makeAddr("minter");
         c.committer = makeAddr("committer");
         c.cardName = "Realms Cards";
+        c.royaltyReceiver = makeAddr("royalty");
+        c.royaltyBps = 250;
         Deploy.Deployed memory d = script.deploy(c);
         assertTrue(d.card.hasRole(d.card.DEFAULT_ADMIN_ROLE(), c.admin));
         assertTrue(d.card.hasRole(d.card.SIGNER_ROLE(), c.signer));
         assertTrue(d.card.hasRole(d.card.METADATA_ROLE(), c.metadataOperator));
+        assertTrue(d.deed.hasRole(d.deed.DEFAULT_ADMIN_ROLE(), c.admin));
+        assertTrue(d.ledger.hasRole(d.ledger.DEFAULT_ADMIN_ROLE(), c.admin));
         assertTrue(d.deed.hasRole(d.deed.MINTER_ROLE(), c.minter));
         assertTrue(d.ledger.hasRole(d.ledger.COMMITTER_ROLE(), c.committer));
         assertFalse(d.card.hasRole(d.card.SIGNER_ROLE(), c.admin));
         assertEq(d.card.name(), "Realms Cards");
+        (address receiver, uint256 amount) = d.card.royaltyInfo(1, 10_000);
+        assertEq(receiver, c.royaltyReceiver);
+        assertEq(amount, 250);
     }
 
     function test_runBroadcasts() public {

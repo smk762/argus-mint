@@ -33,7 +33,7 @@ dist
 **/.netrc
 .claude
 .cursor
-# Local data and caches the service makes at run time (library/ and training/ are made empty in the image).
+# Local data and caches the service makes at run time (library/ is made empty in the image).
 library
 training
 backgrounds

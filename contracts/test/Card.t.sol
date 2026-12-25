@@ -288,6 +288,22 @@ contract CardTest is Test {
         assertEq(amount, 0);
     }
 
+    function test_setDefaultRoyalty() public {
+        address other = makeAddr("other");
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, metadataOp, card.DEFAULT_ADMIN_ROLE()
+            )
+        );
+        vm.prank(metadataOp);
+        card.setDefaultRoyalty(other, 500);
+        vm.prank(admin);
+        card.setDefaultRoyalty(other, 500);
+        (address receiver, uint256 amount) = card.royaltyInfo(1, 10_000);
+        assertEq(receiver, other);
+        assertEq(amount, 500);
+    }
+
     function test_noRoyaltyByDefault() public {
         Card c = new Card("X", "X", "", admin, signer, metadataOp, address(0), 0);
         (, uint256 amount) = c.royaltyInfo(1, 10_000);
