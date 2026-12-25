@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Changed
 
+- CI checks the branch rules: PRs into `dev`, and `main` following `dev` (`.github/workflows/branch-rules.yml`).
 - Wire 1.23: `ReviewRequest.image_sha256` (optional) names the image the reviewer was shown, and the decision is refused (409) if the card was redrawn since. `TextEdit.name` can't be empty. `SaveProjectFile.doc` is typed as an object in the schema again.
 - `GET /posts/ready` leaves out an approved teaser that is superseded, was made from a file since retired or a project version since replaced, or matches a spoiler rule (the file is read on each request). It used to list them.
 - Teaser links are approved only when each frame they name is approved, as drafting from them already required.
