@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
 
 import argus_mint
+from argus_mint import wire
 from argus_mint.cards import CardDraft, DraftError, DraftStore
 from argus_mint.pin import LocalPinner
 from argus_mint.render import GenResult
@@ -111,7 +113,7 @@ def test_health_and_catalogue(setup):
     c = setup()
     h = c.get("/health").json()
     assert c.get("/templates").json()[0]["combinations"] == 8 and c.get("/templates").json()[0]["file"] == "t.yaml"
-    assert h["wire_version"] == "1.22" and h["chain_id"] == 84532 and h["card"] == CARD
+    assert h["wire_version"] == "1.23" and h["chain_id"] == 84532 and h["card"] == CARD
     assert all(
         v
         for k, v in h["capabilities"].items()
@@ -1074,3 +1076,102 @@ def test_card_draft_schema_encodes_kind_invariants():
     assert rules[0]["then"]["properties"]["asset_id"] == {"type": "null"}
     assert {"asset_id", "consumer"} <= set(rules[1]["then"]["required"])
     assert rules[1]["then"]["properties"]["teaser"] == {"type": "null"}
+
+
+def _moderate(c, draft_id, **over):
+    body = {"role": "moderator", "approve": True, "by": "mod"} | over
+    return c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH)
+
+
+def test_a_moderators_decision_on_an_image_since_redrawn_is_refused(setup, owner):
+    """Must never: a decision counts for an image its reviewer wasn't shown."""
+    c = setup()
+    d = _create(c, owner).json()
+    draft_id, seen = d["id"], d["draft"]["image_sha256"]
+    assert _edit_as_owner(c, draft_id, owner, {"name": "Someone else"}).status_code == 200
+    r = _moderate(c, draft_id, image_sha256=seen)
+    assert r.status_code == 409 and "redrawn" in r.json()["detail"]
+    now = c.get(f"/drafts/{draft_id}").json()
+    assert now["draft"]["reviews"] == [] and now["awaiting"] == ["moderator", "owner"]
+    assert _moderate(c, draft_id, image_sha256=now["draft"]["image_sha256"]).json()["awaiting"] == ["owner"]
+    assert _moderate(c, draft_id, image_sha256="not-a-hash").status_code == 422
+
+
+@pytest.mark.parametrize("action", ["review", "edit"])
+def test_an_owners_signature_never_moves_to_an_image_drawn_while_it_was_checked(setup, owner, monkeypatch, action):
+    """Must never: a signed owner decision or edit lands on another image than the one signed for."""
+    from argus_mint import server
+
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    real, redrawn = server.siwe.verify, []
+
+    def verify(*a, **kw):
+        if not redrawn:  # another edit lands between this request's check and its lock
+            redrawn.append(None)
+            redrawn[0] = _edit_as_owner(c, draft_id, owner, {"name": "Drawn in between"})
+        return real(*a, **kw)
+
+    monkeypatch.setattr(server.siwe, "verify", verify)
+    if action == "review":
+        r = _owner_review(c, draft_id, owner)
+    else:
+        r = _edit_as_owner(c, draft_id, owner, {"name": "Signed for the first image"})
+    assert redrawn[0].status_code == 200, redrawn[0].text
+    assert r.status_code == 409 and "redrawn" in r.json()["detail"]
+    d = c.get(f"/drafts/{draft_id}").json()["draft"]
+    assert d["name"] == "Drawn in between" and d["reviews"] == []
+
+
+def test_a_slow_pin_holds_up_only_its_own_draft(setup, owner, monkeypatch):
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    _moderate(c, draft_id)
+    assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
+    during: dict[str, int] = {}
+    pin = LocalPinner.pin_bytes
+
+    def others():
+        during["create"] = _create(c, owner, asset="unit-18").status_code
+        during["publish"] = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code
+        during["edit"] = _edit_as_owner(c, draft_id, owner, {"name": "Too late"}).status_code
+        during["review"] = _moderate(c, draft_id, approve=False).status_code
+
+    def slow(self, data, name):
+        if not during:
+            during["started"] = 1
+            t = threading.Thread(target=others, daemon=True)
+            t.start()
+            t.join(timeout=10)  # they would wait for this pin if it held the drafts lock
+            during["waited"] = t.is_alive()
+        return pin(self, data, name)
+
+    monkeypatch.setattr(LocalPinner, "pin_bytes", slow)
+    r = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["status"] == "published", r.text
+    assert during == {"started": 1, "create": 201, "publish": 409, "edit": 409, "review": 409, "waited": False}
+
+
+def test_a_failed_pin_leaves_the_draft_open_to_publish_again(setup, owner, monkeypatch):
+    from argus_mint.pin import PinError
+
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    _moderate(c, draft_id)
+    _owner_review(c, draft_id, owner)
+    with monkeypatch.context() as m:
+        m.setattr(LocalPinner, "pin_bytes", lambda *a: (_ for _ in ()).throw(PinError("node down")))
+        assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 502
+    assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 200
+
+
+def test_wire_schema_keeps_the_saved_file_an_object_and_a_name_non_empty(setup, owner):
+    doc = wire.SaveProjectFile.model_json_schema()["properties"]["doc"]
+    assert doc["type"] == "object" and doc["title"] == "Doc"
+    assert {"required": ["guard"]} in doc["not"]["anyOf"]
+    for model in (wire.TextEdit, wire.EditTextRequest):
+        assert model.model_json_schema()["properties"]["name"]["anyOf"][0]["minLength"] == 1
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    body = {"action": "edit", "edit": {"name": ""}}
+    assert c.post(f"/drafts/{draft_id}/challenge", json=body).status_code == 422

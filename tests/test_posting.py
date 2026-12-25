@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -238,11 +239,72 @@ def test_ready_lists_approved_teasers_newest_first_and_marks_the_posted_ones(min
     assert c.get("/posts/ready", headers=AUTH, params={"project": "nope"}).json()["total"] == 0
     assert c.get("/posts/ready", headers=POSTER_AUTH, params={"project": "../x"}).status_code == 422
 
-    links = root / "teasers" / f"{PID}-v1.json"  # T1 now names another line: the old draft isn't current
+    links = root / "teasers" / f"{PID}-v1.json"  # T1 now names another line: the old draft isn't offered
     doc = json.loads(links.read_text())
     doc["teasers"]["T1"]["line"] = {"id": "nope", "version": 1}
     links.write_text(json.dumps(doc))
-    assert [x["current"] for x in c.get("/posts/ready", headers=POSTER_AUTH).json()["items"]] == [True, False]
+    ready = c.get("/posts/ready", headers=POSTER_AUTH).json()
+    assert ready["total"] == 1 and [(x["id"], x["current"]) for x in ready["items"]] == [(second["id"], True)]
+
+
+@pytest.mark.parametrize("kind", ["project", "line", "identity", "scene", "frame"])
+def test_an_approved_teaser_is_not_offered_once_a_file_it_was_made_from_is_retired(mint, kind):
+    """Must never: an approved draft is offered for posting after a file it was made from is retired."""
+    build, root, store, tmp_path = mint
+    c = build()
+    d = teaser(c, root, store)["draft"]
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 1
+    if kind == "frame":
+        url = f"/frames/{d['frame']['id']}/{d['frame']['version']}/review"
+    else:
+        ref = d["teaser"][kind]
+        url = f"/projects/{PID}/files/{kind}/{ref['id']}/{ref['version']}/review"
+    r = c.post(url, json={"decision": "retire", "by": "m"}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
+
+
+def test_an_approved_teaser_is_not_offered_once_a_spoiler_rule_matches_it(mint):
+    """Must never: an approved draft is offered for posting while a spoiler rule added since matches it."""
+    build, root, store, tmp_path = mint
+    d = teaser(build(), root, store)["draft"]
+    rules = tmp_path / "spoilers.txt"
+    rules.write_text("a phrase nothing here says\n")
+    assert build(spoilers=rules).get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 1
+    rules.write_text(" ".join(d["texts"]["quote"].split()[:4]) + "\n")
+    assert build(spoilers=rules).get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
+
+
+def test_a_spoiler_rule_added_while_the_server_runs_holds_an_approved_teaser(mint):
+    """Must never: a new rule waits for a restart before it holds a teaser, or an unreadable list holds nothing."""
+    build, root, store, tmp_path = mint
+    rules = tmp_path / "spoilers.txt"
+    rules.write_text("a phrase nothing here says\n")
+    c = build(spoilers=rules)
+    d = teaser(c, root, store)["draft"]
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json()["total"] == 1
+    rules.write_text(" ".join(d["texts"]["quote"].split()[:4]) + "\n")
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
+    for broken in (b"re:(", b"\xff"):
+        rules.write_bytes(broken)
+        assert c.get("/posts/ready", headers=POSTER_AUTH).status_code == 503
+    rules.unlink()
+    assert c.get("/posts/ready", headers=POSTER_AUTH).status_code == 503
+
+
+def test_an_approved_teaser_is_not_offered_again_once_a_newer_project_version_is_approved(mint):
+    """Must never: retiring a project stops holding its teasers when project.yaml is replaced by the next version."""
+    build, root, store, _ = mint
+    c = build()
+    teaser(c, root, store)
+    r = c.post(f"/projects/{PID}/files/project/{PID}/1/review", json={"decision": "retire", "by": "m"}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    f = root / "project.yaml"
+    text = re.sub(r"^version: 1\b", "version: 2", f.read_text(), flags=re.MULTILINE)
+    f.write_text(re.sub(r"^status: retired\b", "status: approved", text, flags=re.MULTILINE))
+    now = c.get(f"/projects/{PID}", headers=AUTH).json()
+    assert '"version": 2' in json.dumps(now) and "retired" not in f.read_text().split("title:")[0]
+    assert c.get("/posts/ready", headers=POSTER_AUTH).json() == {"items": [], "total": 0}
 
 
 def test_the_tracker_fills_posted_and_minted_from_the_record(mint):

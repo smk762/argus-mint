@@ -6,6 +6,9 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Changed
 
+- Wire 1.23: `ReviewRequest.image_sha256` (optional) names the image the reviewer was shown, and the decision is refused (409) if the card was redrawn since. `TextEdit.name` can't be empty. `SaveProjectFile.doc` is typed as an object in the schema again.
+- `GET /posts/ready` leaves out an approved teaser that is superseded, was made from a file since retired or a project version since replaced, or matches a spoiler rule (the file is read on each request). It used to list them.
+- Teaser links are approved only when each frame they name is approved, as drafting from them already required.
 - Wire 1.22: `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard` at runtime; `PoseUse.area` has a non-negative origin and a positive size; `Tint.strength` and `SlotBackground.opacity` are 0 to 1 in the schema; `CreateDraft.library` leaves `loras` empty.
 - Wire 1.21: `CreateDraft.asset_id` is `0x` plus 64 hex digits; a moderator `ReviewRequest` requires a non-empty `by`; `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard`.
 - `GET /projects` without the moderator token leaves out draft projects. `GET /projects/{id}` without the moderator token leaves out draft files, omits a consented reference's `subject` and `release_sha256`, and returns empty `checks.problems`. The moderator token still returns every project and every file as stored.
@@ -13,6 +16,12 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- An owner's signed review or edit is refused if the card was redrawn while the signature was being checked.
+- Publishing pins outside the drafts lock, so a slow IPFS node no longer stalls other drafts. The draft being published refuses reviews and edits meanwhile.
+- A library that couldn't be read is read again on the next request, even if its manifest keeps the same modification time.
+- A training try that recovers a forge run whose start answer was lost checks it by the config it was started with, and no longer rewrites that config.
+- The `argus-mint` command without the `cli` extra says which extra to install.
+- `DraftStore.add_post` refuses a draft that doesn't exist, and `posts` reports an unreadable `posts.json` as a `DraftError`.
 - `_validate_recipient` refuses a value that is not `0x` followed by 40 hex digits, including a 32-byte hash and an unprefixed address.
 - Training clients keep a JSON error body when it has no `detail`, and `_maybe` records the HTTP status on the error.
 - `docs/api.md` and `docs/review.md` say an unpublished framed card may be edited, including one already approved.

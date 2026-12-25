@@ -579,6 +579,20 @@ def test_a_run_whose_start_answer_was_lost_is_followed_not_started_again(world):
     assert v["record"]["lora"]["forge_run"] == "forge-1"
 
 
+def test_a_run_whose_start_answer_was_lost_is_checked_by_the_config_it_was_started_with(world):
+    _, _, exports, _ = world
+    forge = FakeForge(exports)
+    c, _sib, _ = make(world, forge=forge)
+    for s in STEPS[:3]:
+        step(c, s)
+    forge.lose_answer = True
+    first = step(c, "train", expect="failed")["record"]["runs"][-1]["sibling"]
+    v = step(c, "train")
+    assert [k for k, _ in forge.calls].count("config") == 1  # the started run's files aren't written over
+    second = v["record"]["runs"][-1]["sibling"]
+    assert second == first | {"forge_run": "forge-1"}  # and a third try could check it too
+
+
 def test_train_refuses_a_run_that_doesnt_name_its_export(world):
     _, _, exports, loras = world
     forge = FakeForge(exports)

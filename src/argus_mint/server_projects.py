@@ -140,6 +140,7 @@ def add_project_routes(
     require_token: Callable[[str | None], None],
     lock: threading.Lock,
     frame_keys: Callable[[], set[tuple[str, int]]],
+    approved_frames: Callable[[], set[tuple[str, int]]],
     consent_dir: Path | None = None,
     vouch: Callable[[str, Identity], str | None] | None = None,
 ) -> Callable[[str, str, str, int, dict[str, Any]], SavedProjectFile]:
@@ -424,6 +425,7 @@ def add_project_routes(
                 wrong = teaser_problems(b, obj)
                 if wrong:
                     raise HTTPException(409, "the teaser links have problems: " + "; ".join(wrong))
+                usable = approved_frames()  # a draft needs its frame approved too
                 unapproved = sorted(
                     {
                         f"{k} {ref.id} v{ref.version}"
@@ -435,6 +437,11 @@ def add_project_routes(
                             *((("pose", t.pose, b.poses),) if t.pose is not None else ()),
                         )  # fmt: skip
                         if ref.key not in tab or tab[ref.key][0].status != "approved"
+                    }
+                    | {
+                        f"frame {t.frame.id} v{t.frame.version}"
+                        for t in obj.teasers.values()
+                        if t.frame.key not in usable
                     }
                 )
                 if unapproved:

@@ -1843,6 +1843,7 @@
           "anyOf": [
             {
               "maxLength": 120,
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -2467,7 +2468,7 @@
           "type": "object"
         },
         "wire_version": {
-          "default": "1.22",
+          "default": "1.23",
           "title": "Wire Version",
           "type": "string"
         }
@@ -3560,7 +3561,7 @@
     },
     "ReadyTeaser": {
       "additionalProperties": false,
-      "description": "One approved teaser, as GET /posts/ready lists it for a poster (argus-herald).\n\n``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to\n``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.\n``current`` is false for a draft made from another line, identity or scene than the\nproject's current teaser links name for that number (a newer draft supersedes it).",
+      "description": "One approved teaser, as GET /posts/ready lists it for a poster (argus-herald).\n\n``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to\n``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.\n``current`` is always true: a draft made from another line, identity or scene than the\nproject's current teaser links name for that number (a newer draft supersedes it) isn't listed.",
       "properties": {
         "alt": {
           "title": "Alt",
@@ -3911,7 +3912,7 @@
     },
     "ReviewRequest": {
       "additionalProperties": false,
-      "description": "POST /drafts/{id}/review.\n\nThe moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the\nsigned challenge (``message`` + ``signature``) \u2014 their address is recovered from the\nsigned message.",
+      "description": "POST /drafts/{id}/review.\n\nThe moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the\nsigned challenge (``message`` + ``signature``) \u2014 their address is recovered from the\nsigned message.\n\n``image_sha256`` is the image the reviewer looked at (``draft.image_sha256`` as they were\nshown it). When given, the decision is refused (409) if the card has been redrawn since. An\nowner's challenge already names its image, so only the moderator needs it.",
       "else": {
         "properties": {
           "by": {
@@ -3951,6 +3952,19 @@
           ],
           "default": null,
           "title": "By"
+        },
+        "image_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Sha256"
         },
         "message": {
           "anyOf": [
@@ -4379,6 +4393,7 @@
       "description": "POST /projects/{id}/files/{kind}/{item}/{version}: write a draft file.\n\n``doc`` is the file's content without ``status``, ``approved_by`` or ``approved_at``: a saved\nfile is always a draft, and ``guard`` is written by the server alone. An approved or\nretired file never changes; save a new version.",
       "properties": {
         "doc": {
+          "additionalProperties": true,
           "not": {
             "anyOf": [
               {
@@ -4402,7 +4417,9 @@
                 ]
               }
             ]
-          }
+          },
+          "title": "Doc",
+          "type": "object"
         }
       },
       "required": [
@@ -5359,6 +5376,7 @@
           "anyOf": [
             {
               "maxLength": 120,
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -5721,5 +5739,5 @@
       "type": "object"
     }
   },
-  "title": "argus-mint wire 1.22"
+  "title": "argus-mint wire 1.23"
 }

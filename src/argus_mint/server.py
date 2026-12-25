@@ -337,6 +337,7 @@ def create_app(
     net = networks.get(cfg.network)
     store = DraftStore(cfg.drafts_dir)
     lock = threading.Lock()  # one writer at a time over the drafts directory
+    publishing: set[str] = set()  # drafts being pinned, which happens outside the lock; read and added to under it
     challenges = _Challenges()
     darkroom = darkroom or (DarkroomClient(cfg.darkroom_url, policy=cfg.policy) if cfg.darkroom_url else None)
     writer = writer or (
@@ -535,7 +536,7 @@ def create_app(
                 lib_cache["lib"] = Library.maybe(cfg.library_dir)
             except LibraryError as e:
                 log.warning("library_unreadable", error=str(e))
-                lib_cache["lib"] = None
+                lib_cache["lib"], mtime = None, None  # not a reading of this manifest: the next request tries again
             lib_cache["mtime"] = mtime
         return lib_cache["lib"]
 
@@ -837,16 +838,28 @@ def create_app(
             return auto_review(d, image, word_filter(), identity=identity, approve=cfg.auto_moderate)
         return auto_review(d, image, word_filter()) if cfg.auto_moderate else d
 
+    def not_publishing(draft_id: str) -> None:
+        """Refuse a change to a draft whose images are being pinned (the caller holds the lock)."""
+        if draft_id in publishing:
+            raise DraftError("this draft is being published")
+
+    def same_image(d: CardDraft, seen: str | None) -> None:
+        """Refuse a decision about another image than the draft's now (the caller holds the lock)."""
+        if seen is not None and seen != d.image_sha256:
+            raise DraftError("the card was redrawn since that image was shown: look at the new one and decide again")
+
     @app.post("/drafts/{draft_id}/edit")
     def post_edit(draft_id: str, body: EditTextRequest) -> DraftDetail:
         """The owner changes the card's text or style; it is redrawn and reviewed again."""
         edit = TextEdit(name=body.name, bio=body.bio, texts=body.texts, style=body.style)
-        by = _verify_owner(draft_id, body.message, body.signature, f"edit:{_edit_hash(edit)}")
+        by, signed_image = _verify_owner(draft_id, body.message, body.signature, f"edit:{_edit_hash(edit)}")
         with lock:
             try:
                 d, art, _image = store.load(draft_id)
                 if store.published(draft_id):
                     raise DraftError("a published card can't be edited")
+                not_publishing(draft_id)
+                same_image(d, signed_image)
                 if d.frame is None:
                     raise DraftError("only a framed card has text to edit")
                 lf = frames().get((d.frame.id, d.frame.version))
@@ -871,14 +884,19 @@ def create_app(
             require_token(authorization)
             if not body.by:
                 raise HTTPException(422, "the moderator's review needs `by` (their name or id)")
-            by = body.by
+            by, signed_image = body.by, None
         else:
-            by = _verify_owner(draft_id, body.message, body.signature, "approve" if body.approve else "reject")
+            by, signed_image = _verify_owner(
+                draft_id, body.message, body.signature, "approve" if body.approve else "reject"
+            )
         with lock:
             try:
                 d, _art, image = store.load(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
+                not_publishing(draft_id)
+                same_image(d, signed_image)
+                same_image(d, body.image_sha256)
                 if sha256_hex(image) != d.image_sha256:
                     raise DraftError("the card image on disk differs from the one rendered for this draft")
                 d = review(d, role=body.role, approve=body.approve, by=by, note=body.note)
@@ -889,8 +907,9 @@ def create_app(
                 raise HTTPException(409, str(e)) from e
         return detail(draft_id)
 
-    def _verify_owner(draft_id: str, message: str | None, signature: str | None, purpose: str) -> str:
-        """Check a signed owner challenge for ``purpose`` on this draft's current image; return the address."""
+    def _verify_owner(draft_id: str, message: str | None, signature: str | None, purpose: str) -> tuple[str, str]:
+        """Check a signed owner challenge for ``purpose`` on this draft's current image; return the address
+        and the image's sha256. This runs outside the lock: the caller checks the image again inside it."""
         if not cfg.siwe_domain:
             raise HTTPException(503, "owner actions are off: no SIWE domain is configured")
         if not message or not signature:
@@ -922,7 +941,7 @@ def create_app(
             raise HTTPException(401, "the signed message is not the challenge that was issued")
         if to_checksum_address(msg.address) != to_checksum_address(d.to):
             raise HTTPException(403, "only the wallet the card is minted to can act as the owner")
-        return msg.address
+        return msg.address, image_sha
 
     @app.post("/drafts/{draft_id}/publish")
     def post_publish(
@@ -939,14 +958,23 @@ def create_app(
             with lock:
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
+                not_publishing(draft_id)
                 d, art, image = store.load(draft_id)
                 if d.renderer == "placeholder":
                     raise DraftError("this draft has placeholder art and can't be published")
+                publishing.add(draft_id)
+            # Pinned outside the lock, so a slow IPFS node holds up this draft alone.
+            try:
                 result = publish(
                     d, art, image, pinner=pinner, signer=signer_now, chain_id=net.chain_id, card=cfg.card,
                     price=body.price, deadline=body.deadline, ttl=cfg.voucher_ttl,
                 )  # fmt: skip
-                store.save_published(draft_id, result)
+                with lock:
+                    if store.load(draft_id) != (d, art, image):  # changed on disk, by something but this server
+                        raise DraftError("the draft changed while it was being published")
+                    store.save_published(draft_id, result)
+            finally:
+                publishing.discard(draft_id)
         except DraftNotFound as e:
             raise HTTPException(404, str(e)) from e
         except DraftError as e:  # NotApproved included
@@ -1107,6 +1135,7 @@ def create_app(
         require_token=require_token,
         lock=lock,
         frame_keys=lambda: set(frames()),
+        approved_frames=lambda: {k for k, f in frames().items() if f.frame.status == "approved"},
         consent_dir=cfg.consent_dir,
         vouch=lambda pid, identity: vouch_box["vouch"](pid, identity),
     )
@@ -1136,7 +1165,15 @@ def create_app(
         detail=detail,
         status_of=status_of,
     )
-    add_post_routes(app, drafts=store, projects_dir=cfg.projects_dir, require_poster=require_poster, lock=lock)
+    add_post_routes(
+        app,
+        drafts=store,
+        projects_dir=cfg.projects_dir,
+        spoilers=lambda: load_spoilers(cfg.spoilers),
+        frames=frames,
+        require_poster=require_poster,
+        lock=lock,
+    )
     return app
 
 

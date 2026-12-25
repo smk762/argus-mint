@@ -645,11 +645,13 @@ class DraftStore:
             return ()
         try:
             return tuple(Post.model_validate(p) for p in json.loads(f.read_text(encoding="utf-8"))["posts"])
-        except (ValueError, KeyError, TypeError, ValidationError) as e:
+        except (OSError, ValueError, KeyError, TypeError, ValidationError) as e:
             raise DraftError(f"{f}: {e}") from e
 
     def add_post(self, draft_id: str, post: Post) -> tuple[Post, ...]:
         """Append ``post`` (the caller holds the drafts lock). Returns every post of the draft."""
+        if not self.exists(draft_id):  # a post only ever belongs to a draft
+            raise DraftNotFound(f"no draft {draft_id}")
         posts = (*self.posts(draft_id), post)
         doc = {"posts": [p.model_dump(mode="json") for p in posts]}
         write_atomic(self.path(draft_id) / POSTS_FILE, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")

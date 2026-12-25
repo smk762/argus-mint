@@ -97,7 +97,9 @@ __all__ = [
 # 1.22 SaveProjectFile.doc refuses those keys at runtime; PoseUse.area has a non-negative
 # origin and positive size; Tint.strength and SlotBackground.opacity are 0..1 in the schema;
 # CreateDraft.library leaves loras empty
-WIRE_VERSION = "1.22"
+# 1.23 ReviewRequest.image_sha256 (the image the reviewer saw); TextEdit.name isn't empty; SaveProjectFile.doc is
+# typed as an object again
+WIRE_VERSION = "1.23"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
 # Display text by frame slot: slot names as frames name them, each text as long as a bio may be.
@@ -301,7 +303,7 @@ class TextEdit(_Wire):
     """The owner's change to the card: text and style. ``None`` leaves a field as it is; an empty
     slot text clears it; ``style`` replaces the whole style (an empty one clears it)."""
 
-    name: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
     bio: str | None = Field(default=None, max_length=2000)
     texts: SlotTexts | None = None
     style: CardStyle | None = None
@@ -354,6 +356,10 @@ class ReviewRequest(_Wire):
     The moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the
     signed challenge (``message`` + ``signature``) — their address is recovered from the
     signed message.
+
+    ``image_sha256`` is the image the reviewer looked at (``draft.image_sha256`` as they were
+    shown it). When given, the decision is refused (409) if the card has been redrawn since. An
+    owner's challenge already names its image, so only the moderator needs it.
     """
 
     model_config = ConfigDict(
@@ -376,6 +382,7 @@ class ReviewRequest(_Wire):
 
     role: Literal["moderator", "owner"]
     approve: bool
+    image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     note: str = Field(default="", max_length=2000)
     by: str | None = Field(default=None, max_length=128)
     message: str | None = None
@@ -640,16 +647,8 @@ class SaveProjectFile(_Wire):
     retired file never changes; save a new version.
     """
 
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={
-            "properties": {
-                "doc": {"not": {"anyOf": [{"required": [key]} for key in _SAVE_SERVER_KEYS]}},
-            }
-        },
-    )
-
-    doc: dict[str, Any]
+    # On the field, not the model: a model's json_schema_extra would replace every generated property.
+    doc: dict[str, Any] = Field(json_schema_extra={"not": {"anyOf": [{"required": [k]} for k in _SAVE_SERVER_KEYS]}})
 
     @field_validator("doc")
     @classmethod
@@ -759,8 +758,8 @@ class ReadyTeaser(_Wire):
 
     ``image_url`` is the draft's image route, relative to argus-mint's base URL; its bytes hash to
     ``image_sha256``. ``posted`` is true once a post is recorded; such a teaser stays listed.
-    ``current`` is false for a draft made from another line, identity or scene than the
-    project's current teaser links name for that number (a newer draft supersedes it).
+    ``current`` is always true: a draft made from another line, identity or scene than the
+    project's current teaser links name for that number (a newer draft supersedes it) isn't listed.
     """
 
     id: str

@@ -22,6 +22,7 @@ Neither role can act as the other. The moderator token can't sign as the owner, 
 
 A review records the role, the decision (`approved` or `rejected`), who decided, when, an optional note, and the **sha256 of the card image** it was about.
 
+- The decision is refused (409) if the card was redrawn after the reviewer was shown it. The owner's signed challenge names the image. The moderator's client sends it as `image_sha256`; a client that leaves it out decides on whatever image the draft has when the request arrives.
 - Each role decides **once per image**. A second review by the same role on the same image is refused.
 - A **rejection closes that image**. No more reviews and no publishing for it. To go on, render a new draft, or the owner edits the card (below), which makes a new image.
 - If the image changes, earlier reviews **stop counting**. They stay in the draft's history, but a new image needs both approvals again.
