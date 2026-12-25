@@ -12,6 +12,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from argus_mint.darkroom import DarkroomError
 from argus_mint.server import Settings, create_app
 
 REPO = Path(__file__).resolve().parents[1]
@@ -108,6 +109,32 @@ def test_save_writes_a_draft_and_checks_it(make):
     [v] = on_disk["guard"]
     assert v["field"] == "text" and v["policy"] == "default" and v["passed"] is True
     assert v["sha256"] == hashlib.sha256(LINE["text"].encode()).hexdigest()
+
+
+def test_a_save_replaces_the_file_whole_and_keeps_its_mode(make):
+    c, _, root = make()
+    path = root / "lines" / "tide-v1.yaml"
+    assert _save(c, "line", "tide", 1, LINE).status_code == 200
+    assert path.stat().st_mode & 0o777 == 0o644
+    path.chmod(0o664)
+    text = path.read_text()
+    with path.open() as reader:
+        assert _save(c, "line", "tide", 1, {**LINE, "text": "Changed."}).status_code == 200
+        assert reader.read() == text  # a reader who had it open sees the old file, never part of the new one
+    assert "Changed." in path.read_text() and path.stat().st_mode & 0o777 == 0o664
+
+
+def test_a_failed_text_check_is_a_502_and_changes_nothing(make):
+    class Down(Guard):
+        def check_text(self, text, policy=None):
+            raise DarkroomError("darkroom text check failed: refused")
+
+    c, _, root = make(Down())
+    r = _save(c, "line", "tide", 1, LINE)
+    assert r.status_code == 502 and "text check failed" in r.json()["detail"]
+    assert not (root / "lines" / "tide-v1.yaml").exists()
+    assert _approve(c, "line", "every-boat", 1).status_code == 502
+    assert "status: draft" in (root / "lines" / "every-boat-v1.yaml").read_text()
 
 
 def test_save_needs_the_token_and_refuses_review_fields(make):

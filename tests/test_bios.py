@@ -14,7 +14,9 @@ from typer.testing import CliRunner
 from argus_mint import cli
 from argus_mint.bios import BioError, BioFailed, BioTemplate, ChatWriter, clean, load_bio, write_bio
 from argus_mint.darkroom import DarkroomClient
+from argus_mint.frames import FrameError, load_frame
 from argus_mint.templates import Template, load_template
+from argus_mint.workflow import check_texts
 
 runner = CliRunner()
 VALUES = {"role": "ranger", "colour": "none", "pose": "standing"}
@@ -246,12 +248,21 @@ def test_draft_text_needs_a_frame(tmp_path, template_doc):
     from .test_cli import draft_args
 
     (tmp_path / "t.yaml").write_text(yaml.safe_dump(template_doc))
-    args = draft_args(tmp_path / "t.yaml", tmp_path / "d", "--placeholder", "--text", "class=Ranger")
-    result = runner.invoke(cli.app, args)
-    plain = " ".join(re.sub(r"[│╭╮╰╯─]", " ", re.sub(r"\x1b\[[0-9;]*m", "", result.output)).split())
-    assert result.exit_code == 2 and "needs a --frame" in plain
-    args = draft_args(tmp_path / "t.yaml", tmp_path / "d", "--placeholder", "--text", "name=Other")
-    assert runner.invoke(cli.app, args).exit_code == 2
+    for text, why in (("class=Ranger", "needs a --frame"), ("name=Other", "the name slot is filled by argus-mint")):
+        result = runner.invoke(
+            cli.app, draft_args(tmp_path / "t.yaml", tmp_path / "d", "--placeholder", "--text", text)
+        )
+        plain = " ".join(re.sub(r"[│╭╮╰╯─]", " ", re.sub(r"\x1b\[[0-9;]*m", "", result.output)).split())
+        assert result.exit_code == 2 and why in plain
+
+
+@pytest.mark.parametrize("slot", ["name", "bio"])
+def test_display_text_never_fills_the_name_or_bio_slot(tmp_path, slot):
+    from .test_frames import _frame
+
+    frame = load_frame(_frame(tmp_path))  # its slots: name, bio
+    with pytest.raises(FrameError, match=f"the {slot} slot is filled by argus-mint"):
+        check_texts({slot: "Other"}, frame)
 
 
 def test_repo_example_bios_are_valid():

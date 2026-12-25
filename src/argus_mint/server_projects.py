@@ -33,13 +33,14 @@ from typing import Annotated, Any
 
 import structlog
 import yaml
-from argus_cortex.fs import PathRefused, safe_name
+from argus_cortex.fs import PathRefused, safe_name, write_atomic
 from argus_cortex.hashing import sha256_hex
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ValidationError
 
 from argus_mint._codec import hex0x
 from argus_mint.catalogue import CatalogueError, record_decision, record_guard
+from argus_mint.darkroom import DarkroomError
 from argus_mint.frames import frame_files_of
 from argus_mint.projects import (
     REVIEW_KEYS,
@@ -195,7 +196,10 @@ def add_project_routes(
         now = datetime.now(UTC)
         out = []
         for f, text in texts:
-            passed, detail = darkroom.check_text(text, policy=policy)
+            try:
+                passed, detail = darkroom.check_text(text, policy=policy)
+            except DarkroomError as e:
+                raise HTTPException(502, str(e)) from e
             out.append(
                 GuardVerdict(
                     field=f,
@@ -381,14 +385,15 @@ def add_project_routes(
                 raise HTTPException(503, f"{path.relative_to(projects_dir)} is not writable on this server")
             original = path.read_text(encoding="utf-8") if path.exists() else None
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(_file_text(path, obj), encoding="utf-8")
+            # By rename, so a concurrent read or a crash never meets half a file.
+            write_atomic(path, _file_text(path, obj), mode=0o644 if original is None else None, preserve_mode=True)
             try:
                 b = load_bundle(root)
             except ProjectError as e:
                 if original is None:
                     path.unlink()
                 else:
-                    path.write_text(original, encoding="utf-8")
+                    write_atomic(path, original, preserve_mode=True)
                 raise HTTPException(422, f"the project wouldn't load with this file, so it wasn't saved: {e}") from e
         saved_obj, saved_path = table(b, kind)[(item_id, version)]
         return SavedProjectFile(
