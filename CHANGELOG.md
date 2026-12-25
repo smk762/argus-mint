@@ -7,7 +7,7 @@ All notable changes to this project are documented here. Versions come from git 
 ### Changed
 
 - Wire 1.23: `ReviewRequest.image_sha256` (optional) names the image the reviewer was shown, and the decision is refused (409) if the card was redrawn since. `TextEdit.name` can't be empty. `SaveProjectFile.doc` is typed as an object in the schema again.
-- `GET /posts/ready` leaves out an approved teaser that is superseded, was made from a file since retired, or matches a spoiler rule. It used to list them.
+- `GET /posts/ready` leaves out an approved teaser that is superseded, was made from a file since retired or a project version since replaced, or matches a spoiler rule (the file is read on each request). It used to list them.
 - Teaser links are approved only when each frame they name is approved, as drafting from them already required.
 - Wire 1.22: `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard` at runtime; `PoseUse.area` has a non-negative origin and a positive size; `Tint.strength` and `SlotBackground.opacity` are 0 to 1 in the schema; `CreateDraft.library` leaves `loras` empty.
 - Wire 1.21: `CreateDraft.asset_id` is `0x` plus 64 hex digits; a moderator `ReviewRequest` requires a non-empty `by`; `SaveProjectFile.doc` refuses `status`, `approved_by`, `approved_at` and `guard`.

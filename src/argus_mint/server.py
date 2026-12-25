@@ -1169,7 +1169,7 @@ def create_app(
         app,
         drafts=store,
         projects_dir=cfg.projects_dir,
-        spoilers=spoiler_list,
+        spoilers=lambda: load_spoilers(cfg.spoilers),
         frames=frames,
         require_poster=require_poster,
         lock=lock,

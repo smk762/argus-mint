@@ -110,6 +110,8 @@ def is_postable(
     t = d.teaser
     if t is None or d.frame is None or not is_current(t, b.current_teasers()):
         return False
+    if (b.project.id, b.project.version) != (t.project.id, t.project.version):
+        return False  # project.yaml holds one version: the one this was made from is no longer there to check
     files: list[Any] = [b.project]
     for ref, table in ((t.line, b.lines), (t.identity, b.identities), (t.scene, b.scenes), (t.pose, b.poses)):
         if ref is None:

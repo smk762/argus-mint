@@ -27,7 +27,7 @@ from argus_mint.cards import DraftError, DraftNotFound, DraftStore, Post
 from argus_mint.frames import LoadedFrame
 from argus_mint.posting import approved_at, is_postable, teaser_drafts
 from argus_mint.projects import ProjectBundle, ProjectError, load_bundle
-from argus_mint.spoilers import SpoilerList
+from argus_mint.spoilers import SpoilerError, SpoilerList
 from argus_mint.wire import DraftPosts, PostRequest, ReadyTeaser, ReadyTeasers
 
 _PROJECT = r"^[a-z0-9][a-z0-9-]{0,63}$"
@@ -38,7 +38,7 @@ def add_post_routes(
     *,
     drafts: DraftStore,
     projects_dir: Path,
-    spoilers: SpoilerList,
+    spoilers: Callable[[], SpoilerList],
     frames: Callable[[], dict[tuple[str, int], LoadedFrame]],
     require_poster: Callable[[str | None], Literal["poster", "moderator"]],
     lock: threading.Lock,
@@ -64,6 +64,10 @@ def add_post_routes(
             return bundles[pid]
 
         served = frames()
+        try:
+            rules = spoilers()  # read now: a rule added since the server started holds a teaser too
+        except (SpoilerError, UnicodeDecodeError):
+            raise HTTPException(503, "the spoiler list can't be read, so nothing is offered for posting") from None
 
         items = []
         for t in teaser_drafts(drafts, project):
@@ -71,7 +75,7 @@ def add_post_routes(
                 continue
             d, rec = t.draft, t.teaser
             b = bundle(rec.project.id)
-            if b is None or not is_postable(d, b, served, spoilers):
+            if b is None or not is_postable(d, b, served, rules):
                 continue
             at = approved_at(d)
             assert at is not None

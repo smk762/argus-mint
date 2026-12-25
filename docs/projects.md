@@ -307,7 +307,7 @@ The poster or moderator token. Approved teaser drafts (`approved` or `published`
 
 - `image_url` is relative to argus-mint's base URL. Its bytes hash to `image_sha256`, the image both reviewers approved. The PNG has no metadata chunks, so stripping metadata leaves the hash as it is.
 - `alt` is the teaser's alt text from the links; `quote` the line's published text as drawn; `attribution` and `label` what the project draws (`null` when it doesn't).
-- A draft is left out, posted or not, once it is made from another line, identity or scene than the current links name for that number (a newer draft supersedes it), once its project, line, identity, scene, pose or frame is retired, or while a spoiler rule matches its texts or those files. Each is checked on every request, so a rule or a retirement that comes after approval holds the draft. `current` is therefore always true here.
+- A draft is left out, posted or not, once it is made from another line, identity or scene than the current links name for that number (a newer draft supersedes it), once its project, line, identity, scene, pose or frame is retired, once `project.yaml` holds another version than it was made from, or while a spoiler rule matches its texts or those files. Each is checked on every request, so a rule or a retirement that comes after approval holds the draft. This route reads the spoiler file each time (503 if it can't be read); the other checks use the list read when the server started. `current` is therefore always true here.
 - `title` is the project's working title, as the draft was named with it (`<title> T<n>`).
 - `approved_at` is the last approval of the current image.
 
