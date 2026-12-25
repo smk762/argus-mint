@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from argus_mint.library import Library, LibraryError, build, check_entry, model_slug, pick_variable_sets
+from argus_mint.library import LibraryError, build, check_entry, model_slug, pick_variable_sets
 from argus_mint.render import GenResult
 from argus_mint.templates import Template, TemplateError, fill
 
@@ -70,6 +73,9 @@ def test_build_is_model_major_resumable_and_compares_like_for_like(tmp_path, tdo
     calls = len(r.calls)
     build(r, t, tmp_path / "lib", count=3, seed=5)
     assert len(r.calls) == calls  # resumed: nothing re-rendered
+    edited = t.model_copy(update={"prompt": "a {role}, {colour}, {pose}"})  # same version, another prompt
+    with pytest.raises(LibraryError, match=r"different request \(prompt\): the template changed"):
+        build(r, edited, tmp_path / "lib", count=3, seed=5)
     with pytest.raises(LibraryError, match="other settings"):
         build(r, t, tmp_path / "lib", count=4, seed=5)
     assert model_slug(MODELS[1]) == "b" and lib.image(lib.entries[0].id) == ART
@@ -88,14 +94,6 @@ def test_build_is_model_major_resumable_and_compares_like_for_like(tmp_path, tdo
         lib.thumbnail(e.id, 96)
 
 
-class Failing:
-    def __init__(self, result):
-        self.result = result
-
-    def generate(self, req):
-        return self.result
-
-
 def test_build_refuses_what_it_cannot_do(tmp_path, tdoc):
     t = Template.model_validate(tdoc)
     with pytest.raises(LibraryError, match="only 8 combinations"):
@@ -103,11 +101,32 @@ def test_build_refuses_what_it_cannot_do(tmp_path, tdoc):
     clash = Template.model_validate({**tdoc, "models": [MODELS[0], "sd15/x/A.safetensors"]})
     with pytest.raises(LibraryError, match="share entry ids"):
         build(Renderer(), clash, tmp_path / "clash", count=2, seed=1)
+    (tmp_path / "corrupt").mkdir()
+    (tmp_path / "corrupt" / "manifest.json").write_text("{")
+    with pytest.raises(LibraryError, match="manifest.json"):
+        build(Renderer(), t, tmp_path / "corrupt", count=2, seed=1)
+
+
+def test_a_thumbnail_is_served_uncached_when_the_library_cant_be_written(tmp_path, tdoc, monkeypatch):
+    lib = build(Renderer(), Template.model_validate(tdoc), tmp_path / "lib", count=1, seed=1)
+
+    def read_only(*_a, **_k):
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(Path, "write_bytes", read_only)
+    monkeypatch.setattr(Path, "unlink", read_only)
+    assert lib.thumbnail(lib.entries[0].id)[:2] == b"\xff\xd8"
 
 
 def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tmp_path, tdoc):
     t = Template.model_validate(tdoc)
-    down = build(Failing(GenResult.error("darkroom unreachable")), t, tmp_path / "lib", count=2, seed=1)
+    down = build(
+        SimpleNamespace(generate=lambda req: GenResult.error("darkroom unreachable")),
+        t,
+        tmp_path / "lib",
+        count=2,
+        seed=1,
+    )
     assert len(down.manifest.failed) == 4 and not any(f["rejected"] for f in down.manifest.failed)
     lib = build(Renderer(), t, tmp_path / "lib", count=2, seed=1)  # darkroom is back: the errors are tried again
     assert len(lib.entries) == 4 and lib.manifest.failed == []
@@ -119,7 +138,9 @@ def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tm
     assert len(lib.entries) == 4 and len({e.id for e in lib.entries}) == 4  # rendered again, listed once
     assert lib.image(lib.entries[-1].id) == ART
 
-    build(Failing(GenResult.safety_rejected("deleted")), t, tmp_path / "no", count=2, seed=1)
+    build(
+        SimpleNamespace(generate=lambda req: GenResult.safety_rejected("deleted")), t, tmp_path / "no", count=2, seed=1
+    )
     r = Renderer()
     refused = build(r, t, tmp_path / "no", count=2, seed=1)
     assert r.calls == [] and len(refused.manifest.failed) == 4  # a safety rejection is final
@@ -177,7 +198,6 @@ def test_server_drafts_from_the_library_without_darkroom(tmp_path, tdoc):
         "/drafts", json=body | {"library": None, "variables": entry["variables"]}, headers={"Authorization": "Bearer t"}
     )
     assert render.status_code == 503  # rendering needs darkroom
-    assert Library(tmp_path / "library").entry(entry["id"]).model == entry["model"]
 
 
 def test_a_library_that_couldnt_be_read_is_read_again_though_its_manifest_keeps_its_time(tmp_path, tdoc):

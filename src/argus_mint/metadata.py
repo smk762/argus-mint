@@ -22,9 +22,10 @@ from __future__ import annotations
 import math
 import re
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -36,7 +37,7 @@ from pydantic import (
     model_validator,
 )
 
-from argus_mint._codec import Bytes32, canonical, hex0x, keccak256
+from argus_mint._codec import Bytes32, canonical, keccak256
 
 if TYPE_CHECKING:
     from argus_mint.templates import RenderRequest
@@ -64,7 +65,6 @@ __all__ = [
 
 # CIDv0 (base58btc, "Qm…") or CIDv1 in base32 lower case ("b…", e.g. "bafy…").
 _CID = re.compile(r"^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})$")
-_NUMERIC_DISPLAY = {"number", "boost_number", "boost_percentage", "date"}
 
 
 def ipfs_uri(cid: str) -> str:
@@ -72,6 +72,16 @@ def ipfs_uri(cid: str) -> str:
     if not isinstance(cid, str) or not _CID.fullmatch(cid):
         raise ValueError(f"not a CID: {cid!r} (pass the bare CID, without ipfs://)")
     return f"ipfs://{cid}"
+
+
+def _art_uri(v: str) -> str:
+    if not v.startswith("ipfs://"):
+        raise ValueError(f"art must be an ipfs:// URI, not {v!r}")
+    ipfs_uri(v.removeprefix("ipfs://"))  # validates the CID
+    return v
+
+
+ArtUri = Annotated[str, AfterValidator(_art_uri)]
 
 
 class Attribute(BaseModel):
@@ -92,7 +102,7 @@ class Attribute(BaseModel):
 
     @model_validator(mode="after")
     def _display_matches_value(self) -> Attribute:
-        if self.display_type in _NUMERIC_DISPLAY and isinstance(self.value, str):
+        if self.display_type is not None and isinstance(self.value, str):
             raise ValueError(f"display_type {self.display_type!r} needs a numeric value")
         return self
 
@@ -230,7 +240,7 @@ class Provenance(BaseModel):
     asset_id: Bytes32
     consumer: str = Field(min_length=1, max_length=64)
     frame: FrameRef | None = None
-    art: str | None = None
+    art: ArtUri | None = None
     bio: BioRef | None = None
     style: CardStyle | None = None  # the owner's styling of the frame, when they chose any
     variables: dict[str, str] | None = None  # the template variables' values
@@ -250,15 +260,6 @@ class Provenance(BaseModel):
             loras=tuple(LoraUse(name=x.name, weight=x.weight) for x in req.loras) or None,
             **fields,
         )
-
-    @field_validator("art")
-    @classmethod
-    def _art_uri(cls, v: str | None) -> str | None:
-        if v is not None:
-            if not v.startswith("ipfs://"):
-                raise ValueError(f"art must be an ipfs:// URI, not {v!r}")
-            ipfs_uri(v.removeprefix("ipfs://"))  # validates the CID
-        return v
 
     @model_validator(mode="after")
     def _frame_and_art(self) -> Provenance:
@@ -346,20 +347,12 @@ class TeaserProvenance(BaseModel):
     presence: Literal["embodied", "viewpoint"]
     background: BackgroundRef
     frame: FrameRef
-    art: str
+    art: ArtUri
     asset_id: Bytes32
     inpaint: InpaintRef | None = None
     # The reviewed pose file the figure was painted in (its hash covers the keypoints, the strength and how it
     # was drawn; the scene's covers where). None, and absent from the document: no pose.
     pose: FileRef | None = None
-
-    @field_validator("art")
-    @classmethod
-    def _art_uri(cls, v: str) -> str:
-        if not v.startswith("ipfs://"):
-            raise ValueError(f"art must be an ipfs:// URI, not {v!r}")
-        ipfs_uri(v.removeprefix("ipfs://"))
-        return v
 
     @model_validator(mode="after")
     def _inpaint_iff_embodied(self) -> TeaserProvenance:
@@ -414,7 +407,3 @@ def content_hash(doc: dict[str, Any]) -> bytes:
     except KeyError as e:
         raise ValueError(f"metadata has no {e.args[0]!r}") from e
     return keccak256(canonical(core))
-
-
-def content_hash_hex(doc: dict[str, Any]) -> str:
-    return hex0x(content_hash(doc))

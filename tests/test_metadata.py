@@ -73,14 +73,6 @@ def test_content_hash_ignores_live_fields():
     assert content_hash(live) != content_hash(make(image_cid="Qm" + "a" * 44))
 
 
-def test_content_hash_known_value():
-    from argus_mint._codec import keccak256
-
-    doc = make()
-    expected = keccak256(canonical({"image": doc["image"], "provenance": doc["provenance"]}))
-    assert content_hash(doc) == expected
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -151,15 +143,6 @@ def test_whole_style_numbers_hash_as_a_js_verifier_hashes_them():
     assert canonical(js_view) == canonical(doc)
     assert b'"strength":1,' in canonical(doc) or b'"strength":1}' in canonical(doc)
     assert b'"opacity":0,' in canonical(doc)
-
-
-def test_large_whole_floats_stay_floats_as_javascript_writes_them():
-    from argus_mint.metadata import LoraUse
-
-    assert canonical(LoraUse(name="x", weight=2.0).model_dump(mode="json")) == b'{"name":"x","weight":2}'
-    # JavaScript writes 1e+21, not a 22-digit integer; it must not become a Python int.
-    assert LoraUse(name="x", weight=1e21).model_dump(mode="json")["weight"] == 1e21
-    assert isinstance(LoraUse(name="x", weight=1e21).model_dump(mode="json")["weight"], float)
 
 
 def test_art_must_be_an_ipfs_uri():

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import base64
 import copy
-import hashlib
 import json
 import re
 import time
@@ -35,6 +34,7 @@ from typing import Any
 
 import httpx
 import structlog
+from argus_cortex.hashing import sha256_hex
 
 from argus_mint._codec import canonical
 from argus_mint.render import GenResult, InitImage
@@ -63,7 +63,7 @@ class DarkroomError(Exception):
 
 def final_prompt(req: RenderRequest) -> str:
     """The prompt darkroom will send to ComfyUI: the template prompt, then trigger words not
-    already present, comma-separated (darkroom's ``assemble_prompt``, from 0.2.0).
+    already present, comma-separated (darkroom's ``assemble_prompt``, from 0.3.0).
 
     Present means as a whole word or phrase, in any case, in the prompt or the trigger words
     already added: ``sks`` inside ``tasks`` is not the trigger, and ``Foo`` after ``foo`` is the same one.
@@ -79,16 +79,18 @@ def final_prompt(req: RenderRequest) -> str:
 
 
 def _has_phrase(text: str, phrase: str) -> bool:
-    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case."""
-    return re.search(rf"(?<!\w){re.escape(phrase.casefold())}(?!\w)", text.casefold()) is not None
+    """Whether ``phrase`` is in ``text`` with no word character either side of it, ignoring case. An edge is
+    checked only where the phrase has a word character there: ``<sks>`` is in ``a<sks>``."""
+    folded = phrase.casefold()
+    before = r"(?<!\w)" if re.match(r"\w", folded) else ""
+    after = r"(?!\w)" if re.search(r"\w\Z", folded) else ""
+    return re.search(before + re.escape(folded) + after, text.casefold()) is not None
 
 
 def request_body(
     req: RenderRequest,
     *,
     policy: str = "default",
-    advisory_policies: tuple[str, ...] = (),
-    thinking: str | None = None,
     for_preflight: bool = False,
     init: InitImage | None = None,
 ) -> dict[str, Any]:
@@ -118,10 +120,7 @@ def request_body(
         else None,
         "loras": [{"name": lo.name, "weight": lo.weight, "trigger_words": list(lo.trigger_words)} for lo in req.loras],
         "enforcing_policy": policy,
-        "advisory_policies": list(advisory_policies),
     }
-    if thinking is not None:
-        body["thinking"] = thinking
     if init is not None:
         body["init_image"] = {
             "data_base64": base64.b64encode(init.image).decode("ascii"),
@@ -235,13 +234,14 @@ def check_template(t: Template, models: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
+def _checkpoint(models: dict[str, Any], name: str) -> dict[str, Any] | None:
+    return next((c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == name), None)
+
+
 def check_render(models: dict[str, Any], model: str, loras: int) -> list[str]:
     """What would make darkroom refuse a text-to-image render on ``model`` with ``loras`` LoRAs, from its
     ``GET /models`` (``lora_counts``: it picks ``<family>.json`` or ``<family>+lora<N>.json``). Pure."""
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     offered = sorted(n for n in c.get("lora_counts") or [] if isinstance(n, int))
@@ -258,10 +258,7 @@ def check_inpaint(models: dict[str, Any], model: str, loras: int) -> list[str]:
     SDXL with 0 or 1 LoRA; two need a ``sdxl+lora2+inpaint.json`` in its workflow directory.
     Pure; an empty list means nothing was found.
     """
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     if "inpaint_lora_counts" not in c:
@@ -286,9 +283,7 @@ def _check_pose(got: Any, req: RenderRequest) -> str | None:
     if len(people) != 1:
         return "darkroom drew a different pose"
     try:
-        sent = hashlib.sha256(
-            canonical([[float(v) for v in point] for point in people[0].get("keypoints")])
-        ).hexdigest()
+        sent = sha256_hex(canonical([[float(v) for v in point] for point in people[0].get("keypoints")]))
     except (TypeError, ValueError):
         return "darkroom's record doesn't say which pose it drew"
     if sent != req.pose.keypoints_sha256:
@@ -321,10 +316,7 @@ def check_inpaint_pose(models: dict[str, Any], model: str, loras: int, controlne
     ``controlnet`` when the pose names one, else darkroom's default. Pure; an empty list means
     nothing was found.
     """
-    c = next(
-        (c for c in models.get("checkpoints") or [] if isinstance(c, dict) and c.get("name") == model),
-        None,
-    )
+    c = _checkpoint(models, model)
     if c is None:
         return [f"{model}: darkroom has no such checkpoint"]
     if "inpaint_pose_lora_counts" not in c:
@@ -352,8 +344,6 @@ class DarkroomClient:
         base_url: str = "http://localhost:8106",
         *,
         policy: str = "default",
-        advisory_policies: tuple[str, ...] = (),
-        thinking: str | None = None,
         accept_review: bool = False,
         busy_wait: float = 5.0,
         busy_timeout: float = 600.0,
@@ -363,8 +353,6 @@ class DarkroomClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.policy = policy
-        self.advisory_policies = advisory_policies
-        self.thinking = thinking
         self.accept_review = accept_review
         self.busy_wait = busy_wait
         self.busy_timeout = busy_timeout
@@ -382,14 +370,7 @@ class DarkroomClient:
     def _body(
         self, req: RenderRequest, *, for_preflight: bool = False, init: InitImage | None = None
     ) -> dict[str, Any]:
-        return request_body(
-            req,
-            policy=self.policy,
-            advisory_policies=self.advisory_policies,
-            thinking=self.thinking,
-            for_preflight=for_preflight,
-            init=init,
-        )
+        return request_body(req, policy=self.policy, for_preflight=for_preflight, init=init)
 
     # -- checks ---------------------------------------------------------------------------------
 
@@ -412,16 +393,24 @@ class DarkroomClient:
         return models
 
     def check_template(self, t: Template) -> list[str]:
-        """:func:`check_template` against this darkroom."""
         return check_template(t, self.models())
 
     def preflight(self, req: RenderRequest) -> dict[str, Any]:
         """darkroom's text check alone (no render). ``outcome`` is ``"ok"`` or a refusal."""
-        resp = self.client.post(f"{self.base_url}/preflight", json=self._body(req, for_preflight=True))
-        if resp.status_code == 400:
-            raise DarkroomError(f"darkroom refused the request: {resp.text}")
-        resp.raise_for_status()
-        return resp.json()
+        return self._preflight(self._body(req, for_preflight=True))
+
+    def _preflight(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            resp = self.client.post(f"{self.base_url}/preflight", json=body)
+            if resp.status_code == 400:
+                raise DarkroomError(f"darkroom refused the request: {resp.text}")
+            resp.raise_for_status()
+            verdict = resp.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise DarkroomError(f"darkroom text check failed: {e}") from e
+        if not isinstance(verdict, dict):
+            raise DarkroomError(f"darkroom's text check answered with a {type(verdict).__name__}, not an object")
+        return verdict
 
     def check_text(self, text: str, policy: str | None = None) -> tuple[bool, str]:
         """Screen text (a bio, or a teaser project's prompt or quote) with darkroom's text pre-flight.
@@ -434,18 +423,8 @@ class DarkroomClient:
             "negative_prompt": "",
             "expand": False,
             "enforcing_policy": policy or self.policy,
-            "advisory_policies": list(self.advisory_policies),
         }
-        try:
-            resp = self.client.post(f"{self.base_url}/preflight", json=body)
-            if resp.status_code == 400:
-                raise DarkroomError(f"darkroom refused the request: {resp.text}")
-            resp.raise_for_status()
-            verdict = resp.json()
-        except (httpx.HTTPError, ValueError) as e:
-            raise DarkroomError(f"darkroom text check failed: {e}") from e
-        if not isinstance(verdict, dict):
-            raise DarkroomError(f"darkroom's text check answered with a {type(verdict).__name__}, not an object")
+        verdict = self._preflight(body)
         if verdict.get("outcome") == "ok":
             return True, ""
         refusal = verdict.get("refusal") or {}
@@ -454,15 +433,12 @@ class DarkroomClient:
     # -- generation -----------------------------------------------------------------------------
 
     def check_render(self, model: str, loras: int) -> list[str]:
-        """:func:`check_render` against this darkroom."""
         return check_render(self.models(), model, loras)
 
     def check_inpaint(self, model: str, loras: int) -> list[str]:
-        """:func:`check_inpaint` against this darkroom."""
         return check_inpaint(self.models(), model, loras)
 
     def check_inpaint_pose(self, model: str, loras: int, controlnet: str | None = None) -> list[str]:
-        """:func:`check_inpaint_pose` against this darkroom."""
         return check_inpaint_pose(self.models(), model, loras, controlnet)
 
     def _stream(self, req: RenderRequest, init: InitImage | None = None) -> dict[str, Any] | str:
@@ -506,6 +482,18 @@ class DarkroomClient:
             return "darkroom rendered a different prompt"
         if r.get("seed") != req.seed:
             return f"darkroom used seed {r.get('seed')}, not {req.seed}"
+        if r.get("negative_prompt") != req.negative:
+            return "darkroom used a different negative prompt"
+        checkpoint = r.get("checkpoint")
+        if not isinstance(checkpoint, dict) or checkpoint.get("name") != req.model:
+            return "darkroom used a different checkpoint"
+        sampling, asked = r.get("sampling"), req.sampling.model_dump() if req.sampling else {}
+        asked |= {"width": req.width, "height": req.height}
+        if not isinstance(sampling, dict) or any(sampling.get(k) != v for k, v in asked.items()):
+            return "darkroom used different sampling settings"
+        used = [(x.get("name"), x.get("weight")) for x in r.get("loras") or [] if isinstance(x, dict)]
+        if used != [(x.name, x.weight) for x in req.loras]:
+            return "darkroom used different LoRAs"
         guard = record.get("guard")
         enforced = guard.get("enforcing_policy") if isinstance(guard, dict) else None
         if enforced is None:
@@ -554,7 +542,7 @@ class DarkroomClient:
         except httpx.HTTPError as e:
             return GenResult.error(f"could not fetch image {rid}: {e}", ref=rid)
         expected = (record.get("image") or {}).get("sha256")
-        if not expected or hashlib.sha256(img.content).hexdigest() != expected:
+        if not expected or sha256_hex(img.content) != expected:
             return GenResult.error(f"image {rid} does not match the record's sha256", ref=rid)
         r = record.get("request") or {}
         workflow = {"name": r["workflow"], "sha256": r.get("workflow_sha256") or ""} if r.get("workflow") else None

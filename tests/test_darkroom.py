@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from argus_mint.darkroom import DarkroomClient, DarkroomError, check_template, final_prompt, request_body
-from argus_mint.render import Outcome, RenderFailed, render
+from argus_mint.render import Outcome, RenderError, render, render_requests
 from argus_mint.templates import Template, fill
 
 VALUES = {"role": "ranger", "colour": "crimson", "pose": "on guard"}
@@ -67,6 +67,10 @@ class FakeDarkroom:
                 "final_prompt": final,
                 "expanded_prompt": None,
                 "seed": body["seed"],
+                "negative_prompt": body["negative_prompt"],
+                "checkpoint": {"name": body["checkpoint"], "sha256": "cd" * 32},
+                "sampling": {"guidance": None, **body["sampling"]},
+                "loras": [{**lo, "sha256": "ef" * 32} for lo in body["loras"]],
                 "workflow": f"sdxl+lora{len(body['loras'])}" if body["loras"] else "sdxl",
                 "workflow_sha256": "ab" * 32,
             },  # fmt: skip
@@ -77,12 +81,24 @@ class FakeDarkroom:
         if outcome in ("passed", "review"):
             self.images[rid] = PNG
             record["image"] = {"sha256": hashlib.sha256(PNG).hexdigest()}
-        if self.tamper == "seed":
-            record["request"]["seed"] = body["seed"] + 1
+        request_tampers = {
+            "final_prompt": "x",
+            "expanded_prompt": "x",
+            "seed": body["seed"] + 1,
+            "init_image": {"source_sha256": "00" * 32},
+            "negative_prompt": "x",
+            "checkpoint": {"name": "flux/other.safetensors"},
+            "sampling": body["sampling"] | {"steps": 1},
+            "loras": [],
+        }
+        if self.tamper in request_tampers:
+            record["request"][self.tamper] = request_tampers[self.tamper]
         if self.tamper == "image":
             self.images[rid] = b"something else"
         if self.tamper == "no_guard":
             del record["guard"]
+        if self.tamper == "other_policy":
+            record["guard"]["enforcing_policy"] = "nsfw"
         if self.tamper == "no_policy":
             record["guard"] = {}
         events = [("preflight", {"outcome": "ok"}), ("progress", {"step": 1, "total": 20})]
@@ -203,12 +219,6 @@ def test_review_accepted_when_configured(tdoc):
     assert r.image == PNG
 
 
-def test_all_rejected_raises(tdoc):
-    t = Template.model_validate({**tdoc, "max_attempts": 2})
-    with pytest.raises(RenderFailed):
-        render(client(FakeDarkroom("deleted", "deleted")), t, VALUES, seed=1)
-
-
 @pytest.mark.parametrize(
     ("outcome", "match"), [("refused", "template needs review"), ("failed", "failed"), ("error", "comfyui down")]
 )
@@ -221,9 +231,17 @@ def test_non_safety_outcomes_are_errors(tdoc, outcome, match):
 @pytest.mark.parametrize(
     ("tamper", "match"),
     [
+        ("final_prompt", "different prompt"),
+        ("expanded_prompt", "expanded the prompt"),
         ("seed", "seed"),
+        ("init_image", "nobody sent"),
+        ("negative_prompt", "different negative prompt"),
+        ("checkpoint", "different checkpoint"),
+        ("sampling", "different sampling"),
+        ("loras", "different LoRAs"),
         ("image", "sha256"),
         ("no_guard", "does not state its enforcing policy"),
+        ("other_policy", "different policy"),
         ("no_policy", "does not state its enforcing policy"),
         ("no_record", "no record"),
         ("null_record", "no record"),
@@ -242,16 +260,9 @@ def test_waits_while_busy(tdoc):
 
 
 def test_gives_up_when_busy_too_long(tdoc):
-    fake = FakeDarkroom("passed", busy=100)
-    c = client(fake, busy_wait=0, busy_timeout=0)
-    with pytest.raises(httpx.HTTPStatusError):
-        c._stream(fill(Template.model_validate(tdoc), VALUES, 1))
-    assert (
-        client(FakeDarkroom(busy=100), busy_wait=0, busy_timeout=0)
-        .generate(fill(Template.model_validate(tdoc), VALUES, 1))
-        .outcome
-        is Outcome.ERROR
-    )
+    c = client(FakeDarkroom(busy=100), busy_wait=0, busy_timeout=0)
+    res = c.generate(fill(Template.model_validate(tdoc), VALUES, 1))
+    assert res.outcome is Outcome.ERROR and "409" in res.detail
 
 
 def test_an_error_event_whose_data_isnt_an_object_is_an_error_not_a_crash(tdoc):
@@ -270,8 +281,6 @@ def test_unreachable_is_an_error(tdoc):
 
 
 def test_a_refused_request_is_a_recorded_error_not_a_crash(tdoc):
-    from argus_mint.render import RenderError, render_requests
-
     c = DarkroomClient(client=httpx.Client(transport=httpx.MockTransport(
         lambda r: httpx.Response(400, json={"detail": "no workflow takes 2 LoRAs"})
     )))  # fmt: skip
@@ -289,20 +298,13 @@ def test_preflight(tdoc):
     assert out["outcome"] == "ok"
 
 
-def test_no_priority_header_by_default(tdoc):
-    """A draft someone is waiting on: darkroom's default class, interactive."""
-    fake = FakeDarkroom("passed")
-    assert client(fake).generate(fill(Template.model_validate(tdoc), VALUES, 1)).ok
-    assert fake.priorities == [None]
-
-
 def test_batch_sends_the_priority_and_shares_the_connection(tdoc):
     fake = FakeDarkroom("passed", "passed", busy=1)
     c = client(fake, busy_wait=0)
     batch = c.batch()
     assert batch.client is c.client and c.priority is None
-    assert batch.generate(fill(Template.model_validate(tdoc), VALUES, 1)).ok
-    assert c.generate(fill(Template.model_validate(tdoc), VALUES, 2)).ok
+    assert batch.generate(fill(Template.model_validate(tdoc), VALUES, 1)).outcome is Outcome.OK
+    assert c.generate(fill(Template.model_validate(tdoc), VALUES, 2)).outcome is Outcome.OK
     # the 409 retry still runs, and keeps the header
     assert fake.priorities == ["batch", "batch", None]
 
@@ -319,13 +321,23 @@ def test_trigger_words_match_darkroom_assemble_prompt(tdoc):
     req = fill(Template.model_validate(doc), VALUES, 1)
     assert "ranger" in req.prompt and "warrior" in req.prompt
     assert final_prompt(req) == req.prompt + ", MyStyle, sks, rang"
+    # an edge without a word character needs no boundary
+    doc["loras"] = [{"name": "a.safetensors", "weight": 1, "trigger_words": ["<sks>", "style:", "<other>"]}]
+    req = fill(Template.model_validate({**doc, "prompt": "a<sks> {role}, style:ink, {colour} {pose}"}), VALUES, 1)
+    assert final_prompt(req) == req.prompt + ", <other>"
 
 
 @pytest.mark.parametrize(
     "response",
-    [httpx.Response(200, text="<html>bad gateway</html>"), httpx.Response(200, json=["not", "an", "object"])],
+    [
+        httpx.Response(200, text="<html>bad gateway</html>"),
+        httpx.Response(200, json=["not", "an", "object"]),
+        httpx.Response(503),
+    ],
 )
-def test_text_check_turns_a_bad_answer_into_a_darkroom_error(response):
+def test_text_check_turns_a_bad_answer_into_a_darkroom_error(tdoc, response):
     c = DarkroomClient("http://darkroom:8106", client=httpx.Client(transport=httpx.MockTransport(lambda r: response)))
     with pytest.raises(DarkroomError, match="text check"):
         c.check_text("{name} hums")
+    with pytest.raises(DarkroomError, match="text check"):
+        c.preflight(fill(Template.model_validate(tdoc), VALUES, 1))

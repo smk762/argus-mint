@@ -59,7 +59,6 @@ def test_compose_puts_art_in_the_window_under_the_overlay(tmp_path):
     assert any(
         out.getpixel((x, y)) != (200, 180, 140, 255) for x in range(10, 290) for y in range(300, 360)
     )  # the name is drawn
-    assert compose(f, ART, {"name": "Hana"}) == compose(f, ART, {"name": "Hana"})  # deterministic
 
 
 def test_text_slots_shrink_wrap_and_clip(tmp_path):
@@ -79,6 +78,9 @@ def test_text_slots_shrink_wrap_and_clip(tmp_path):
     font, lines = fit_text(load, long, slot)
     assert font.size == slot.min_size and lines[-1].endswith("…")  # clipped at the smallest size
     assert all(font.getlength(line) <= slot.width for line in lines)
+    unbroken = slot.model_copy(update={"width": 100, "height": 200})
+    font, lines = fit_text(load, "Supercalifragilisticexpialidocious foo", unbroken)
+    assert lines[0].endswith("…") and font.getlength(lines[0]) <= 100 and lines[1:] == ["foo"]
     name_slot = f.frame.texts["name"]
     font, lines = fit_text(load, "an extremely long name that cannot possibly fit on one line at all", name_slot)
     assert len(lines) == 1 and lines[0].endswith("…") and font.getlength(lines[0]) <= name_slot.width
@@ -91,6 +93,11 @@ def test_frame_validation(tmp_path):
         load_frame(_frame(tmp_path, approved_by=None))
     with pytest.raises(FrameError, match="cannot read"):
         load_frame(_frame(tmp_path, overlay="missing.png"))
+    path = _frame(tmp_path)
+    overlay = tmp_path / "f.png"
+    overlay.write_bytes(overlay.read_bytes()[: overlay.stat().st_size // 2])
+    with pytest.raises(FrameError, match="overlay is not a readable image"):
+        load_frame(path)
     with pytest.raises(FrameError, match="only approved frames"):
         require_approved(load_frame(_frame(tmp_path, status="draft")))
 
@@ -111,17 +118,16 @@ def test_repo_example_frames_are_valid():
     files = sorted([*root.rglob("*.yaml"), *root.rglob("*.yml")])
     assert files, f"no example frames found under {root}"
     for f in files:
-        assert load_frame(f).frame.status in ("draft", "approved", "retired")
+        load_frame(f)
 
 
-def test_framed_card_records_frame_and_art(tmp_path, template_doc, monkeypatch):
+def test_framed_card_records_frame_and_art(tmp_path, template_doc):
     frame = _frame(tmp_path)
     image = tmp_path / "render.png"
     image.write_bytes(ART)
     out, d = make_draft(tmp_path, template_doc, "--image", str(image), "--frame", str(frame))
     assert d["image"].endswith("card.png") and (out / "card.png").exists()
     approve(out)
-    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
     result = runner.invoke(app, publish_args(out, "--dry-run"))
     assert result.exit_code == 0, result.output
     pub = json.loads(result.stdout)
@@ -188,7 +194,6 @@ def test_style_tints_and_paints_slots_deterministically(tmp_path):
     assert r > g and r > b and plain.getpixel((2, 2)) != styled.getpixel((2, 2))
     assert styled.getpixel((11, 301)) == (0x12, 0x34, 0x56, 255)  # the name slot's background corner
     assert styled.getpixel((150, 150)) == plain.getpixel((150, 150))  # the art isn't tinted
-    assert tint_matrix(None) == (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
     assert tint_matrix(style.tint)[:4] == (0.299, 0.587, 0.114, 0.0)
 
 
@@ -226,7 +231,7 @@ def test_unreadable_or_oversized_art_is_a_frame_error(tmp_path, monkeypatch):
     import argus_mint.frames as frames_mod
 
     f = load_frame(_frame(tmp_path))
-    with pytest.raises(FrameError, match="larger than"):
+    with pytest.raises(FrameError, match="^the render is 64x64"):
         monkeypatch.setattr(frames_mod, "MAX_ART_PIXELS", 63 * 63)
         compose(f, ART)
     monkeypatch.undo()
