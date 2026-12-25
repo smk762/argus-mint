@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-pytest.importorskip("argus_cortex")
-
-from argus_mint.projects import Identity  # noqa: E402
-from argus_mint.references import ConsentStore, reference_problems  # noqa: E402
+from argus_mint.projects import Identity
+from argus_mint.references import ConsentStore, reference_problems
 
 IMAGE = "aa" * 32
 RELEASE = "bb" * 32
@@ -122,6 +120,5 @@ def test_consent_is_read_fresh_so_a_revocation_counts_at_once(store):
     s = store()
     ident = _identity(CONSENTED)
     assert reference_problems(ident, s, at=AT) == []
-    store(revocation={"requested_on": "2026-11-17", "effective_on": "2026-11-18", "by": "subject"})
+    store(revocation={"requested_on": "2026-11-17", "effective_on": AT.date().isoformat(), "by": "subject"})
     assert "(revoked)" in reference_problems(ident, s, at=AT)[0]
-    assert date(2026, 11, 18) == AT.date()

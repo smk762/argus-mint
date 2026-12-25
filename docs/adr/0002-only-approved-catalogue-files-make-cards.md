@@ -40,7 +40,7 @@ Not recorded: no other option is recorded as considered.
   render cards, only `approved` frames go on them, and only `approved` bio templates write their bios (CLAUDE.md
   "Hard rules", rule 2).
 - Approval is recorded in the file as `approved_by` and `approved_at`. Approval over HTTP rewrites the YAML in place,
-  keeping comments, and restores the file if it no longer validates (`catalogue.record_decision`; CHANGELOG 0.2.0,
+  keeping comments, and only if the edited copy validates (`catalogue.record_decision`; CHANGELOG 0.2.0,
   "Catalogue review over HTTP").
 - `argus-mint sample` and `render.render_for_review` render drafts to local files only: never pinned, signed or
   minted (commit 6062ddb; CLAUDE.md "Hard rules", rule 2).

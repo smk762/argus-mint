@@ -74,6 +74,7 @@ The defaults deploy to Base Sepolia with the deployer holding every role. Uncomm
 | `METADATA_OPERATOR` | refreshes or freezes a Card's metadata | `ADMIN` |
 | `COMMITTER` | posts Ledger commitments and roots | `ADMIN` |
 | `CARD_NAME` / `CARD_SYMBOL` | token name and symbol | `argus-mint Card` / `CARD` |
+| `CARD_BASE_URI` | prefix of a Card's `tokenURI` until its metadata is frozen; ends with `/`; `ADMIN` can change it later | empty |
 | `DEED_NAME` / `DEED_SYMBOL` | soulbound deed name and symbol | `argus-mint Deed` / `DEED` |
 | `ROYALTY_RECEIVER` / `ROYALTY_BPS` | ERC-2981 resale royalty | `ADMIN` / 0 |
 
@@ -113,6 +114,12 @@ Sourcify is the default. Blockscout (`base-sepolia.blockscout.com`, `base.blocks
 | `make deploy VERIFIER=etherscan` | Basescan | `ETHERSCAN_API_KEY` in `.env` (try a free key first) |
 | `make deploy VERIFIER=none` | skip verification | — |
 
+Basescan also takes an upload without a key, at `https://sepolia.basescan.org/verifyContract?a=<address>` (or `basescan.org`): choose *Solidity (Standard-Json-Input)*, upload the contract's compiler input, and paste its ABI-encoded constructor arguments without the `0x`. Write the input from `contracts/`, at the commit that was deployed:
+
+```bash
+forge verify-contract <address> src/Card.sol:Card --chain 84532 --verifier sourcify --show-standard-json-input > Card.json
+```
+
 ### RPC
 
 `BASE_SEPOLIA_RPC_URL` / `BASE_RPC_URL` in `.env` default to the public endpoints. If one is rate-limiting or down, swap in another from `.env.example`, or a provider URL.
@@ -134,7 +141,7 @@ Sourcify is the default. Blockscout (`base-sepolia.blockscout.com`, `base.blocks
      --var gender=female --var role=ranger --var colour=emerald --var "pose=on guard" --var background=forest \
      --seed 42 --asset demo-1 --to <PLAYER> --name "Demo Ranger" --darkroom http://127.0.0.1:8106
 
-   # look at drafts/demo-1/art.png, then both reviewers decide (--reject --note "…" closes the draft)
+   # look at drafts/demo-1/art.png, then both reviewers decide (--reject --note "…" closes that image)
    argus-mint review drafts/demo-1 --as moderator --by <you> --approve
    argus-mint review drafts/demo-1 --as owner --by <PLAYER> --approve
 
@@ -207,7 +214,7 @@ For mainnet, consider a pinning service as a second copy, so cards survive the V
 
 ## 7. GPU leases through argus-iris (optional)
 
-argus-mint runs nothing on a GPU itself. Card art is rendered by argus-darkroom, which takes its own GPU leases; mint only tells it the priority (`X-Argus-Priority: batch` for sample and library runs, nothing for a draft someone is waiting on). The one GPU job mint asks for directly is a **bio**: a model in Ollama, which mint calls directly (`ARGUS_MINT_WRITER_URL`, e.g. `http://<gpu-host>:11434`; its OpenAI-compatible `/v1/chat/completions`). With the broker configured, `argus-mint serve` (and the CLI, when argus-cortex is installed) takes a lease on `ollama:<model>` for each bio reply: `interactive` for a draft, `batch` for samples. When the broker places the lease on a node, the bio is written on **that node's Ollama** (the lease's `base_url`), where the VRAM was reserved; under the fallback, on `ARGUS_MINT_WRITER_URL`. `ARGUS_MINT_WRITER_KEY`, if set, goes only to `ARGUS_MINT_WRITER_URL`, never to a node the broker names, and over plain `http://` only to loopback or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (argus-cortex withholds it otherwise, with a warning).
+argus-mint runs nothing on a GPU itself. Card art is rendered by argus-darkroom, which takes its own GPU leases; mint only tells it the priority (`X-Argus-Priority: batch` for sample and library runs, nothing for a draft someone is waiting on). The one GPU job mint asks for directly is a **bio**: a model in Ollama, which mint calls directly (`ARGUS_MINT_WRITER_URL`, e.g. `http://<gpu-host>:11434`; its OpenAI-compatible `/v1/chat/completions`). With the broker configured, `argus-mint serve` (and the CLI) takes a lease on `ollama:<model>` for each bio reply: `interactive` for a draft, `batch` for samples. When the broker places the lease on a node, the bio is written on **that node's Ollama** (the lease's `base_url`), where the VRAM was reserved; under the fallback, on `ARGUS_MINT_WRITER_URL`. `ARGUS_MINT_WRITER_KEY`, if set, goes only to `ARGUS_MINT_WRITER_URL`, never to a node the broker names, and over plain `http://` only to loopback or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (argus-cortex withholds it otherwise, with a warning).
 
 Set these in `.env` (compose passes them to the `mint` service), or once for every Argus service on the host in the suite file (`~/.config/argus/suite.env`, mode 600; for the container, `/etc/argus/suite.env` on the host, owned by root, group `argus` (gid 8120), mode 640, whose directory compose.yaml mounts read-only with `group_add: ["8120"]`; `python -m argus_cortex.settings --container` prints the host steps, and a host without the directory still starts): what `.env` sets wins. The URL and the token are all it needs: argus-cortex reads the tenant from the committed [gpu-tenant.yaml](../gpu-tenant.yaml) in the working directory or at `/app/gpu-tenant.yaml`, where the image ships it. With a bio writer configured, `argus-mint serve` registers the tenant with the broker at startup, keeps it registered and signs off at shutdown; startup never waits on the broker. The CLI registers with its first lease.
 
@@ -226,7 +233,7 @@ argus-herald posts approved teasers from a laptop: it polls `GET /posts/ready` a
 | Variable | Value |
 |---|---|
 | `ARGUS_MINT_POSTER_TOKEN` | a long random string, set in mint's `.env` and in herald's config. It reads `GET /posts/ready` and records posts, and does nothing else; the server refuses to start when it equals `ARGUS_MINT_MODERATOR_TOKEN` |
-| `ARGUS_MINT_ANCHORS_DIR` | where `argus-mint teasers anchor` keeps each project's anchors and trees (default `anchors`), outside any repository. Back it up with the drafts: a root on-chain is only useful with its tree |
+| `ARGUS_MINT_ANCHORS_DIR` | where `argus-mint teasers anchor` keeps each project's anchors and trees (default `anchors`; `/data/anchors` in the image), outside any repository. Back it up with the drafts: a root on-chain is only useful with its tree |
 
 Herald reaches mint server to server (no `Origin`), so CORS doesn't apply. If mint is only on localhost, reach it over an SSH tunnel or the tailnet, as for the Kubo RPC above.
 
@@ -235,5 +242,5 @@ Herald reaches mint server to server (no `Origin`), so CORS doesn't apply. If mi
 The suite's services bind loopback by default; a public hostname for one is a reverse proxy or tunnel (Caddy, a Cloudflare Tunnel) on its host, terminating TLS and forwarding to the loopback port. Mint needs nothing more than that to be served this way:
 
 - **Serving mint.** Leave `MINT_PUBLISH` at `127.0.0.1:8108` and point the proxy or tunnel at it. Set `ARGUS_MINT_CORS_ORIGINS` to the UIs' origins (`https://studio.example.org`, each named) and `ARGUS_MINT_SIWE_DOMAIN` to the host wallets show the owner. Writes still need the moderator token, the poster token or an owner's signature. Most reads are open, as on localhost, and they include drafts that aren't approved yet ([api.md](api.md#auth)): put access control in front if those must stay private. Never publish `:8108` on every interface instead, and never Kubo's RPC (5001) at all.
-- **Reaching the siblings.** A mint container reaches the host as `host.docker.internal`, which is not the host's loopback: a sibling published on `127.0.0.1` there refuses it. Give mint each sibling's public `https://` URL (`ARGUS_<PEER>_URL` in the suite file, read by every service on the host, or mint's own `ARGUS_MINT_<PEER>_URL`), or put both on a shared Docker network and use the service name.
+- **Reaching the siblings.** A mint container reaches the host as `host.docker.internal`, which is not the host's loopback: a sibling published on `127.0.0.1` there refuses it. Give mint each sibling's public `https://` URL (`ARGUS_<PEER>_URL` in the suite file, read by every service on the host, or mint's own `ARGUS_MINT_<PEER>_URL`), or put both on a shared Docker network and use the service name. Darkroom is the exception: compose.yaml always gives the container a darkroom URL (the host's, by default), so the suite file's is never reached. Set `ARGUS_DARKROOM_URL` or `ARGUS_MINT_DARKROOM_URL` in `.env`.
 - **Tokens go over https.** Each sibling is sent only its own service token (cortex ADR-0012): the suite-wide `ARGUS_<PEER>_API_TOKEN` (`ARGUS_LENS_API_TOKEN`, `ARGUS_CURATOR_API_TOKEN`, `ARGUS_FORGE_API_TOKEN`, `ARGUS_PROOF_API_TOKEN`), one line in the suite file for the service and its callers, with lens also taking `ARGUS_MINT_LENS_TOKEN` or `LENS_API_TOKEN` first and proof `ARGUS_MINT_PROOF_API_TOKEN`. `ARGUS_MINT_WRITER_KEY` goes only to the writer. None is sent over plain `http://` to a host that is neither loopback nor listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (`host:port`, comma-separated): the service then answers 401. Use the `https://` hostname, or list a host only on a private network you trust.

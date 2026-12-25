@@ -75,6 +75,7 @@ test("quicknet constants match the chain info", () => {
   assert.equal(QUICKNET.period, drand.info.period);
   assert.equal(QUICKNET.scheme, drand.info.schemeID);
   assert.equal(drandRoundTime(1), drand.info.genesis_time);
+  assert.equal(drandRoundTime(1001), drand.info.genesis_time + 1000 * drand.info.period);
 });
 
 test("verifies real quicknet beacons", () => {
@@ -109,6 +110,12 @@ function recordedFetch() {
   };
 }
 
+/** Answers every call with `result`, keeping each call's params in `seen`. */
+const answering = (result, seen = []) => async (_url, init) => {
+  seen.push(JSON.parse(init.body).params);
+  return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
+};
+
 const opts = { fetch: recordedFetch() };
 const URL_ = "http://anvil.invalid";
 const tree = pyProofs.cases[1];
@@ -135,6 +142,23 @@ test("verifies a record against the on-chain root", async () => {
 test("the contract's own verify agrees", async () => {
   assert.ok(await ledgerVerify(URL_, rpc.ledger, 20400, tree.values[0], tree.proofs[0], opts));
   assert.ok(await ledgerVerify(URL_, rpc.ledger, 20400, tree.values[3], tree.proofs[3], opts));
+  const no = { fetch: answering("0x" + "00".repeat(32)) };
+  assert.equal(await ledgerVerify(URL_, rpc.ledger, 20400, tree.values[4], tree.proofs[3], no), false);
+});
+
+test("an address with no Ledger is an error, not an empty answer", async () => {
+  const none = { fetch: answering("0x") };
+  await assert.rejects(readRoot(URL_, rpc.ledger, 20400, none), /no Ledger at/);
+  await assert.rejects(readCommitment(URL_, rpc.ledger, 20400, none), /no Ledger at/);
+  await assert.rejects(ledgerVerify(URL_, rpc.ledger, 20400, tree.values[0], tree.proofs[0], none), /no Ledger at/);
+});
+
+test("contract reads are pinned to a numeric block", async () => {
+  for (const block of [1234, 1234n]) {
+    const seen = [];
+    await readRoot(URL_, rpc.ledger, 20400, { fetch: answering("0x" + "00".repeat(96), seen), block });
+    assert.equal(seen[0][1], "0x4d2");
+  }
 });
 
 test("reads commitment and revealed secret", async () => {
@@ -165,16 +189,12 @@ test("a malformed beacon is rejected, not thrown", () => {
 
 test("the revealed secret is read at the pinned block and ignores removed logs", async () => {
   const seen = [];
-  const logsFetch = (logs) => async (_url, init) => {
-    seen.push(JSON.parse(init.body).params[0]);
-    return { ok: true, json: async () => ({ jsonrpc: "2.0", id: 1, result: logs }) };
-  };
   const data = "0x" + "20".padStart(64, "0") + "02".padStart(64, "0") + "abcd".padEnd(64, "0");
-  assert.equal(await readRevealedSecret(URL_, rpc.ledger, 20400, { fetch: logsFetch([{ data }]), block: 1234 }), "0xabcd");
-  assert.equal(seen.at(-1).toBlock, "0x4d2");
+  assert.equal(await readRevealedSecret(URL_, rpc.ledger, 20400, { fetch: answering([{ data }], seen), block: 1234 }), "0xabcd");
+  assert.equal(seen.at(-1)[0].toBlock, "0x4d2");
   const removed = [{ data, removed: true }];
-  assert.equal(await readRevealedSecret(URL_, rpc.ledger, 20400, { fetch: logsFetch(removed) }), null);
-  assert.equal(seen.at(-1).toBlock, "latest");
+  assert.equal(await readRevealedSecret(URL_, rpc.ledger, 20400, { fetch: answering(removed, seen) }), null);
+  assert.equal(seen.at(-1)[0].toBlock, "latest");
 });
 
 test("surfaces RPC errors", async () => {

@@ -16,9 +16,8 @@ Thumbnails are previews only, never a card's image.
 
 from __future__ import annotations
 
-import hashlib
+import contextlib
 import io
-import json
 import math
 import os
 import random
@@ -29,10 +28,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field
 
 from argus_mint.render import Darklight, RenderError, RenderFailed, render_for_review
-from argus_mint.templates import RenderRequest, Template, TemplateError, fill
+from argus_mint.templates import RenderRequest, Template, TemplateError, fill, fill_for_review
 
 __all__ = ["Library", "LibraryEntry", "LibraryError", "build", "check_entry", "model_slug", "pick_variable_sets"]
 
@@ -131,12 +131,6 @@ class Library:
             raise LibraryError(f"{self.root / MANIFEST}: {e}") from e
         self._by_id = {e.id: e for e in self.manifest.entries}
 
-    @classmethod
-    def maybe(cls, root: Path | None) -> Library | None:
-        if root is None or not (Path(root) / MANIFEST).is_file():
-            return None
-        return cls(root)
-
     @property
     def entries(self) -> list[LibraryEntry]:
         return self.manifest.entries
@@ -152,7 +146,7 @@ class Library:
             data = (self.root / e.file).read_bytes()
         except OSError as err:
             raise LibraryError(f"library image {e.file} can't be read: {err}") from err
-        if hashlib.sha256(data).hexdigest() != e.sha256:
+        if sha256_hex(data) != e.sha256:
             raise LibraryError(f"library image {e.file} differs from the one rendered")
         return data
 
@@ -186,7 +180,8 @@ class Library:
             tmp.write_bytes(buf.getvalue())
             os.replace(tmp, cached)
         except OSError:
-            tmp.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         return buf.getvalue()
 
 
@@ -196,8 +191,12 @@ def check_entry(entry: LibraryEntry, t: Template) -> RenderRequest:
     ``t`` must be approved (``fill`` refuses otherwise). Everything in the request must match
     the entry's except the template hash.
     """
+    return _same_request(entry, t, fill)
+
+
+def _same_request(entry: LibraryEntry, t: Template, fill_fn: Callable[..., RenderRequest]) -> RenderRequest:
     try:
-        req = fill(t, entry.variables, entry.request.seed, entry.model)
+        req = fill_fn(t, entry.variables, entry.request.seed, entry.model)
     except TemplateError as e:
         raise LibraryError(f"library entry {entry.id} doesn't fit template {t.id} v{t.version}: {e}") from e
     ours = req.model_dump(mode="json", exclude={"template_hash"})
@@ -234,7 +233,7 @@ def build(
     sets = pick_variable_sets(t, count, seed)
     path = root / MANIFEST
     manifest = (
-        Manifest.model_validate_json(path.read_text(encoding="utf-8"))
+        Library(root).manifest
         if path.is_file()
         else Manifest(
             template=t.id,
@@ -259,10 +258,14 @@ def build(
             )
     # An entry whose file is gone is rendered again, so it leaves the manifest: no id is listed twice.
     manifest.entries = [e for e in manifest.entries if (root / e.file).is_file()]
+    for e in manifest.entries:  # a draft template may be edited without a new version
+        try:
+            _same_request(e, t, fill_for_review)
+        except LibraryError as err:
+            raise LibraryError(f"{err}: the template changed, so use a new directory") from err
     done = {e.id for e in manifest.entries}
-    # Only a safety rejection is final. An error is tried again (as is a failure recorded before
-    # the two were told apart).
-    manifest.failed = [f for f in manifest.failed if f.get("rejected", False)]
+    # Only a safety rejection is final; an error is tried again.
+    manifest.failed = [f for f in manifest.failed if f["rejected"]]
     failed = {(f["group"], f["model"]) for f in manifest.failed}
 
     def save() -> None:
@@ -307,7 +310,7 @@ def build(
                     request=r.request,
                     attempts=tuple(a.to_json() for a in r.attempts),
                     file=file,
-                    sha256=hashlib.sha256(r.image).hexdigest(),
+                    sha256=sha256_hex(r.image),
                 )  # fmt: skip
             )
             save()
@@ -327,7 +330,3 @@ def describe(lib: Library) -> dict[str, Any]:
         "failed": len(m.failed),
         "directory": str(lib.root),
     }
-
-
-def dumps(obj: Any) -> str:
-    return json.dumps(obj, indent=2, ensure_ascii=False)

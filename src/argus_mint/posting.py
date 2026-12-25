@@ -28,11 +28,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import structlog
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint import merkle
-from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord, write_atomic
+from argus_mint.backgrounds import BackgroundError
+from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord
 from argus_mint.frames import LoadedFrame
 from argus_mint.projects import ProjectBundle, file_strings
 from argus_mint.spoilers import SpoilerList
@@ -52,6 +55,8 @@ __all__ = [
     "teaser_drafts",
 ]
 
+log = structlog.get_logger(__name__)
+
 ANCHORS_FILE = "anchors.json"
 ANCHORS_LOCK = ".anchors.lock"
 _PROJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -62,9 +67,9 @@ class AnchorError(ValueError):
 
 
 class TeaserDraft:
-    """A teaser draft as read from the store: its id, record, status, posts and image."""
+    """A teaser draft as read from the store: its id, record, status, posts (None: they can't be read) and image."""
 
-    def __init__(self, draft_id: str, draft: CardDraft, status: str, posts: tuple[Post, ...], image: bytes):
+    def __init__(self, draft_id: str, draft: CardDraft, status: str, posts: tuple[Post, ...] | None, image: bytes):
         self.id, self.draft, self.status, self.posts, self.image = draft_id, draft, status, posts, image
 
     @property
@@ -78,7 +83,8 @@ class TeaserDraft:
 
 
 def teaser_drafts(store: DraftStore, project: str | None = None) -> list[TeaserDraft]:
-    """Every readable teaser draft (of ``project``, when given), newest first by ``created_at``."""
+    """Every readable teaser draft (of ``project``, when given), newest first by ``created_at``. One that can't
+    be read is left out, with a warning in the log."""
     out = []
     for draft_id in store.ids():
         try:
@@ -86,9 +92,15 @@ def teaser_drafts(store: DraftStore, project: str | None = None) -> list[TeaserD
             if d.kind != "teaser" or d.teaser is None or (project is not None and d.teaser.project.id != project):
                 continue
             status = "published" if store.published(draft_id) else d.status
-            out.append(TeaserDraft(draft_id, d, status, store.posts(draft_id), image))
-        except DraftError:
+        except DraftError as e:
+            log.warning("teaser_draft_unreadable", draft=draft_id, error=str(e))
             continue
+        try:
+            posts = store.posts(draft_id)
+        except DraftError as e:
+            log.warning("teaser_posts_unreadable", draft=draft_id, error=str(e))
+            posts = None
+        out.append(TeaserDraft(draft_id, d, status, posts, image))
     return sorted(out, key=lambda t: (t.draft.created_at, t.id), reverse=True)
 
 
@@ -135,8 +147,7 @@ def approved_at(d: CardDraft) -> datetime | None:
     """When the current image's last approval was given (None while it isn't approved)."""
     if d.status != "approved":
         return None
-    # None, not a crash, for an approved draft with no approval of its current image on record.
-    return max((r.at for r in d.reviews if r.image_sha256 == d.image_sha256 and r.decision == "approved"), default=None)
+    return max(r.at for r in d.reviews if r.image_sha256 == d.image_sha256 and r.decision == "approved")
 
 
 # -- anchors ---------------------------------------------------------------------------------------
@@ -201,12 +212,9 @@ class AnchorStore:
         # not both extend the same snapshot and drop the first one's record.
         with open(d / ANCHORS_LOCK, "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                records = (*self.load(project), record)
-                doc = {"anchors": [r.model_dump(mode="json") for r in records]}
-                write_atomic(d / ANCHORS_FILE, json.dumps(doc, indent=2) + "\n")
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+            records = (*self.load(project), record)
+            doc = {"anchors": [r.model_dump(mode="json") for r in records]}
+            write_atomic(d / ANCHORS_FILE, json.dumps(doc, indent=2) + "\n")
 
 
 def anchor_leaves(drafts: list[TeaserDraft], anchored: tuple[AnchorRecord, ...]) -> list[AnchorLeaf]:
@@ -235,9 +243,7 @@ def _anchors_of(sha: str, anchors: tuple[AnchorRecord, ...]) -> list[dict[str, A
     for a in anchors:
         if not any(leaf.sha256 == sha for leaf in a.leaves):
             continue
-        entry: dict[str, Any] = {
-            k: v for k, v in a.model_dump(mode="json").items() if k not in ("leaves",)
-        }  # fmt: skip
+        entry: dict[str, Any] = a.model_dump(mode="json", exclude={"leaves"})
         try:
             tree = merkle.load(json.loads(Path(a.tree).read_text(encoding="utf-8")))
             index = list(tree.values).index(bytes.fromhex(sha))
@@ -258,6 +264,8 @@ def export_record(t: TeaserDraft, anchors: tuple[AnchorRecord, ...], background:
     d, req = t.draft, t.draft.request
     if sha256_hex(t.image) != d.image_sha256:
         raise DraftError(f"draft {t.id}'s image on disk differs from the one reviewed")
+    if t.posts is None:
+        raise DraftError(f"draft {t.id}'s posts can't be read")
     return {
         "format": 1,
         "project": t.teaser.project.id,
@@ -310,7 +318,8 @@ def export_teasers(
     """Write ``T<n>.png`` (the reviewed bytes) and ``T<n>.json`` for each approved teaser number.
 
     ``backgrounds`` (a :class:`argus_mint.backgrounds.BackgroundStore`, optional) adds each
-    background's seeds and checkpoint to the record. Returns a summary per teaser.
+    background's seeds and checkpoint to the record; one it can't read is a :class:`DraftError`, not a
+    record without them. Returns a summary per teaser.
     """
     by_number: dict[str, list[TeaserDraft]] = {}
     for t in drafts:
@@ -326,8 +335,8 @@ def export_teasers(
         if backgrounds is not None:
             try:
                 _s, bg = backgrounds.find(t.teaser.project.id, t.teaser.background.id)
-            except ValueError:
-                bg = None
+            except BackgroundError as e:
+                raise DraftError(f"draft {t.id}'s background: {e}") from e
         record = export_record(t, anchors, bg)
         (out / f"{number}.png").write_bytes(t.image)
         (out / f"{number}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

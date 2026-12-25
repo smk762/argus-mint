@@ -27,6 +27,7 @@ from tests.test_teasers import (
     REPO,
     Stub,
     _make,
+    _wait,
     app,  # noqa: F401 - a fixture
     choose,
     rendered_background,
@@ -77,9 +78,9 @@ def test_where_a_frame_lives_decides_its_scope(tmp_path):
     f.write_text(f.read_text().replace("id: harbour-feed", "id: elsewhere/harbour-feed"))
     with pytest.raises(FrameError, match=f"is named {PID}/<name>, not 'elsewhere/harbour-feed'"):
         load_frame(f)
-    for bad in ("a/b/c", "/x", "x/", "Upper/x"):
+    for bad in (f"{PID}/b/c", f"{PID}/", f"{PID}/Upper"):
         f.write_text(re.sub(r"^id: .*$", f"id: {bad}", f.read_text(), flags=re.MULTILINE))
-        with pytest.raises(FrameError):
+        with pytest.raises(FrameError, match="should match pattern"):
             load_frame(f)
 
 
@@ -158,10 +159,7 @@ def test_a_teaser_draft_over_http_records_the_projects_frame(app):  # noqa: F811
     c = build()
     r = c.post(f"/projects/{PID}/scenes/shoreline/1/backgrounds", headers=AUTH)
     assert r.status_code == 202
-    for _ in range(200):
-        s = c.get(f"/projects/{PID}/scenes/shoreline/1/backgrounds").json()
-        if s["job"]["status"] in ("done", "failed"):
-            break
+    s = _wait(c, f"/projects/{PID}/scenes/shoreline/1/backgrounds")
     bg = s["backgrounds"][0]["id"]
     c.post(f"/projects/{PID}/backgrounds/{bg}/review", json={"decision": "approve", "by": "m"}, headers=AUTH)
     choose(root, "T2", bg)
@@ -218,12 +216,16 @@ def spec(tmp_path):
     return src / "capture.json"
 
 
+def _loaded(html: Path) -> dict[Path, str]:
+    return {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in (html, html.parent / "page.css")}
+
+
 def stub_renderer(size=(200, 100), calls=None):
     def render(html: Path, width: int, height: int):
         if calls is not None:
             calls.append((html, width, height))
         return capture_frame.Rendered(
-            png=_png(size), loaded=[html.parent / "page.css"], versions={"playwright": "9.9", "chromium": "999.0"}
+            png=_png(size), loaded=_loaded(html), versions={"playwright": "9.9", "chromium": "999.0"}
         )
 
     return render
@@ -256,6 +258,19 @@ def test_capture_writes_the_overlay_and_a_frame_that_records_its_sources(spec):
     assert again_png == png and again_png.read_bytes() == first
 
 
+def test_a_source_saved_during_the_capture_is_recorded_as_the_page_got_it(spec):
+    css = spec.parent / "page.css"
+    served = hashlib.sha256(css.read_bytes()).hexdigest()
+
+    def render(html: Path, width: int, height: int):
+        out = stub_renderer()(html, width, height)
+        css.write_text("div { color: red }")
+        return out
+
+    _, frame = capture_frame.capture(spec, renderer=render)
+    assert f"# capture.source: src/page.css sha256 {served}" in frame.read_text()
+
+
 def test_capture_never_overwrites_a_reviewed_frame(spec):
     _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())
     frame.write_text(
@@ -265,20 +280,12 @@ def test_capture_never_overwrites_a_reviewed_frame(spec):
     with pytest.raises(capture_frame.CaptureError, match="never changes; capture a new version"):
         capture_frame.capture(spec, renderer=stub_renderer())
     assert (frame.read_text(), (frame.parent / "test-feed-v1.png").read_bytes()) == before
-    # a spec copied for v2 that still names v1's overlay is refused too: it would move v1's hash
-    doc = json.loads(spec.read_text())
-    doc["yaml"], doc["frame"] = "../test-feed-v2.yaml", {**SPEC_FRAME, "version": 2}
-    spec.write_text(json.dumps(doc))
-    with pytest.raises(capture_frame.CaptureError, match="overlay of test-feed-v1.yaml, which is approved"):
-        capture_frame.capture(spec, renderer=stub_renderer(size=(50, 50)))
-    assert (frame.read_text(), (frame.parent / "test-feed-v1.png").read_bytes()) == before
-    assert not (frame.parent / "test-feed-v2.yaml").exists()
 
 
-@pytest.mark.parametrize("spelling", ["./test-feed-v1.png", "sub/../test-feed-v1.png"])
-def test_a_reviewed_sibling_naming_the_overlay_another_way_stops_the_capture(spec, spelling):
-    """The overlay a sibling names is resolved as the frame loader resolves it, so another spelling of the
-    same PNG is still that approved frame's overlay."""
+@pytest.mark.parametrize("spelling", ["test-feed-v1.png", "./test-feed-v1.png", "sub/../test-feed-v1.png"])
+def test_a_reviewed_sibling_naming_the_overlay_stops_the_capture(spec, spelling):
+    """A spec copied for v2 that still names v1's overlay would move v1's hash. The overlay is resolved as the
+    frame loader resolves it, so another spelling of the same PNG is still that approved frame's."""
     _png_path, frame = capture_frame.capture(spec, renderer=stub_renderer())
     (frame.parent / "sub").mkdir()
     frame.write_text(
@@ -340,18 +347,22 @@ def test_capture_rolls_the_png_back_when_it_fails_before_the_yaml_is_written(spe
     png, frame = capture_frame.capture(spec, renderer=stub_renderer())  # a draft to recapture
     before = frame.read_text(), png.read_bytes()
 
-    def no_temp(*_a, **_k):
+    on_disk = []
+
+    def no_temp(*_a, **_k):  # the YAML's temp file: the new PNG is already in place
+        on_disk.append(png.read_bytes())
         raise OSError(28, "No space left on device")
 
     def other_art(html: Path, width: int, height: int):  # same size, other pixels: a new PNG would differ
         im = Image.new("RGBA", (width, height), (200, 10, 10, 255))
         out = io.BytesIO()
         im.save(out, format="PNG")
-        return capture_frame.Rendered(png=out.getvalue(), loaded=[html.parent / "page.css"], versions={})
+        return capture_frame.Rendered(png=out.getvalue(), loaded=_loaded(html), versions={})
 
     monkeypatch.setattr(capture_frame.tempfile, "mkstemp", no_temp)
     with pytest.raises(OSError, match="No space left"):
         capture_frame.capture(spec, renderer=other_art)
+    assert on_disk and on_disk[0] != before[1]  # it was replaced, so the rollback ran
     assert (frame.read_text(), png.read_bytes()) == before
     png.unlink()
     frame.unlink()

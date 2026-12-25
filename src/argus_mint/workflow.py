@@ -8,6 +8,7 @@ the moderator and the owner have both approved the exact image (hard rule 9).
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,14 +16,14 @@ from argus_cortex.hashing import sha256_hex
 from eth_account.signers.local import LocalAccount
 
 import argus_mint
-from argus_mint._codec import hex0x
+from argus_mint._codec import hex0x, to_address
 from argus_mint.bios import Bio, BioError, BioFailed, BioTemplate, TextGuard, Writer, write_bio
-from argus_mint.cards import BioRecord, CardDraft, DraftError, check_publishable
+from argus_mint.cards import BioRecord, CardDraft, DraftError, Edit, check_publishable
 from argus_mint.frames import FrameError, LoadedFrame, check_style, compose, require_approved
 from argus_mint.library import LibraryEntry, LibraryError, check_entry
 from argus_mint.metadata import CardStyle, card_metadata, content_hash
 from argus_mint.pin import Pinner
-from argus_mint.render import Darklight, RenderError, render, render_for_review
+from argus_mint.render import Darklight, Rendered, RenderError, render, render_for_review
 from argus_mint.templates import LoraChoice, Template, fill
 from argus_mint.vouchers import Domain, MintVoucher, sign, typed_data
 
@@ -112,10 +113,15 @@ def create_draft(
     Raises the domain errors of each step: ``TemplateError``, ``RenderError``, ``DarkroomError``,
     ``BioError``/``BioFailed``, ``FrameError``.
     """
+    to = to_address(to)  # what only a voucher or the draft itself would refuse, before a render is paid for
+    if not name:
+        raise ValueError("a card needs a name")
     texts = dict(texts or {})
     made_with = {"argus-mint": argus_mint.__version__}
     if frame is not None:
         require_approved(frame)
+        if frame.frame.project is not None:
+            raise FrameError(f"frame {frame.frame.id} is project {frame.frame.project}'s, for its teasers only")
     check_texts(texts, frame)
     style = _plain_to_none(style)
     if style is not None:
@@ -128,8 +134,6 @@ def create_draft(
         raise ValueError("a library entry needs its image, not a renderer")
     if library is not None and loras:
         raise ValueError("a library entry was rendered without chosen LoRAs; render instead")
-    if library is not None and model not in (None, library.model):
-        raise ValueError(f"the library entry was rendered with {library.model}, not {model}")
     if bio is not None and (writer is None or guard is None):
         raise ValueError("a bio needs a writer and a text guard")
     if bio is not None:
@@ -202,11 +206,18 @@ def publish(
     the metadata: a card's provenance (:meth:`CardDraft.provenance`), or a teaser's
     (:meth:`CardDraft.teaser_provenance`, described by its alt text, with its derived asset id).
     """
-    if draft.kind == "teaser" and (draft.teaser is None or draft.frame is None):  # pragma: no cover - the model refuses
-        raise DraftError("a teaser draft needs its teaser record and frame")
-    if draft.kind == "card" and draft.asset_id is None:  # pragma: no cover - the model refuses
-        raise DraftError("a card draft needs its asset_id")
     check_publishable(draft, art, image)
+    if deadline is None:
+        deadline = int(time.time()) + ttl
+    if deadline <= time.time():
+        raise DraftError("the voucher would already be expired: its deadline is in the past")
+    try:  # all but the content hash is known before the pins, so a bad address or price pins nothing
+        voucher = MintVoucher(
+            to=draft.to, asset_id=draft.mint_asset_id(), content_hash=bytes(32), price=price, deadline=deadline
+        )
+        domain = Domain(chain_id=chain_id, verifying_contract=card)
+    except ValueError as e:
+        raise DraftError(f"no voucher can be signed: {e}") from e
     req = draft.request
     if draft.kind == "teaser":
         t = draft.teaser
@@ -235,14 +246,7 @@ def publish(
             provenance=draft.provenance(art_cid),
         )
     metadata_cid = pinner.pin_json(doc, f"{stem}-metadata.json")
-    voucher = MintVoucher(
-        to=draft.to,
-        asset_id=draft.mint_asset_id(),
-        content_hash=content_hash(doc),
-        price=price,
-        deadline=deadline if deadline is not None else int(time.time()) + ttl,
-    )
-    domain = Domain(chain_id=chain_id, verifying_contract=card)
+    voucher = voucher.model_copy(update={"content_hash": content_hash(doc)})
     return {
         "signer": signer.address,
         "render": {
@@ -284,11 +288,13 @@ def sample_card(
     style: CardStyle | None = None,
     model: str | None = None,
     loras: tuple[LoraChoice, ...] = (),
+    on_render: Callable[[Rendered], None] | None = None,
 ) -> Sample:
     """Render a sample of a template (any status), with an optional bio and frame (any status).
 
     A failed render or bio is reported in the item (``error``), not raised, so a batch of
     samples keeps going; a backend failure (``DarkroomError``, ``BioError``) is raised.
+    ``on_render`` gets the finished render first, to keep it if the bio's backend then fails.
     """
     texts = dict(texts or {})
     check_texts(texts, frame)
@@ -298,6 +304,8 @@ def sample_card(
     except RenderError as e:
         item |= {"error": str(e), "attempts": [a.to_json() for a in e.attempts]}
         return Sample(item, None, None)
+    if on_render is not None:
+        on_render(r)
     item |= {"prompt": r.request.prompt, "seed": r.seed, "attempts": [a.to_json() for a in r.attempts]}
     bio_text = None
     if bio is not None and writer is not None and guard is not None:
@@ -332,8 +340,6 @@ def edit_text(
     The new image needs both approvals again; the old reviews stay as history. Hand-written
     text never goes to a model (hard rule 1).
     """
-    from argus_mint.cards import Edit
-
     if draft.kind == "teaser":
         raise DraftError("a teaser's text is its reviewed line and project: save a new version of those instead")
     if draft.frame is None:
@@ -374,7 +380,6 @@ def edit_text(
     if style is not None:
         candidate = _plain_to_none(style)
         if candidate != draft.style:
-            check_style(frame, candidate)
             new_style = candidate
             fields.append("style")
     if not fields:

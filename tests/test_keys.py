@@ -65,10 +65,27 @@ def test_missing_keystore(keystores):
         load_signer("ghost", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
 
 
+@pytest.mark.parametrize("doc", ["{}", "[]", '{"version": 3}', '{"version": 3, "crypto": {}}', '{"version": 2}'])
+def test_a_json_file_that_is_not_a_keystore(tmp_path, doc):
+    path = tmp_path / "wrong.json"
+    path.write_text(doc)
+    with pytest.raises(KeyLoadError, match="not a v3 keystore"):
+        load_signer(str(path), {}, prompt=lambda _: "pw")
+
+
 def test_unreadable_password_file(keystores, tmp_path):
-    env = {KEYSTORE_DIR_ENV: str(keystores), PASSWORD_FILE_ENV: str(tmp_path / "absent")}
-    with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV):
-        load_signer("deployer", env, prompt=_no_prompt)
+    (tmp_path / "utf16").write_bytes(b"\xff\xfeh\x00")
+    for name in ("absent", "utf16"):
+        env = {KEYSTORE_DIR_ENV: str(keystores), PASSWORD_FILE_ENV: str(tmp_path / name)}
+        with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
+            load_signer("deployer", env, prompt=_no_prompt)
+        assert "0xff" not in str(e.value)  # a byte of the password
+
+
+def test_a_blank_setting_is_unset(keystores):
+    env = {KEYSTORE_DIR_ENV: str(keystores), PASSWORD_FILE_ENV: " "}
+    assert load_signer("deployer", env, prompt=lambda _: "hunter2").address == ADDRESS
+    assert load_signer(" ", {KEY_ENV: KEY}).address == ADDRESS
 
 
 def test_env_key_and_none():

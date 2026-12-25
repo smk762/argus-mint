@@ -138,21 +138,21 @@ jobs:
       final: ${{ steps.tag.outputs.final }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        if: github.event_name == 'repository_dispatch'
       - id: tag
         env:
           CORTEX_VERSION: ${{ github.event.client_payload.version }}
         run: |
+          refs=$(git ls-remote --tags origin 'refs/tags/v*')
+          # The newest final release (vX.Y.Z).
+          tag=$(echo "$refs" | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)\(\^{}\)\{0,1\}$|\1|p' | sort -uV | tail -n1)
           if [ "$GITHUB_EVENT_NAME" != repository_dispatch ]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            # A final release (vX.Y.Z) moves `latest`; a pre-release doesn't.
-            if echo "$GITHUB_REF_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then final=true; else final=false; fi
+            # The newest final release moves `latest`; a pre-release or a patch to an older line doesn't.
+            if [ "$GITHUB_REF_NAME" = "$tag" ]; then final=true; else final=false; fi
             echo "final=$final" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          refs=$(git ls-remote --tags origin 'refs/tags/v*')
-          tag=$(echo "$refs" | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)\(\^{}\)\{0,1\}$|\1|p' | sort -uV | tail -n1)
           if [ -z "$tag" ]; then
             echo "::notice::No release tag yet, so no image to rebuild for cortex $CORTEX_VERSION."
             exit 0

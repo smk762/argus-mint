@@ -20,22 +20,20 @@ public metadata or provenance.
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import stat
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -77,8 +75,6 @@ __all__ = [
     "load_draft",
     "review",
     "save_draft",
-    "write_atomic",
-    "write_atomic_bytes",
 ]
 
 Role = Literal["moderator", "owner"]
@@ -253,13 +249,6 @@ class Post(BaseModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     recorded_at: AwareDatetime
     by: Literal["poster", "moderator"]
-
-    @field_validator("url")
-    @classmethod
-    def _http(cls, v: str | None) -> str | None:
-        if v is not None and not v.startswith(("https://", "http://")):
-            raise ValueError("a post's url is an http(s) URL")
-        return v
 
 
 class TeaserFile(BaseModel):
@@ -482,41 +471,6 @@ class CardDraft(BaseModel):
         )
 
 
-def write_atomic(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
-    write_atomic_bytes(path, text.encode("utf-8"))
-
-
-def write_atomic_bytes(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    _fsync_dir(path.parent)
-
-
-def _fsync_dir(directory: Path) -> None:
-    """Persist a rename in ``directory`` (best effort: not every platform can open a directory)."""
-    try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def review(
     draft: CardDraft,
     *,
@@ -526,7 +480,7 @@ def review(
     note: str = "",
     at: datetime | None = None,
 ) -> CardDraft:
-    """``draft`` with one more decision. Each role decides once per image; a rejected draft is closed."""
+    """``draft`` with one more decision. Each role decides once per image; a rejected image is closed."""
     if draft.status == "rejected":
         raise DraftError("this image was rejected; edit the card's text or render a new draft")
     if role not in draft.awaiting():
@@ -557,25 +511,23 @@ def check_publishable(draft: CardDraft, art: bytes, image: bytes) -> None:
 
 def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, image: bytes | None = None) -> None:
     """Write ``draft.json`` (and the images, when given) into ``directory``."""
-    directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if art is not None:
-        write_atomic_bytes(directory / ART_FILE, art)
+        write_atomic(directory / ART_FILE, art)
     if image is not None and draft.frame is not None:
-        write_atomic_bytes(directory / CARD_FILE, image)
+        write_atomic(directory / CARD_FILE, image)
     write_atomic(directory / DRAFT_FILE, draft.model_dump_json(indent=2) + "\n")
 
 
 def load_draft(directory: Path) -> tuple[CardDraft, bytes, bytes]:
     """The draft in ``directory`` with its art and card image bytes."""
-    directory = Path(directory)
     try:
         draft = CardDraft.model_validate(json.loads((directory / DRAFT_FILE).read_text(encoding="utf-8")))
         art = (directory / ART_FILE).read_bytes()
         image = (directory / CARD_FILE).read_bytes() if draft.frame is not None else art
     except OSError as e:
         raise DraftError(f"{directory}: {e}") from e
-    except (ValueError, ValidationError) as e:
+    except ValueError as e:
         raise DraftError(f"{directory}/{DRAFT_FILE}: {e}") from e
     return draft, art, image
 
@@ -656,7 +608,7 @@ class DraftStore:
             return ()
         try:
             return tuple(Post.model_validate(p) for p in json.loads(f.read_text(encoding="utf-8"))["posts"])
-        except (OSError, ValueError, KeyError, TypeError, ValidationError) as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
             raise DraftError(f"{f}: {e}") from e
 
     def add_post(self, draft_id: str, post: Post) -> tuple[Post, ...]:

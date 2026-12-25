@@ -25,7 +25,7 @@ Errors are JSON `{"detail": …}`. `detail` is usually a sentence; a failed rend
 | 401 / 403 | missing or wrong token; bad, reused or expired challenge; signer isn't the owner |
 | 404 | no such draft, template, frame, bio, sample or library entry |
 | 409 | the state doesn't allow it: already reviewed, rejected, published, not approved, nothing changed, darkroom can't render the template |
-| 422 | the request is invalid: a value outside a template's list, an unknown slot, a past deadline, every render attempt rejected |
+| 422 | the request is invalid: a value outside a template's list, an unknown slot, a past deadline, every render attempt rejected, or darkroom failing during a render |
 | 502 | a backend (darkroom, the bio writer, IPFS) failed |
 | 503 | the server isn't configured for this (no darkroom, writer, SIWE domain, signer, IPFS or Card) |
 
@@ -133,7 +133,7 @@ The four reads need no token, for every status: a card's owner has no token and 
 ```json
 {
   "template": {"id": "example-portrait", "version": 1},
-  "variables": {"role": "ranger", "colour": "none", "pose": "standing"},
+  "variables": {"gender": "female", "role": "ranger", "colour": "emerald", "pose": "on guard", "background": "forest"},
   "seed": 81234,
   "model": null,
   "loras": [],
@@ -149,7 +149,7 @@ The four reads need no token, for every status: a card's owner has no token and 
 - Give exactly one of `asset` (the asset id is keccak256 of its UTF-8) or `asset_id` (`0x` + 64 hex).
 - Instead of `variables`/`seed`/`model`, give `library: "<entry id>"` to use a pre-rendered portrait; its variables, seed and checkpoint apply. `variables` and `model` may be left out or must match the entry; `seed` is ignored; `loras` must be empty.
 - Optional: `description` (default: the bio), `external_url`, `style`.
-- The template, frame and bio template are named by id and version, never by path, and must be approved.
+- The template, frame and bio template are named by id and version, never by path, and must be approved. The shipped `card-green` and `example-bio` are drafts: review them first, or leave `frame`, `bio` and `texts` out.
 
 Rendering can take a while: the request returns when the draft is made. If every attempt is rejected the answer is 422 with `{error, attempts}`; a bio that can't be written is 422 with `{error, bio_attempts}`.
 
@@ -177,7 +177,7 @@ Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": ""}` w
 | `GET /samples` | | jobs, newest first, `{items, total}`, paged with `limit`/`offset` |
 | `GET /samples/{id}` | | `{id, status: queued\|running\|done\|failed, items, …}`; each item says whether `art` and `framed` exist |
 | `GET /samples/{id}/{n}/art`, `/framed` | | sample *n*'s images (PNG) |
-| `POST /frames/{id}/{version}/preview` | | a frame (any status) on existing art: `{"art": {"draft": "<id>"}}` or `{"art": {"sample": "<id>", "n": 0}}`, plus optional `name`, `bio`, `texts`, `style`. Returns a PNG |
+| `POST /frames/{id}/{version}/preview` | | a frame (any status) on existing art: `{"art": {"draft": "<id>"}}` or `{"art": {"sample": "<id>", "n": 1}}` (samples count from 1), plus optional `name`, `bio`, `texts`, `style`. Returns a PNG |
 | `POST /frames/{id}/{version}/layout` | | `{"texts": {…}}` → where each line goes, for a browser preview |
 | `GET /frames/{id}/{version}/fonts/<path>` | | a font the frame names |
 

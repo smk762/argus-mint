@@ -32,28 +32,29 @@ COPY . .
 RUN uv pip install --system --no-cache "certifi>=2026.10.19" ".[server]"
 
 # The example templates, frames and bios ship in /app; mount your own over them.
-# Drafts (and their published vouchers), sample jobs and scene backgrounds live on a volume.
+# Drafts (and their published vouchers), sample jobs, scene backgrounds, anchors and training records live on a volume.
 ENV ARGUS_MINT_TEMPLATES_DIR=/app/templates \
     ARGUS_MINT_FRAMES_DIR=/app/frames \
     ARGUS_MINT_BIOS_DIR=/app/bios \
     ARGUS_MINT_PROJECTS_DIR=/app/projects \
     ARGUS_MINT_DRAFTS_DIR=/data/drafts \
     ARGUS_MINT_SAMPLES_DIR=/data/samples \
-    ARGUS_MINT_BACKGROUNDS_DIR=/data/backgrounds
+    ARGUS_MINT_BACKGROUNDS_DIR=/data/backgrounds \
+    ARGUS_MINT_ANCHORS_DIR=/data/anchors \
+    ARGUS_MINT_TRAINING_DIR=/data/training
 # gpu-tenant.yaml is in /app (COPY . .), where argus-cortex looks for the GPU tenant manifest.
-# .dockerignore keeps .git, .env files, keys and keystores out of the build context, so out of the image.
 
 # Run unprivileged: uid/gid 1000, the usual first host user, so bind mounts stay writable without
 # a chown. The service writes reviews and guard verdicts into the reviewed files (templates, frames,
-# bios, projects), its default library/ and training/ under /app, and everything under /data, so
+# bios, projects), its default library/ under /app, and everything under /data, so
 # the user owns those, chowned after the COPY so the copied files are included. /app itself, the
 # code and gpu-tenant.yaml stay root-owned. The suite file's group (8120) comes from compose's
 # group_add. /data is made and chowned before VOLUME, so a new volume starts owned by mint.
 RUN groupadd --gid 1000 mint \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/mint --shell /usr/sbin/nologin mint \
-    && mkdir -p /data /app/library /app/training \
+    && mkdir -p /data /app/library \
     && chown mint:mint /data \
-    && chown -R mint:mint /app/templates /app/frames /app/bios /app/projects /app/library /app/training
+    && chown -R mint:mint /app/templates /app/frames /app/bios /app/projects /app/library
 ENV HOME=/home/mint
 USER mint
 

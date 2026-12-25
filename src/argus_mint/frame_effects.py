@@ -211,10 +211,7 @@ def _noise(im: Any, e: Noise, art_sha256: bytes, index: int) -> Any:
 def _chromatic(im: Any, e: ChromaticAberration) -> Any:
     image_mod, _, _ = _pil()
     w, h = im.size
-    # check_window refuses a shift this window can't take; clamped here too, so a smaller image never crashes.
-    s = min(e.shift, (min(w, h) - 1) // 2)
-    if s < 1:
-        return im
+    s = e.shift  # check_window refuses one this window can't take
     r, g, b, a = im.split()
     bicubic = image_mod.Resampling.BICUBIC
     red = r.resize((w + 2 * s, h + 2 * s), bicubic).crop((s, s, s + w, s + h))
@@ -225,11 +222,7 @@ def _chromatic(im: Any, e: ChromaticAberration) -> Any:
 
 def _vignette(im: Any, e: Vignette) -> Any:
     image_mod, _, _ = _pil()
-    # Pillow's radial gradient: 0 at the centre, reaching 255 at the edge midpoints of its square (and
-    # clamped there, so 255 on and outside the inscribed circle); stretched to the window, 255 from its
-    # inscribed ellipse out. So ``start`` and the full ``strength`` are measured to that ellipse, not to the
-    # corners. Kept as it is: its bytes are pinned and approved frames were reviewed with this look
-    # (hard rule 7); a corner-normalised falloff would be a new, separately reviewed effect.
+    # 0 at the centre, about 180 at the edge midpoints, 255 at the corners; its bytes are pinned (hard rule 7).
     distance = image_mod.radial_gradient("L").resize(im.size, image_mod.Resampling.BILINEAR)
 
     def dark(v: int) -> int:

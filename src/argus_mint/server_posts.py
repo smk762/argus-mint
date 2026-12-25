@@ -71,7 +71,7 @@ def add_post_routes(
 
         items = []
         for t in teaser_drafts(drafts, project):
-            if not t.approved:
+            if not t.approved or t.posts is None:  # one whose posts can't be read may be posted already
                 continue
             d, rec = t.draft, t.teaser
             b = bundle(rec.project.id)

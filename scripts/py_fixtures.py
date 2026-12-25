@@ -17,6 +17,7 @@ from eth_account import Account
 from eth_utils import to_checksum_address
 
 from argus_mint import merkle
+from argus_mint._codec import hex0x
 from argus_mint.metadata import Attribute, Provenance, card_metadata, content_hash
 from argus_mint.vouchers import Domain, MintVoucher, sign, voucher_digest
 
@@ -27,10 +28,6 @@ ANVIL_KEY0 = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
 CARD_ADDRESS = to_checksum_address("0x" + "ca" * 20)  # forge tests deploy Card here (deployCodeTo)
 CHAIN_ID = 31337
 CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
-
-
-def _h(b: bytes) -> str:
-    return "0x" + b.hex()
 
 
 def vouchers() -> dict[str, Any]:
@@ -65,12 +62,12 @@ def vouchers() -> dict[str, Any]:
         out.append(
             {
                 "to": v.to,
-                "assetId": _h(v.asset_id),
-                "contentHash": _h(v.content_hash),
+                "assetId": hex0x(v.asset_id),
+                "contentHash": hex0x(v.content_hash),
                 "price": str(v.price),
                 "deadline": v.deadline,
-                "digest": _h(voucher_digest(v, domain)),
-                "signature": _h(sign(v, domain, signer)),
+                "digest": hex0x(voucher_digest(v, domain)),
+                "signature": hex0x(sign(v, domain, signer)),
             }
         )
     return {"chainId": CHAIN_ID, "card": CARD_ADDRESS, "signer": signer.address, "vouchers": out}
@@ -84,9 +81,9 @@ def proofs() -> dict[str, Any]:
         cases.append(
             {
                 "count": n,
-                "root": _h(tree.root),
-                "values": [_h(v) for v in values],
-                "proofs": [[_h(p) for p in tree.proof(i)] for i in range(n)],
+                "root": hex0x(tree.root),
+                "values": [hex0x(v) for v in values],
+                "proofs": [[hex0x(p) for p in tree.proof(i)] for i in range(n)],
             }
         )
     return {"cases": cases}

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import httpx
 import pytest
 
@@ -45,7 +43,7 @@ def test_kubo_pinner_pins_canonical_json():
 
     def handler(request: httpx.Request) -> httpx.Response:
         bodies.append(request.content)
-        return httpx.Response(200, text=json.dumps({"Hash": "bafyjson"}))
+        return httpx.Response(200, json={"Hash": "bafyjson"})
 
     p = KuboPinner(client=httpx.Client(transport=httpx.MockTransport(handler)))
     p.pin_json({"z": 1, "a": "é"}, "m.json")
