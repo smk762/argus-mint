@@ -69,8 +69,9 @@ class FakeCurator:
 
     def upload(self, folder, files):
         self.calls.append(("upload", (folder, [n for n, _ in files])))
-        self.files |= dict(files)
-        return {"folder": folder, "saved": [n for n, _ in files], "skipped": [], "errors": []}
+        skipped = [n for n, _ in files if n in self.files]  # never overwritten, as in the real one
+        self.files = dict(files) | self.files
+        return {"folder": folder, "saved": len(files) - len(skipped), "skipped": skipped, "errors": []}
 
     def scan(self, body):
         self.calls.append(("scan", body))
@@ -204,6 +205,12 @@ class FakeForge:
             "_export_dir": body["export_dir"],
             "_output": out_name,
         }
+        if self.report != "legacy":  # forge 0.5.0 hashes the config it launches with
+            kohya = self.exports / body["export_dir"] / "forge" / "kohya"
+            self.runs[run_id]["config_sha256"] = {
+                f"forge/kohya/{n}": hashlib.sha256((kohya / n).read_bytes()).hexdigest()
+                for n in ("config.toml", "dataset.toml")
+            }
         self.export = body["export_dir"]
         if idempotency_key:
             self.keys[idempotency_key] = run_id
@@ -262,7 +269,7 @@ class FakeProof:
             return None
         return {
             "run_id": run_id,
-            "verdict": {"passed": True, "pending": self.pending, "reasons": []},
+            "verdict": {"passed": not self.pending, "pending": self.pending, "reasons": []},
             "aggregate": {"means": {"identity": 0.72, "likeness": None}},
         }
 
@@ -470,6 +477,10 @@ def test_a_held_out_reference_never_reaches_training(world, tmp_path):
     (b / "y.png").write_bytes(png(8, 8, (1, 2, 3)))  # the same image under another name
     with pytest.raises(TrainingError, match="held-out references are training images"):
         check_held_out(a, b)
+    with pytest.raises(TrainingError, match="held-out references are missing"):
+        check_held_out(a, tmp_path / "none")
+    with pytest.raises(TrainingError, match="training images are missing"):
+        check_held_out(tmp_path / "none", b)
 
     _, _, exports, _ = world
     c, sib, _ = make(world, curator=FakeCurator(exports, overlap=True))
@@ -486,6 +497,8 @@ def test_pin_needs_a_passing_proof_run(world):
     assert judge(passing, "identity", 0.75)[0] is False
     assert judge({**passing, "verdict": {"passed": False}}, "identity", None)[0] is False
     assert judge({**passing, "verdict": {"passed": True, "pending": True}}, "identity", None)[0] is False
+    waiting = judge({**passing, "verdict": {"passed": False, "pending": True}}, "identity", None)
+    assert waiting[0] is False and any("person's ratings" in r for r in waiting[4])
     assert judge({**passing, "aggregate": {"means": {"identity": None}}}, "identity", None)[0] is False
     likeness = {"verdict": {"passed": True}, "aggregate": {"means": {"likeness": 0.9}}}
     assert judge(likeness, "likeness", None)[0] is False  # likeness has no weight in proof's verdict
@@ -501,8 +514,28 @@ def test_pin_needs_a_passing_proof_run(world):
     v = step(c, "pin", expect="failed")
     assert "another LoRA" in v["record"]["runs"][-1]["error"]
     proof.other_lora = False
+    real = proof.manifest
+    for change, error in (
+        (lambda m: m | {"run_id": "another"}, "manifest is for run 'another'"),
+        (lambda m: m | {"loras": [m["loras"][0] | {"name": "mint/other.safetensors"}]}, "another LoRA"),
+        (lambda m: m | {"loras": [*m["loras"], {"name": "x", "sha256": "0" * 64}]}, "another LoRA"),
+    ):
+        proof.manifest = lambda run_id, change=change: change(real(run_id))
+        v = step(c, "pin", expect="failed")
+        assert error in v["record"]["runs"][-1]["error"]
+    proof.manifest = real
     v = step(c, "pin")
     assert v["record"]["pinned"]["identity_version"] == 2
+
+
+def test_select_refuses_an_image_curator_kept_from_an_earlier_training(world):
+    _, _, exports, _ = world
+    curator = FakeCurator(exports)
+    curator.files["keeper-v1-01.png"] = b"an older render"
+    c, _sib, _ = make(world, upto=1, curator=curator)
+    v = step(c, "select", expect="failed")
+    assert "another image as keeper-v1-01.png" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["selection"] is None
 
 
 # -- each step ----------------------------------------------------------------------------------------------
@@ -704,6 +737,24 @@ def test_train_refuses_a_run_of_a_config_that_differs_only_where_mint_reads_noth
     c, _sib, _ = make(world, upto=3, forge=forge)
     v = step(c, "train", expect="failed")
     assert "ran a config.toml other than the one mint's /config wrote" in v["record"]["runs"][-1]["error"]
+    assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
+
+
+def test_train_refuses_a_config_swapped_for_the_run_and_put_back(world):
+    _, _, exports, loras = world
+    forge = FakeForge(exports)
+    forge.intrude = {"learning_rate": "0.5"}
+    start = forge.run
+
+    def run_then_restore(body, idempotency_key=None):
+        state = start(body, idempotency_key)
+        forge._forge(next(b for k, b in forge.calls if k == "config"))
+        return state
+
+    forge.run = run_then_restore
+    c, _sib, _ = make(world, upto=3, forge=forge)
+    v = step(c, "train", expect="failed")
+    assert "was launched with a config.toml other than mint's" in v["record"]["runs"][-1]["error"]
     assert v["record"]["lora"] is None and not list(loras.rglob("*.safetensors"))
 
 
@@ -1091,8 +1142,17 @@ def test_a_proof_auth_refusal_names_the_variable_and_never_echoes_the_token(
         assert "ARGUS_MINT_PROOF_API_TOKEN or ARGUS_PROOF_API_TOKEN" in message
 
 
-def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
+@pytest.mark.parametrize(
+    ("cls", "call"),
+    [
+        (CuratorClient, lambda c: c.export({})),
+        (ForgeClient, lambda c: c.run({})),
+        (ForgeClient, lambda c: c.status("r")),
+    ],
+)
+def test_a_curator_or_forge_error_never_echoes_its_token(cls, call, monkeypatch):
     monkeypatch.setenv("ARGUS_CURATOR_API_TOKEN", "s3cret")
+    monkeypatch.setenv("ARGUS_FORGE_API_TOKEN", "s3cret")
 
     seen: list[str | None] = []
 
@@ -1101,7 +1161,7 @@ def test_a_curator_or_forge_error_never_echoes_its_token(monkeypatch):
         return httpx.Response(401, json={"detail": f"bad token {request.headers.get('authorization')}"})
 
     with pytest.raises(TrainingClientError) as refused:
-        CuratorClient("https://curator:8101", client=_mock(handler)).export({})
+        call(cls("https://sibling:8101", client=_mock(handler)))
     assert seen == ["Bearer s3cret"]
     assert refused.value.status == 401 and "s3cret" not in str(refused.value)
     assert "s3cret" not in repr(refused.value)

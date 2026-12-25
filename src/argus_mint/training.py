@@ -68,6 +68,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+import structlog
 from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.hashing import sha256_file, sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -106,6 +107,8 @@ __all__ = [
     "split_held_out",
 ]
 
+log = structlog.get_logger(__name__)
+
 STEPS: tuple[str, ...] = ("candidates", "select", "caption", "train", "evaluate", "pin")
 Step = Literal["candidates", "select", "caption", "train", "evaluate", "pin"]
 StepStatus = Literal["queued", "running", "done", "failed"]
@@ -143,7 +146,7 @@ class Forge(Protocol):
 
     def health(self) -> dict[str, Any]: ...
     def config(self, body: dict[str, Any]) -> dict[str, Any]: ...
-    def run(self, body: dict[str, Any]) -> dict[str, Any]: ...
+    def run(self, body: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]: ...
     def status(self, run_id: str) -> dict[str, Any] | None: ...
 
 
@@ -374,12 +377,13 @@ class TrainingStore:
             return r
 
     def all(self) -> list[TrainingRecord]:
+        """Every record that can be read; one that can't is logged and left out."""
         out = []
         for f in sorted(self.root.glob(f"*/*/{RECORD}")):
             try:
                 out.append(TrainingRecord.model_validate(json.loads(f.read_text(encoding="utf-8"))))
-            except (OSError, ValueError, ValidationError):
-                continue
+            except (OSError, ValueError, ValidationError) as e:
+                log.warning("training_record_unreadable", file=str(f), error=str(e))
         return out
 
     def candidate_image(self, r: TrainingRecord, n: int) -> bytes:
@@ -677,6 +681,11 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
             raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
         (proof_dir / "references" / f"identity-{Path(ref.file).name}").write_bytes(data)  # the bytes checked
     check_held_out(train_dir, proof_dir / "references")
+    # curator never overwrites an upload: a folder left from an earlier training keeps that one's images
+    for exported, chosen in ((train_dir, train), (proof_dir / "references", held)):
+        for name in chosen:
+            if sha256_file(exported / name) != names[name].sha256:
+                raise TrainingError(f"curator exported another image as {name}: clear its folder {folder}")
     sel = Selection(
         scan_id=scan_id, kept=len(kept), train=tuple(train), held_out=tuple(held), anchors=tuple(anchors),
         train_export=train_export, proof_export=proof_export,
@@ -789,8 +798,8 @@ def _check_forged_config(
     ones in ``hashes`` (the sha256 of each file as forge's answer to mint's ``/config`` showed it), so
     another ``/config`` that differs only in, say, its learning rate is refused too.
 
-    This reads the files after the run: one swapped during the run and put back before this read
-    isn't seen. Closing that needs forge to report the hash of the config its trainer executed.
+    This reads the files after the run, so one swapped for the run and put back before this read is
+    seen only by the hashes forge itself reports (:func:`_forge_lora`).
     """
     data = {name: _forged_file(export, name, run_id) for name in FORGED_FILES}
     cfg = _toml(data["config.toml"], "config.toml", run_id)
@@ -852,6 +861,11 @@ def _forge_lora(
     # with a separator in it) can't point mint elsewhere
     export = _export_dir(ctx, train_export)
     _check_forged_config(export, config, run_id, base_model, hashes)
+    ran_config = state.get("config_sha256")  # what the trainer read, hashed at launch; None before forge 0.5.0
+    if ran_config is not None:
+        for name, sha in hashes.items():
+            if ran_config.get(f"forge/kohya/{name}") != sha:
+                raise TrainingError(f"forge run {run_id} was launched with a {name} other than mint's /config wrote")
     if Path(rel).name != want:
         raise TrainingError(f"forge run {run_id} trained {Path(rel).name}, not the config's {want}")
     out = (export / rel).resolve()
