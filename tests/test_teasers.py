@@ -892,3 +892,50 @@ def test_check_render_reads_darkrooms_workflows():
     assert check_render(models, model, 1) == []
     assert "with 1 LoRA" in check_render({"checkpoints": [{"name": model, "lora_counts": [0]}]}, model, 1)[0]
     assert "no such checkpoint" in check_render(models, "flux/x.safetensors", 0)[0]
+
+
+def test_revoked_consent_blocks_teaser_draft_and_identity_check(app, tmp_path):
+    from tests.test_references import CONSENTED, IMAGE, RELEASE, SUBJECT, _record
+
+    build, _stub, root = app
+    consent_dir = tmp_path / "consent"
+    consent_dir.mkdir()
+    (consent_dir / f"{RELEASE}.json").write_text(json.dumps(_record()), encoding="utf-8")
+
+    # Attach a consented reference to keeper and re-approve so the identity is valid initially.
+    keeper_file = root / "identities" / "keeper-v1.yaml"
+    doc = yaml.safe_load(keeper_file.read_text(encoding="utf-8"))
+    doc["references"] = [{"file": "refs/jo-01.png", "sha256": IMAGE, "provenance": CONSENTED}]
+    keeper_file.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    approve(root)
+
+    c = build(consent_dir=consent_dir, backgrounds_dir=tmp_path / "bg-consent")
+    url = f"/projects/{PID}/scenes/lamp-room/1/backgrounds"
+    assert c.post(url, headers=AUTH).status_code == 202
+    _wait(c, url)
+    assert (
+        c.post(
+            f"/projects/{PID}/backgrounds/lamp-room-v1-01/review", json={"decision": "approve", "by": "m"}, headers=AUTH
+        ).status_code
+        == 200
+    )
+    choose(root, "T1", "lamp-room-v1-01")
+
+    # While consent is valid, creating a teaser draft succeeds.
+    made = c.post(f"/projects/{PID}/teasers/T1/draft", json={"to": OWNER}, headers=AUTH)
+    assert made.status_code == 201, made.text
+    draft_id = made.json()["id"]
+
+    # Revoke consent: new teaser drafts and identity-check reruns must both be refused (409) without naming the subject.
+    revoked = {"requested_on": "2026-01-10", "effective_on": "2026-01-15", "by": "subject"}
+    (consent_dir / f"{RELEASE}.json").write_text(json.dumps(_record(revocation=revoked)), encoding="utf-8")
+
+    r_draft = c.post(f"/projects/{PID}/teasers/T1/draft", json={"to": OWNER}, headers=AUTH)
+    assert r_draft.status_code == 409
+    assert "(revoked)" in r_draft.json()["detail"]
+    assert SUBJECT not in r_draft.json()["detail"]
+
+    r_check = c.post(f"/drafts/{draft_id}/identity-check", headers=AUTH)
+    assert r_check.status_code == 409
+    assert "(revoked)" in r_check.json()["detail"]
+    assert SUBJECT not in r_check.json()["detail"]

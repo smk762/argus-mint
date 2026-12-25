@@ -1116,6 +1116,7 @@ def create_app(
         moderate=moderate_automatically,
         proof=training.proof,
         detail=detail,
+        consent_dir=cfg.consent_dir,
     )
     add_post_routes(
         app,

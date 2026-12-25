@@ -45,6 +45,28 @@ def test_ids_does_not_raise_when_a_draft_vanishes_after_it_was_seen(tmp_path, mo
     assert "keepkeep" in ids
 
 
+def test_ids_skips_non_directory_and_unreadable_entries(tmp_path, monkeypatch):
+    store = DraftStore(tmp_path)
+    good = tmp_path / "gooddraft1"
+    good.mkdir()
+    (good / "draft.json").write_text("{}")
+    # A regular file matching _DRAFT_ID: (p / "draft.json").stat() raises NotADirectoryError.
+    (tmp_path / "strayfile1").write_text("not a directory")
+    unreadable = tmp_path / "noperm0001"
+    unreadable.mkdir()
+    (unreadable / "draft.json").write_text("{}")
+
+    real_stat = Path.stat
+
+    def deny_unreadable(self, *args, **kwargs):
+        if self.name == "draft.json" and self.parent.name == "noperm0001":
+            raise PermissionError("permission denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_unreadable)
+    assert store.ids() == ["gooddraft1"]
+
+
 def test_save_draft_keeps_the_previous_image_when_the_replace_fails(tmp_path, template_doc, monkeypatch):
     out, _ = make_draft(tmp_path, template_doc, "--placeholder")
     draft, art, image = load_draft(out)

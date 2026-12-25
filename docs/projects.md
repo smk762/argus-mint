@@ -66,7 +66,7 @@ references:
 - A `consented` reference shows a real person. Its consent record, `<release_sha256>.json` in `ARGUS_MINT_CONSENT_DIR`, must be the one its provenance names (same release and subject), must bind this image (its `sha256` is in the record's `reference_images`), and must cover `training` of the subject's face on the day it is checked: not revoked, not expired.
 - Records are read fresh each time, so a revocation counts at once. They name a person, so the directory stays private: nothing serves, logs or copies a record, and a problem names the reference's file and cortex's refusal code, never the subject.
 
-An identity with a reference problem is reported in `checks.problems` and can't be approved (409). Consent can be revoked or expire after approval, so [training](#training-an-identity) checks again whenever it uses the references: `select` (before the anchors go to curator and the held-out ones into proof's export) and `evaluate` (before proof scores against them) stop with the reason if any reference can't be used that day.
+An identity with a reference problem is reported in `checks.problems` and can't be approved (409). Consent can be revoked or expire after approval, so mint re-checks it wherever the identity's references or likeness are used: [training](#training-an-identity)'s `select` (before the anchors go to curator and the held-out ones into proof's export) and `evaluate` (before proof scores against them), `POST /projects/{id}/teasers/{number}/draft` (before rendering a teaser draft), and `POST /drafts/{id}/identity-check` (before scoring against the held-out references) all stop with 409 and the reason if any reference can't be used that day.
 
 ### The spoiler list
 
