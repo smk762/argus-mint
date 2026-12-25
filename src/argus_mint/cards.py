@@ -523,7 +523,6 @@ def review(
     approve: bool,
     by: str,
     note: str = "",
-    at: datetime | None = None,
 ) -> CardDraft:
     """``draft`` with one more decision. Each role decides once per image; a rejected draft is closed."""
     if draft.status == "rejected":
@@ -534,7 +533,7 @@ def review(
         role=role,
         decision="approved" if approve else "rejected",
         by=by,
-        at=at or datetime.now(UTC),
+        at=datetime.now(UTC),
         image_sha256=draft.image_sha256,
         note=note,
     )

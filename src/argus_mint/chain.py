@@ -105,8 +105,7 @@ def send(w3: Web3, fn: Any, account: Any = None, *, value: int = 0, timeout: flo
         )
         tx_hash = w3.eth.send_raw_transaction(account.sign_transaction(tx).raw_transaction)
     else:
-        sender = account or w3.eth.default_account
-        tx_hash = fn.transact({"from": sender, "value": value} if sender else {"value": value})
+        tx_hash = fn.transact({"value": value} | ({"from": account} if account else {}))
     receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=timeout)
     if receipt.status != 1:
         raise TxFailed(f"transaction {tx_hash.hex()} reverted")

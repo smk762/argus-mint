@@ -293,6 +293,30 @@ def test_sample_renders_drafts_to_local_files(tmp_path, template_doc, monkeypatc
     assert len(list((tmp_path / "s").glob("*.png"))) == 3
 
 
+def test_a_sample_keeps_its_art_when_the_writer_is_down(tmp_path, template_doc, monkeypatch):
+    from argus_mint.bios import BioError
+
+    from .test_darkroom import FakeDarkroom
+
+    class Down:
+        def write(self, **kw):
+            raise BioError("the writer is down")
+
+    doc = {**template_doc, "sampling": {"sampler": "euler", "scheduler": "normal", "steps": 20, "cfg": 5.0}}
+    (tmp_path / "t.yaml").write_text(yaml.safe_dump(doc))
+    bio = {"id": "b", "version": 1, "status": "draft", "model": "m", "system": "s", "prompt": "{role}", "max_chars": 90}
+    (tmp_path / "bio.yaml").write_text(yaml.safe_dump(bio))
+    use_darkroom(monkeypatch, FakeDarkroom("passed"))
+    monkeypatch.setattr(cli, "ChatWriter", lambda url, **kw: Down())
+    result = runner.invoke(
+        app,
+        ["sample", str(tmp_path / "t.yaml"), "--out", str(tmp_path / "s"), "--count", "2", "--darkroom", "http://d",
+         "--bio", str(tmp_path / "bio.yaml"), "--writer", "http://w"],
+    )  # fmt: skip
+    assert result.exit_code == 1 and "the writer is down" in result.output
+    assert len(list((tmp_path / "s").glob("01-*.png"))) == 1
+
+
 def test_sample_refuses_an_unknown_text_slot_before_rendering(tmp_path, template_doc, monkeypatch):
     from .test_frames import _frame
 

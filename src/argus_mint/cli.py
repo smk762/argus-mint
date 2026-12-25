@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -28,7 +29,7 @@ from eth_utils import ValidationError as EthValidationError
 import argus_mint
 from argus_mint import gpu, merkle, networks
 from argus_mint._codec import canonical, hex0x, keccak256, to_bytes32
-from argus_mint.bios import WRITER_KEY_ENV, BioFailed, ChatWriter, load_bio, write_bio
+from argus_mint.bios import WRITER_KEY_ENV, BioFailed, ChatWriter, load_bio
 from argus_mint.cards import (
     ART_FILE,
     CARD_FILE,
@@ -42,14 +43,14 @@ from argus_mint.cards import (
     write_atomic,
 )
 from argus_mint.darkroom import DarkroomClient, DarkroomError
-from argus_mint.frames import compose, load_frame
+from argus_mint.frames import load_frame
 from argus_mint.keys import KEY_ENV, KeyLoadError, load_signer
 from argus_mint.library import Library
 from argus_mint.library import build as build_library
 from argus_mint.library import describe as describe_library
 from argus_mint.metadata import ipfs_uri
 from argus_mint.pin import KuboPinner, LocalPinner, PinError, Pinner
-from argus_mint.render import GenResult, RenderError, render_for_review
+from argus_mint.render import GenResult, Rendered, RenderError
 from argus_mint.templates import (
     LoraChoice,
     RenderRequest,
@@ -59,7 +60,7 @@ from argus_mint.templates import (
     load_template,
 )
 from argus_mint.vouchers import Domain, MintVoucher, recover
-from argus_mint.workflow import RESERVED_SLOTS, bio_attempts, card_texts, check_texts, create_draft
+from argus_mint.workflow import RESERVED_SLOTS, create_draft, sample_card
 from argus_mint.workflow import publish as publish_draft
 
 
@@ -247,11 +248,13 @@ def _parse_loras(items: list[str]) -> tuple[LoraChoice, ...]:
     return tuple(out)
 
 
-def _parse_texts(pairs: list[str]) -> dict[str, str]:
+def _parse_texts(pairs: list[str], frame: Path | None) -> dict[str, str]:
     texts = _parse_vars(pairs, "--text", "slot=text")
     for key in RESERVED_SLOTS:
         if key in texts:
             raise typer.BadParameter(f"the {key} slot is filled by argus-mint", param_hint="--text")
+    if texts and frame is None:
+        raise typer.BadParameter("display text needs a --frame to draw it on", param_hint="--text")
     return texts
 
 
@@ -303,13 +306,10 @@ def sample(
     darkroom = _darkroom_url(darkroom, required=True)
     t = load_template(template)
     fixed = _parse_vars(var)
-    extra = _parse_texts(text)
+    extra = _parse_texts(text, frame)
     loras = _parse_loras(lora)
     lf = load_frame(frame) if frame else None
     bt = load_bio(bio) if bio else None
-    if extra and lf is None:
-        raise typer.BadParameter("display text needs a --frame to draw it on", param_hint="--text")
-    check_texts(extra, lf)
     bio_writer = _writer(writer, priority="batch") if bt else None
     unknown = fixed.keys() - t.variables.keys()
     if unknown:
@@ -323,38 +323,29 @@ def sample(
     client = DarkroomClient(darkroom, policy=policy, priority="batch")
     out.mkdir(parents=True, exist_ok=True)
     results = []
+
+    def keep_art(n: int, r: Rendered) -> None:  # it passed its checks: kept, whatever happens to the bio
+        (out / f"{n:02d}-{r.seed}.png").write_bytes(r.image)
+
     for i, values in enumerate(picks, 1):
-        entry: dict[str, Any] = {"n": i, "variables": values}
-        try:
-            r = render_for_review(client, t, values, (seed + i) % 2**32, model, loras)
-        except RenderError as e:
-            entry |= {"error": str(e), "attempts": [a.to_json() for a in e.attempts]}
-            results.append(entry)
-            typer.echo(f"{i}: {e}", err=True)
-            continue
-        # The render passed its checks: keep it, whatever happens to the bio.
-        art = out / f"{i:02d}-{r.seed}.png"
-        art.write_bytes(r.image)
-        entry |= {
-            "prompt": r.request.prompt,
-            "seed": r.seed,
-            "attempts": [a.to_json() for a in r.attempts],
-            "art": str(art),
-        }
-        b = None
-        try:
-            b = write_bio(bio_writer, client, bt, values, t, name, review=True) if bt and bio_writer else None
-        except BioFailed as e:  # the framed preview is drawn without a bio
-            entry |= {"error": str(e), "bio_attempts": bio_attempts(e.attempts)}
-            typer.echo(f"{i}: {e}", err=True)
-        if b is not None:
-            entry |= {"bio": b.text, "bio_attempts": bio_attempts(b.attempts)}
-        if lf is not None:
-            framed = out / f"{i:02d}-{r.seed}-framed.png"
-            framed.write_bytes(compose(lf, r.image, card_texts(lf, name, b.text if b else None, extra)))
+        s = sample_card(
+            renderer=client, template=t, values=values, seed=(seed + i) % 2**32, frame=lf, bio=bt, writer=bio_writer,
+            guard=client, name=name, texts=extra, model=model, loras=loras, on_render=partial(keep_art, i),
+        )  # fmt: skip
+        entry: dict[str, Any] = {"n": i, **s.item}
+        if "bio_error" in entry:  # the framed preview is drawn without a bio
+            entry["error"] = entry.pop("bio_error")
+        if "error" in entry:
+            typer.echo(f"{i}: {entry['error']}", err=True)
+        if s.art is not None:
+            entry["art"] = str(out / f"{i:02d}-{entry['seed']}.png")
+        if s.framed is not None:
+            framed = out / f"{i:02d}-{entry['seed']}-framed.png"
+            framed.write_bytes(s.framed)
             entry["framed"] = str(framed)
         results.append(entry)
-        typer.echo(f"{i}: {entry.get('framed', art)}", err=True)
+        if s.art is not None:
+            typer.echo(f"{i}: {entry.get('framed', entry['art'])}", err=True)
     typer.echo(json.dumps({"template": f"{t.id} v{t.version}", "status": t.status, "samples": results}, indent=2))
 
 
@@ -423,9 +414,7 @@ def draft(
             raise _fail(f"library entry {lib_entry.id} was rendered without chosen LoRAs; leave --lora out", 2)
     if bio and not darkroom:
         raise _fail("--bio needs --darkroom: darkroom's text check screens every bio", 2)
-    extra = _parse_texts(text)
-    if extra and frame is None:
-        raise typer.BadParameter("display text needs a --frame to draw it on", param_hint="--text")
+    extra = _parse_texts(text, frame)
     if (out / DRAFT_FILE).exists():
         raise _fail(f"{out} already holds a draft; use a new directory")
     bio_writer = _writer(writer) if bio else None

@@ -14,7 +14,7 @@ from argus_mint.indexer import Web3Rpc
 def test_base_networks():
     assert networks.get("base-sepolia") is networks.BASE_SEPOLIA
     assert networks.get("Base_Sepolia") is networks.BASE_SEPOLIA
-    assert networks.BASE.address_url("0xabc") == "https://basescan.org/address/0xabc"
+    assert networks.BASE.tx_url("0xabc") == "https://basescan.org/tx/0xabc"
     assert networks.ANVIL.tx_url("0x1") is None
     with pytest.raises(ValueError, match="unknown network"):
         networks.get("polygon")

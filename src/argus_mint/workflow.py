@@ -8,6 +8,7 @@ the moderator and the owner have both approved the exact image (hard rule 9).
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,7 +23,7 @@ from argus_mint.frames import FrameError, LoadedFrame, check_style, compose, req
 from argus_mint.library import LibraryEntry, LibraryError, check_entry
 from argus_mint.metadata import CardStyle, card_metadata, content_hash
 from argus_mint.pin import Pinner
-from argus_mint.render import Darklight, RenderError, render, render_for_review
+from argus_mint.render import Darklight, Rendered, RenderError, render, render_for_review
 from argus_mint.templates import LoraChoice, Template, fill
 from argus_mint.vouchers import Domain, MintVoucher, sign, typed_data
 
@@ -133,8 +134,6 @@ def create_draft(
         raise ValueError("a library entry needs its image, not a renderer")
     if library is not None and loras:
         raise ValueError("a library entry was rendered without chosen LoRAs; render instead")
-    if library is not None and model not in (None, library.model):
-        raise ValueError(f"the library entry was rendered with {library.model}, not {model}")
     if bio is not None and (writer is None or guard is None):
         raise ValueError("a bio needs a writer and a text guard")
     if bio is not None:
@@ -289,11 +288,13 @@ def sample_card(
     style: CardStyle | None = None,
     model: str | None = None,
     loras: tuple[LoraChoice, ...] = (),
+    on_render: Callable[[Rendered], None] | None = None,
 ) -> Sample:
     """Render a sample of a template (any status), with an optional bio and frame (any status).
 
     A failed render or bio is reported in the item (``error``), not raised, so a batch of
     samples keeps going; a backend failure (``DarkroomError``, ``BioError``) is raised.
+    ``on_render`` gets the finished render first, to keep it if the bio's backend then fails.
     """
     texts = dict(texts or {})
     check_texts(texts, frame)
@@ -303,6 +304,8 @@ def sample_card(
     except RenderError as e:
         item |= {"error": str(e), "attempts": [a.to_json() for a in e.attempts]}
         return Sample(item, None, None)
+    if on_render is not None:
+        on_render(r)
     item |= {"prompt": r.request.prompt, "seed": r.seed, "attempts": [a.to_json() for a in r.attempts]}
     bio_text = None
     if bio is not None and writer is not None and guard is not None:
