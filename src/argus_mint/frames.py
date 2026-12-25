@@ -28,17 +28,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-import yaml
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.hashing import sha256_hex
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from argus_mint._codec import canonical, keccak256
+from argus_mint._files import read_model
 from argus_mint.frame_effects import MAX_EFFECTS, Effect, apply_effects, check_window
 from argus_mint.metadata import CardStyle, FrameRef, SlotStyle, Tint
 
@@ -153,7 +154,6 @@ class Frame(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Frame:
-        import re
 
         for slot in self.texts:
             if not re.fullmatch(_SLOT_PATTERN, slot):
@@ -237,16 +237,7 @@ def load_frame(path: Path) -> LoadedFrame:
     project; any other frame must not be scoped (:func:`frame_scope`).
     """
     path = Path(path)
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as e:
-        raise FrameError(f"{path}: not valid YAML: {e}") from e
-    if not isinstance(raw, dict):
-        raise FrameError(f"{path}: expected a mapping at the top level")
-    try:
-        frame = Frame.model_validate(raw)
-    except ValidationError as e:
-        raise FrameError(f"{path}: {e}") from e
+    frame = read_model(path, Frame, FrameError)
     scope = frame_scope(path)
     if scope is None and frame.project is not None:
         raise FrameError(f"{path}: {frame.id} is a project's frame: it lives in <projects>/{frame.project}/frames/")

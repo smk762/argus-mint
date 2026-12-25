@@ -134,7 +134,7 @@ def test_load_template_errors(tmp_path):
     with pytest.raises(TemplateError, match="mapping"):
         load_template(bad)
     bad.write_text("id: [unclosed\n")
-    with pytest.raises(TemplateError, match="YAML"):
+    with pytest.raises(TemplateError, match="can't be read"):
         load_template(bad)
 
 
@@ -146,3 +146,14 @@ def test_a_lora_option_cannot_repeat_an_always_applied_lora(template_doc):
     # Choosing it would send the renderer the same LoRA twice, stacking its weight.
     with pytest.raises(ValueError, match="already applied"):
         Template.model_validate({**template_doc, "lora_options": [{"name": "fantasy-portrait", "weights": [0.5]}]})
+
+
+@pytest.mark.parametrize(
+    "content", [None, b"id: \xff", b"approved_at: 2026-02-30"], ids=["missing", "not-utf8", "no-such-date"]
+)
+def test_a_file_that_cannot_be_read_is_an_error_that_names_it(tmp_path, content):
+    path = tmp_path / "t.yaml"
+    if content is not None:
+        path.write_bytes(content)
+    with pytest.raises(TemplateError, match="t.yaml: can't be read"):
+        load_template(path)

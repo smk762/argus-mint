@@ -33,7 +33,7 @@ from typing import Annotated, Any
 
 import structlog
 import yaml
-from argus_cortex.fs import PathRefused, safe_name, write_atomic
+from argus_cortex.fs import is_safe_name, write_atomic
 from argus_cortex.hashing import sha256_hex
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ValidationError
@@ -86,19 +86,9 @@ log = structlog.get_logger()
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
-def is_safe_name(value: object, pattern: re.Pattern[str]) -> bool:
-    """Whether *value* is one path segment *pattern* allows, by argus-cortex's ``fs.safe_name`` (whole string,
-    never ``.`` or ``..``, at most 128 characters)."""
-    try:
-        safe_name(value, pattern=pattern)  # type: ignore[arg-type]
-    except PathRefused:
-        return False
-    return True
-
-
 def is_id(value: object) -> bool:
     """Whether *value* is a project, scene or identity id: lower-case letters, digits and hyphens, at most 64."""
-    return is_safe_name(value, _ID)
+    return isinstance(value, str) and is_safe_name(value, pattern=_ID)
 
 
 class _Kind:
@@ -328,7 +318,10 @@ def add_project_routes(
         require_token(authorization)
         return save(pid, kind, item_id, version, body.doc)
 
-    def save(pid: str, kind: str, item_id: str, version: int, given_doc: dict[str, Any]) -> SavedProjectFile:
+    def save(
+        pid: str, kind: str, item_id: str, version: int, given_doc: dict[str, Any], *, create: bool = False
+    ) -> SavedProjectFile:
+        """Save a draft. ``create`` refuses to replace one that is already there."""
         if kind not in KINDS:
             raise HTTPException(404, f"no project file kind {kind!r}")
         if not is_id(pid):
@@ -364,7 +357,7 @@ def add_project_routes(
         obj = obj.model_copy(update={"guard": tuple(judge(obj.guarded_texts(), policy))})
         with lock:
             existing = table(bundle(pid), kind).get((item_id, version)) if (root / "project.yaml").is_file() else None
-            if existing is not None and existing[0].status != "draft":
+            if existing is not None and (create or existing[0].status != "draft"):
                 raise HTTPException(409, f"{kind} {item_id} v{version} is {existing[0].status}; save a new version")
             if kind == "project" and existing is None and (root / "project.yaml").is_file():
                 # One project.yaml holds every version: a new version would overwrite the reviewed one.

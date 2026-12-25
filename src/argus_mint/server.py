@@ -43,6 +43,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from argus_cortex.auth import check_bearer
+from argus_cortex.fs import is_safe_name
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
 from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
@@ -76,7 +77,7 @@ from argus_mint.moderation import WordFilter, auto_review
 from argus_mint.pin import KuboPinner, PinError
 from argus_mint.render import RenderError
 from argus_mint.server_posts import add_post_routes
-from argus_mint.server_projects import add_project_routes, is_safe_name
+from argus_mint.server_projects import add_project_routes
 from argus_mint.server_teasers import add_teaser_routes
 from argus_mint.server_training import TrainingClients, add_training_routes
 from argus_mint.spoilers import load_spoilers
@@ -499,7 +500,7 @@ def create_app(
         mtime = manifest.stat().st_mtime if manifest.is_file() else None
         if mtime != lib_cache["mtime"]:
             try:
-                lib_cache["lib"] = Library.maybe(cfg.library_dir)
+                lib_cache["lib"] = Library(cfg.library_dir) if mtime is not None else None
             except LibraryError as e:
                 log.warning("library_unreadable", error=str(e))
                 lib_cache["lib"], mtime = None, None  # not a reading of this manifest: the next request tries again
@@ -1112,7 +1113,6 @@ def create_app(
         moderate=moderate_automatically,
         proof=training.proof,
         detail=detail,
-        status_of=status_of,
     )
     add_post_routes(
         app,
@@ -1146,7 +1146,7 @@ class _SampleRunner:
         self.live: set[str] = set()
 
     def _dir(self, job_id: str) -> Path:
-        if not is_safe_name(job_id, _JOB_ID):
+        if not is_safe_name(job_id, pattern=_JOB_ID):
             raise HTTPException(400, f"not a sample job id: {job_id!r}")
         return self.root / job_id
 
@@ -1173,7 +1173,7 @@ class _SampleRunner:
     def all(self) -> list[SampleJob]:
         if not self.root.is_dir():
             return []
-        found = [p for p in self.root.iterdir() if is_safe_name(p.name, _JOB_ID) and (p / "job.json").is_file()]
+        found = [p for p in self.root.iterdir() if is_safe_name(p.name, pattern=_JOB_ID) and (p / "job.json").is_file()]
         ordered = sorted(found, key=lambda p: (p / "job.json").stat().st_mtime, reverse=True)
         jobs = []
         for p in ordered:
@@ -1243,4 +1243,4 @@ class _SampleRunner:
         self._save(job.model_copy(update={"status": "done", "finished_at": datetime.now(UTC)}))
 
 
-_JOB_ID = re.compile(r"[0-9a-f]{16}")  # a sample job id, checked by argus-cortex safe_name (is_safe_name)
+_JOB_ID = re.compile(r"[0-9a-f]{16}")  # a sample job id

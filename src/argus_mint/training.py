@@ -76,7 +76,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from argus_mint._codec import hex0x
 from argus_mint.cards import write_atomic
 from argus_mint.projects import Identity, IdentityTraining, Project
-from argus_mint.render import Darklight, Rendered, RenderError, RenderFailed, render_requests
+from argus_mint.render import Darklight, RenderError, RenderFailed, render_requests
 from argus_mint.templates import SAFE_REL_PATH_PATTERN, SEED_MAX, RenderRequest
 
 __all__ = [
@@ -529,7 +529,6 @@ class TrainingContext:
     # references.ConsentStore: a real person's consent, checked again whenever references are used
     # (it can be revoked after approval). None: no records here, so such a reference is refused.
     consent: Any = None
-    made_with: Callable[[Rendered], dict[str, str]] | None = None
     poll_seconds: float = 30.0
     poll_limit: float = 7 * 24 * 3600.0
     sleep: Callable[[float], None] = time.sleep
@@ -592,7 +591,7 @@ def _candidates(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, An
         c = Candidate(
             n=n, seed=seed, file=candidate_file(ident, n), sha256=rendered.image_sha256, request=rendered.request,
             attempts=tuple(a.to_json() for a in rendered.attempts),
-            made_with=ctx.made_with(rendered) if ctx.made_with else {},
+            made_with=rendered.made_with(),
         )  # fmt: skip
         (d / CANDIDATES).mkdir(parents=True, exist_ok=True)
         (d / c.file).write_bytes(rendered.image)
@@ -925,6 +924,8 @@ def _train(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         note(sibling={"forge_key": key})  # recorded before the run can start, so no try loses track of one
         if base_model is None:
             forged = forge.config(config)
+            if forged.get("dry_run") is True:
+                raise TrainingError("forge only previewed the config: it answered with dry_run")
             base_model = forged.get("base_model") or config.get("base_model")
             if not isinstance(base_model, str) or not base_model:
                 raise TrainingError("forge's /config answer names no base model, so the run's can't be checked")

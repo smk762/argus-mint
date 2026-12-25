@@ -368,15 +368,15 @@ def test_an_identity_with_an_unconsented_reference_is_not_approved(make, tmp_pat
 def test_an_id_stays_stricter_than_cortexs_default_safe_name(value: str) -> None:
     # Project, scene and identity ids (and sample job ids) go through argus-cortex's safe_name with mint's own
     # patterns, so names its default takes (capitals, ".", "_", up to 128 characters) are still refused.
-    from argus_cortex.fs import safe_name
+    from argus_cortex.fs import is_safe_name
 
     from argus_mint.server import _JOB_ID
-    from argus_mint.server_projects import is_id, is_safe_name
+    from argus_mint.server_projects import is_id
 
-    assert safe_name(value) == value
+    assert is_safe_name(value)
     assert not is_id(value)
     assert not is_id("demo\n") and not is_id("") and is_id("demo-1")
-    assert not is_safe_name("0123456789ABCDEF", _JOB_ID) and is_safe_name("0123456789abcdef", _JOB_ID)
+    assert not is_safe_name("0123456789ABCDEF", pattern=_JOB_ID) and is_safe_name("0123456789abcdef", pattern=_JOB_ID)
 
 
 def test_a_public_project_read_hides_drafts_and_consented_person_fields(make, tmp_path):

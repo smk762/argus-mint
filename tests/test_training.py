@@ -1327,3 +1327,41 @@ def test_train_blocks_uncheckable_queued_and_pending_runs(world, pending_status)
     v = step(c, "train", expect="failed")
     assert "forge-1 an earlier try started is still running" in v["record"]["runs"][-1]["error"]
     assert [k for k, _ in forge.calls].count("run") == 1 and list(forge.runs) == ["forge-1"]
+
+
+def test_train_rejects_structured_dry_run_flag(world):
+    _, _, exports, _loras = world
+
+    class DryRunForge(FakeForge):
+        def config(self, body):
+            out = super().config(body)
+            return out | {"dry_run": True, "warnings": []}
+
+    forge = DryRunForge(exports)
+    c, _sib, _ = make(world, forge=forge, upto=3)
+    v = step(c, "train", expect="failed")
+    assert "previewed the config" in v["record"]["runs"][-1]["error"]
+    assert [k for k, _ in forge.calls].count("run") == 0
+
+
+def test_pinning_never_replaces_a_draft_saved_while_it_was_being_checked(world):
+    _, root, _, _ = world
+    theirs = root / "identities" / "keeper-v2.yaml"
+
+    class Racing(Stub):
+        racing = False
+
+        def check_text(self, text, policy=None):
+            if self.racing and not theirs.exists():  # a moderator saves the same version first
+                doc = yaml.safe_load((root / "identities" / "keeper-v1.yaml").read_text())
+                for k in ("approved_by", "approved_at", "guard"):
+                    doc.pop(k, None)
+                theirs.write_text(yaml.safe_dump(doc | {"version": 2, "status": "draft", "prompt": "theirs"}))
+            return super().check_text(text, policy)
+
+    darkroom = Racing()
+    c, _sib, _ = make(world, upto=-1, darkroom=darkroom)
+    darkroom.racing = True
+    v = step(c, "pin", expect="failed")
+    assert "save a new version" in v["record"]["runs"][-1]["error"]
+    assert yaml.safe_load(theirs.read_text())["prompt"] == "theirs"

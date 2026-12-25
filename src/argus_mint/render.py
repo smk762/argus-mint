@@ -18,6 +18,7 @@ from typing import Any, Protocol
 import structlog
 from argus_cortex.hashing import sha256_hex
 
+import argus_mint
 from argus_mint._codec import canonical
 from argus_mint.templates import (
     SEED_MAX,
@@ -150,6 +151,11 @@ class Rendered:
     @property
     def image_sha256(self) -> str:
         return sha256_hex(self.image)
+
+    def made_with(self) -> dict[str, str]:
+        """The versions of the software that made the image."""
+        renderer = {"darkroom": self.renderer_version} if self.renderer_version else {}
+        return {"argus-mint": argus_mint.__version__} | renderer
 
 
 class RenderError(Exception):

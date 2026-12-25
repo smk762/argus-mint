@@ -37,21 +37,20 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-import yaml
 from argus_cortex.hashing import sha256_hex
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     FiniteFloat,
-    ValidationError,
     field_validator,
     model_validator,
 )
 
 from argus_mint._codec import canonical, keccak256
+from argus_mint._files import read_model
 from argus_mint.frames import FRAME_ID_PATTERN
-from argus_mint.templates import LoraRef, Sampling, family
+from argus_mint.templates import ID_PATTERN, LoraRef, Sampling, family
 
 __all__ = [
     "GuardVerdict",
@@ -84,7 +83,6 @@ __all__ = [
     "teaser_problems",
 ]
 
-_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _TEASER_ID = r"^T[1-9][0-9]{0,4}$"
 Status = Literal["draft", "approved", "retired"]
 Voice = str  # free label chosen by the author ("synth", "narrator"...); lines and identities must agree
@@ -99,7 +97,7 @@ class Ref(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    id: str = Field(pattern=_ID_PATTERN)
+    id: str = Field(pattern=ID_PATTERN)
     version: int = Field(ge=1)
 
     @property
@@ -141,7 +139,7 @@ class _Reviewed(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    id: str = Field(pattern=_ID_PATTERN)
+    id: str = Field(pattern=ID_PATTERN)
     version: int = Field(ge=1)
     status: Status
     approved_by: str | None = None
@@ -263,7 +261,7 @@ class Identity(_Reviewed):
     until the pilot sets one.
     """
 
-    project: str = Field(pattern=_ID_PATTERN)
+    project: str = Field(pattern=ID_PATTERN)
     voice: Voice = Field(min_length=1, max_length=32)
     presence: Literal["embodied", "viewpoint"]
     prompt: str = Field(default="", max_length=2000)  # appearance, for an embodied identity
@@ -324,7 +322,7 @@ class Area(BaseModel):
 class Scene(_Reviewed):
     """A setting. Its backgrounds are rendered first, a few each, and reviewed before any teaser uses one."""
 
-    project: str = Field(pattern=_ID_PATTERN)
+    project: str = Field(pattern=ID_PATTERN)
     model: str = Field(min_length=1)  # darkroom checkpoint
     sampling: Sampling
     width: int = Field(gt=0, le=8192)
@@ -357,7 +355,7 @@ class Line(_Reviewed):
     renders from it; only SingGuard reads it, for the safety check.
     """
 
-    project: str = Field(pattern=_ID_PATTERN)
+    project: str = Field(pattern=ID_PATTERN)
     voice: Voice = Field(min_length=1, max_length=32)
     text: str = Field(min_length=1, max_length=600)
     published: str | None = Field(default=None, min_length=1, max_length=600)
@@ -389,7 +387,7 @@ class Pose(_Reviewed):
     library built with argus-puppet's age check.
     """
 
-    project: str = Field(pattern=_ID_PATTERN)
+    project: str = Field(pattern=ID_PATTERN)
     description: str = Field(min_length=1, max_length=200)
     source: str = Field(min_length=1, max_length=200)
     source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -439,7 +437,7 @@ class TeaserLink(BaseModel):
 class TeaserLinks(_Reviewed):
     """``teasers/<project>-v<n>.json``: the project's teasers by number. Its id is the project's."""
 
-    project: str = Field(pattern=_ID_PATTERN)
+    project: str = Field(pattern=ID_PATTERN)
     teasers: dict[str, TeaserLink] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -473,33 +471,20 @@ def fresh_verdicts(obj: _Reviewed, policy: str) -> tuple[dict[str, GuardVerdict]
 # -- loading --------------------------------------------------------------------------------------
 
 
-def _load_yaml[M: BaseModel](path: Path, model: type[M]) -> M:
-    try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    except yaml.YAMLError as e:
-        raise ProjectError(f"{path}: not valid YAML: {e}") from e
-    if not isinstance(raw, dict):
-        raise ProjectError(f"{path}: expected a mapping at the top level")
-    try:
-        return model.model_validate(raw)
-    except ValidationError as e:
-        raise ProjectError(f"{path}: {e}") from e
-
-
 def load_project(path: Path) -> Project:
-    return _load_yaml(path, Project)
+    return read_model(path, Project, ProjectError)
 
 
 def load_identity(path: Path) -> Identity:
-    return _load_yaml(path, Identity)
+    return read_model(path, Identity, ProjectError)
 
 
 def load_scene(path: Path) -> Scene:
-    return _load_yaml(path, Scene)
+    return read_model(path, Scene, ProjectError)
 
 
 def load_line(path: Path) -> Line:
-    return _load_yaml(path, Line)
+    return read_model(path, Line, ProjectError)
 
 
 def pose_from_puppet(doc: Any, entry: str | None = None) -> dict[str, Any]:
@@ -546,26 +531,12 @@ def pose_from_puppet(doc: Any, entry: str | None = None) -> dict[str, Any]:
 
 def load_pose(path: Path) -> Pose:
     """One pose file (JSON: 133 keypoints read better as JSON than as YAML)."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise ProjectError(f"{path}: not valid JSON: {e}") from e
-    try:
-        return Pose.model_validate(raw)
-    except ValidationError as e:
-        raise ProjectError(f"{path}: {e}") from e
+    return read_model(path, Pose, ProjectError, json.loads)
 
 
 def load_teasers(path: Path) -> TeaserLinks:
     """One version of a project's teaser links (JSON)."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise ProjectError(f"{path}: not valid JSON: {e}") from e
-    try:
-        return TeaserLinks.model_validate(raw)
-    except ValidationError as e:
-        raise ProjectError(f"{path}: {e}") from e
+    return read_model(path, TeaserLinks, ProjectError, json.loads)
 
 
 @dataclass

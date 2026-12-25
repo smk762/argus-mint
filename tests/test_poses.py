@@ -197,7 +197,7 @@ def test_a_project_loads_its_poses_and_checks_them_across_files(world) -> None:
         load_bundle(root)
     (root / "poses" / "broken.json").write_text("{")
     (root / "poses" / "copy.json").unlink()
-    with pytest.raises(ProjectError, match="not valid JSON"):
+    with pytest.raises(ProjectError, match="can't be read"):
         load_bundle(root)
 
 

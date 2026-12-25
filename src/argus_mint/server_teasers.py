@@ -1,15 +1,6 @@
 """HTTP routes for a teaser's layers: rendering and reviewing backgrounds, then composing teaser drafts.
 
-=================================================================  ===================================================
-``POST /projects/{id}/scenes/{scene}/{version}/backgrounds``      render the scene's missing backgrounds (a job)
-``GET  /projects/{id}/backgrounds``                               every background set of the project
-``GET  /projects/{id}/scenes/{scene}/{version}/backgrounds``      one scene version's set
-``GET  /projects/{id}/backgrounds/{bg}/image``                    a background's PNG
-``POST /projects/{id}/backgrounds/{bg}/review``                   the moderator approves or rejects one
-``POST /projects/{id}/teasers/{n}/draft``                         a teaser draft from ``T<n>`` (then reviewed as usual)
-``POST /drafts/{id}/identity-check``                              run a teaser's identity check again
-``GET  /projects/{id}/tracker``                                   each teaser's stages, as mint works them out
-=================================================================  ===================================================
+Routes: docs/api.md.
 
 Every write needs the moderator token. Background jobs run one at a time on a background
 thread, like samples, and ask darkroom for the GPU at ``batch`` priority; a teaser's inpainting
@@ -31,6 +22,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -40,7 +32,6 @@ from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 
-import argus_mint
 from argus_mint._codec import hex0x
 from argus_mint.backgrounds import (
     Background,
@@ -61,14 +52,12 @@ from argus_mint.posting import is_current, teaser_drafts
 from argus_mint.projects import (
     Identity,
     ProjectBundle,
-    ProjectError,
     Scene,
     file_strings,
-    load_bundle,
     load_project,
 )
 from argus_mint.render import RenderError, RenderFailed
-from argus_mint.server_projects import is_id
+from argus_mint.server_projects import project_bundle
 from argus_mint.spoilers import SpoilerList
 from argus_mint.teasers import TeaserError, make_teaser
 from argus_mint.wire import (
@@ -172,10 +161,7 @@ class BackgroundRunner:
                     final = isinstance(e, RenderFailed)
                     self.store.fail(job.project, job.scene, n, str(e), final, [a.to_json() for a in e.attempts])
                     continue
-                made_with = {"argus-mint": argus_mint.__version__}
-                if rendered.renderer_version:
-                    made_with["darkroom"] = rendered.renderer_version
-                self.store.add(job.project, job.scene, n, rendered, made_with)
+                self.store.add(job.project, job.scene, n, rendered, rendered.made_with())
         except Exception as e:  # a backend failure ends the job; it is reported, not raised
             log.warning("background_job_failed", job=job.id, error=str(e))
             self._set(job, status="failed", error=str(e), finished_at=datetime.now(UTC))
@@ -202,19 +188,12 @@ def add_teaser_routes(
     moderate: Callable[[CardDraft, bytes, IdentityCheck | None], CardDraft],
     detail: Callable[[str], DraftDetail],
     proof: Scorer | None = None,
-    status_of: Callable[[str, CardDraft], str],
 ) -> None:
     store = BackgroundStore(backgrounds_dir)
     runner = BackgroundRunner(store, projects_dir)
     starting = threading.Lock()  # one start at a time, so two requests can't both find the set idle
 
-    def bundle(pid: str) -> ProjectBundle:
-        if not is_id(pid) or not (projects_dir / pid / "project.yaml").is_file():
-            raise HTTPException(404, f"no project {pid!r}")
-        try:
-            return load_bundle(projects_dir / pid)
-        except ProjectError as e:
-            raise HTTPException(422, str(e)) from e
+    bundle = partial(project_bundle, projects_dir)
 
     def scene_of(b: ProjectBundle, scene: str, version: int) -> Scene:
         found = b.scenes.get((scene, version))

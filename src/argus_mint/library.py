@@ -131,12 +131,6 @@ class Library:
             raise LibraryError(f"{self.root / MANIFEST}: {e}") from e
         self._by_id = {e.id: e for e in self.manifest.entries}
 
-    @classmethod
-    def maybe(cls, root: Path | None) -> Library | None:
-        if root is None or not (Path(root) / MANIFEST).is_file():
-            return None
-        return cls(root)
-
     @property
     def entries(self) -> list[LibraryEntry]:
         return self.manifest.entries
