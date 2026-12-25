@@ -54,8 +54,9 @@ def test_cli_network_sets_chain_id(tmp_path, template_doc):
     assert default["typed_data"]["domain"]["chainId"] == 84532  # Base Sepolia by default
     mainnet = json.loads(runner.invoke(app, [*base, "--network", "base"]).stdout)
     assert mainnet["typed_data"]["domain"]["chainId"] == 8453
-    from_env = json.loads(runner.invoke(app, base, env={"ARGUS_MINT_NETWORK": "base"}).stdout)  # as the server reads it
-    assert from_env["typed_data"]["domain"]["chainId"] == 8453
+    # the server's variable never moves a command to mainnet: only the flag does
+    from_env = json.loads(runner.invoke(app, base, env={"ARGUS_MINT_NETWORK": "base"}).stdout)
+    assert from_env["typed_data"]["domain"]["chainId"] == 84532
     assert runner.invoke(app, [*base, "--network", "polygon"]).exit_code != 0
 
 

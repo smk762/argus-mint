@@ -237,7 +237,6 @@ def test_draft_with_bio_frame_and_display_text(tmp_path, template_doc, bio_doc, 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["bio"] == "Hana of the Strait hums a tune."
     approve(tmp_path / "d")
-    monkeypatch.setenv("ARGUS_MINT_SIGNER_KEY", "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
     pub = json.loads(runner.invoke(cli.app, publish_args(tmp_path / "d", "--dry-run")).stdout)
     assert pub["metadata"]["description"] == "Hana of the Strait hums a tune."
     assert pub["metadata"]["provenance"]["bio"]["id"] == "test-bio"

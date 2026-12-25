@@ -152,7 +152,7 @@ argus-mint draft [OPTIONS]
 
 Step 2 of 3: approve or reject a draft's card image (look at it first).
 
-The moderator and the owner each review once. Both must approve before `publish`; a rejection closes the draft. The decision is bound to the image's sha256.
+The moderator and the owner each review once. Both must approve before `publish`; a rejection closes that image. The decision is bound to the image's sha256.
 
 ```
 argus-mint review [OPTIONS] DRAFT_DIR
@@ -180,7 +180,7 @@ argus-mint publish [OPTIONS] DRAFT_DIR
 |---|---|---|---|---|
 | `DRAFT_DIR` | yes |  |  | Approved draft directory |
 | `--card` | yes |  | `ARGUS_MINT_CARD` | Card contract address (EIP-712 verifyingContract) |
-| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil (sets the chain id) |
+| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil (sets the chain id) |
 | `--chain-id` |  |  |  | Chain id override (default: from --network) |
 | `--price` |  | `0` |  | Mint price in wei |
 | `--ttl` |  | `3600` | `ARGUS_MINT_VOUCHER_TTL` | Voucher lifetime in seconds |
@@ -203,7 +203,7 @@ argus-mint submit [OPTIONS] MINT_JSON
 |---|---|---|---|---|
 | `MINT_JSON` | yes |  |  | JSON printed by `argus-mint publish` ('-' for stdin) |
 | `--card` | yes |  | `ARGUS_MINT_CARD` | The Card contract you mean to mint on; the voucher must name it |
-| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -222,7 +222,7 @@ argus-mint freeze [OPTIONS]
 | `--card` | yes |  |  | Card contract address |
 | `--token-id` | yes |  |  | Token to freeze |
 | `--uri` | yes |  |  | Final metadata: ipfs://<cid> or a bare CID |
-| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -242,7 +242,7 @@ argus-mint anchor [OPTIONS] LEAVES
 | `--ledger` | yes |  |  | Ledger contract address |
 | `--epoch` | yes |  |  | Epoch to anchor (once per epoch) |
 | `--tree` |  |  |  | Write the tree (standard-v1 dump, for proofs) here |
-| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -337,7 +337,7 @@ argus-mint teasers anchor [OPTIONS] PROJECT
 | `--tree` |  |  |  | Write the tree here (default: <anchors>/<project>/epoch-<N>-tree.json) |
 | `--drafts` |  | `drafts` | `ARGUS_MINT_DRAFTS_DIR` | The server's drafts directory |
 | `--anchors` |  | `anchors` | `ARGUS_MINT_ANCHORS_DIR` | Where each project's anchors and trees are kept |
-| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 

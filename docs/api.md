@@ -25,7 +25,7 @@ Errors are JSON `{"detail": …}`. `detail` is usually a sentence; a failed rend
 | 401 / 403 | missing or wrong token; bad, reused or expired challenge; signer isn't the owner |
 | 404 | no such draft, template, frame, bio, sample or library entry |
 | 409 | the state doesn't allow it: already reviewed, rejected, published, not approved, nothing changed, darkroom can't render the template |
-| 422 | the request is invalid: a value outside a template's list, an unknown slot, a past deadline, every render attempt rejected |
+| 422 | the request is invalid: a value outside a template's list, an unknown slot, a past deadline, every render attempt rejected, or darkroom failing during a render |
 | 502 | a backend (darkroom, the bio writer, IPFS) failed |
 | 503 | the server isn't configured for this (no darkroom, writer, SIWE domain, signer, IPFS or Card) |
 

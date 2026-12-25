@@ -231,6 +231,7 @@ def test_an_answer_mint_cant_read_holds_the_teaser(world):
         (Proof(scorers=["x"]), "pins no weights"),
         (Proof(scorers=[{"metric": "likeness", "model_file": {"name": "a", "sha256": "zz"}}]), "aren't a pinned file"),
         (Proof(float("inf")), "non-finite likeness score"),
+        (Proof(float("nan")), "non-finite likeness score"),
         (Proof(10**400), "non-finite likeness score"),  # json reads an int this big: past any float
     ]:
         c = check_identity(art=art, identity=identity, scene=scene, proof=proof)

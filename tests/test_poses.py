@@ -368,6 +368,10 @@ class PosingDarkroom(InpaintingDarkroom):
             record["controlnet"] = "openpose.safetensors"  # a name, not darkroom's {name, sha256}
         if self.wrong == "strength":
             record["strength"] = 0.3
+        if self.wrong == "width":
+            record["width"] = 1
+        if self.wrong == "hands":
+            record["hands"] = not sent["hands"]
         if self.wrong == "undrawn":
             record["control"] = None
         if self.wrong == "two":
@@ -387,6 +391,8 @@ class PosingDarkroom(InpaintingDarkroom):
         ("area", "drew the pose in a different area"),
         ("area-number", "drew the pose in a different area"),
         ("strength", "held the pose at strength 0.3, not 0.8"),
+        ("width", "read the pose in a different frame"),
+        ("hands", "drew the pose with other options"),
         ("undrawn", "the pose wasn't drawn"),
     ],
 )

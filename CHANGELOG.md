@@ -4,8 +4,35 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+**Before upgrading:**
+
+- **`compose.suite.yaml` is gone** (`compose.yaml` has mounted `/etc/argus` itself since 0.4.0). If a host's
+  `COMPOSE_FILE` names it, drop that entry, or compose fails to start.
+- **The image keeps training records in `/data/training` and anchors in `/data/anchors`**, on the data volume. If a
+  container has trained an identity, copy its records out before recreating it (`docker compose cp mint:/app/training
+  ./training`), then into `/data/training`, owned by uid 1000. Remove `ARGUS_MINT_TRAINING_DIR=training` and
+  `ARGUS_MINT_ANCHORS_DIR=anchors` from the `.env` compose reads.
+- **More settings stop startup when they are wrong:** an unrecognised `ARGUS_MINT_READ_ONLY` or
+  `ARGUS_MINT_AUTO_MODERATE` (`on` and `off` now work; `on` used to leave the server writable), a voucher TTL of zero
+  or less, a `ARGUS_MINT_SIWE_DOMAIN` that isn't `host[:port]`, a `ARGUS_MINT_SIWE_URI` that isn't a URI, and a
+  blocklist term that can never match.
+- **A template is refused** if `sampling_by_family` or `negative_by_family` names a family none of its checkpoints are
+  in. Run `argus-mint templates` on your own templates first.
+
 ### Changed
 
+- A malformed draft id is 400 on every draft route, and a damaged draft is 500 on every read. A bio on a server without
+  darkroom is 503. A damaged background manifest or image is 500.
+- `GET /drafts` and the tracker list drafts newest first by creation; a review no longer moves one to the top.
+- darkroom's record must also name the checkpoint, negative prompt, sampling, size and LoRAs that were asked for, or the
+  image is refused.
+- A live `argus-mint publish` publishes a draft once: it writes the draft's `publish.json` and refuses a draft that has
+  one. `publish` reads `ARGUS_MINT_CARD` and `ARGUS_MINT_VOUCHER_TTL`, `draft` reads `ARGUS_MINT_CONSUMER`, and every
+  command with `--policy` reads `ARGUS_MINT_POLICY`. The network stays a flag.
+- `argus-mint export` fails with the reason when a background or a draft's posts can't be read.
+- `chain.connect` clients raise `chain.RpcError` in place of requests' exceptions, and `chain.send` raises
+  `chain.TxPending` when a sent transaction isn't confirmed.
+- The JS verifier throws `no Ledger at <address>` when there is no contract there. It used to read as "nothing anchored".
 - CI checks the branch rules: PRs into `dev`, and `main` following `dev` (`.github/workflows/branch-rules.yml`).
 - Wire 1.23: `ReviewRequest.image_sha256` (optional) names the image the reviewer was shown, and the decision is refused (409) if the card was redrawn since. `TextEdit.name` can't be empty. `SaveProjectFile.doc` is typed as an object in the schema again.
 - `GET /posts/ready` leaves out an approved teaser that is superseded, was made from a file since retired or a project version since replaced, or matches a spoiler rule (the file is read on each request). It used to list them.
@@ -18,6 +45,32 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Fixed
 
+- An RPC error after connecting no longer prints the provider URL with its API key.
+- Recreating the container no longer loses identity training records.
+- Blocklist terms of seven or more words, with doubled spaces, or with punctuation at either end now match.
+  Auto-moderation could approve such text before.
+- `publish` checks the address, contract, price and deadline before it pins anything, in the CLI and the server.
+- A transaction that isn't confirmed in time is reported as sent and maybe still landing, not as failed, and
+  `teasers anchor` no longer overwrites the tree of an anchor that may still land.
+- Project files are written by rename, so a crash or a concurrent read never meets half a file. Saving refuses (409) a
+  file that already holds another item, and pinning a trained identity refuses a version saved meanwhile.
+- A file that isn't UTF-8 or holds an impossible date is reported by name; one bad `project.yaml` no longer fails
+  `GET /projects`.
+- Approving a template or frame is refused (409) if its file changed while it was being checked.
+- Training's `select` step refuses an export whose images aren't the candidates it recorded, and `train` checks the
+  config hashes forge 0.5.0 reports.
+- Saving or approving a project file while darkroom's text check is down answers 502, not 500.
+- A background job that ends while its set is being read no longer shows as interrupted.
+- One damaged draft, sample job or `posts.json` no longer fails a whole list; the damaged one is logged.
+- `GET /health` keeps mint's own fields when a backend answers with something other than HTTP, and reports `publish` off
+  when the keystore is missing.
+- Trigger words such as `<sks>` are matched as darkroom matches them, so a good render is no longer thrown away.
+- Card text with a word wider than its slot is clipped on every line. A truncated overlay is refused when it loads.
+- `argus-mint library build` refuses to resume after the template's text changed.
+- The CLI reports expected errors as one `error:` line instead of a traceback, and refuses a bad `--to` before it renders.
+- `scripts/capture_frame.py` refuses WebSocket connections and records the hash of the bytes it served.
+- The verifier's `block` option takes a number or BigInt. `scripts/kubo-vps.sh` stops when the daemon doesn't start. A
+  patch release on an older line no longer moves the image's `latest` tag back.
 - `DraftStore.ids` stats each `draft.json` once and skips a draft that disappears during the listing, instead of raising `FileNotFoundError`.
 - An owner's signed review or edit is refused if the card was redrawn while the signature was being checked.
 - Publishing pins outside the drafts lock, so a slow IPFS node no longer stalls other drafts. The draft being published refuses reviews and edits meanwhile.
@@ -29,6 +82,16 @@ All notable changes to this project are documented here. Versions come from git 
 - A training try that follows an earlier try's forge run records that run's base model and config hashes too. If that try stopped early, the next one refused the run while it was active, or trained again once it had succeeded.
 - Training clients keep a JSON error body when it has no `detail`, and `_maybe` records the HTTP status on the error.
 - `docs/api.md` and `docs/review.md` say an unpublished framed card may be edited, including one already approved.
+
+### Removed
+
+- `compose.suite.yaml`, and the Basescan upload bundle in `demo/base-sepolia/basescan/` (docs/deploy.md says how to
+  rebuild it).
+- Unused API: `DarkroomClient`'s `advisory_policies` and `thinking`, `Rendered.provenance` (use `Provenance.for_render`),
+  `metadata.content_hash_hex`, `library.dumps`, `Library.maybe`, `frames.tint_matrix(None)`, `teasers.TeaserNotFound`,
+  `Network.public_rpc`, `.block_time`, `.blockscout_api` and `.address_url`, `abi.NAMES`, `server.DEFAULT_PORT`,
+  `cards.write_atomic` and `cards.write_atomic_bytes` (use `argus_cortex.fs.write_atomic`).
+- The error for an unversioned `teasers.json`, which no release wrote; such a file is ignored.
 
 ## [0.5.0] - 2026-12-22
 

@@ -90,6 +90,6 @@ A bio is written the same way: a reply that darkroom's text check flags, or that
 3. builds the canonical ERC-721 metadata. A card's `provenance` names the template, seed, attempt count, variables, checkpoint, LoRAs, frame, bio template and style. A teaser's names the teaser record instead ([projects.md](projects.md#minting)), and its asset id is derived from its project and number;
 4. signs an EIP-712 mint voucher for the owner's address, with the metadata's content hash, a price (default 0) and a deadline (default: now plus `ARGUS_MINT_VOUCHER_TTL`, 3600 s).
 
-The result goes in `published` on the draft: the signer, the render summary, the reviews, the metadata and its CID, the voucher, the signature and the typed data. A draft publishes **once**. Placeholder art is refused.
+The result goes in `published` on the draft: the signer, the render summary, the reviews, the metadata and its CID, the voucher, the signature and the typed data. A draft publishes **once**. `argus-mint publish` keeps the same record (`publish.json`) in the draft directory. The CLI and a running server share no lock, so review a served drafts directory over HTTP, not with `argus-mint review`. Placeholder art is refused.
 
 Nothing reaches IPFS or a voucher before both approvals. Minting itself happens on-chain, sent by the owner's wallet (or `argus-mint submit`).

@@ -8,11 +8,8 @@ import shutil
 import httpx
 import pytest
 
-from argus_mint.identity_check import check_identity
 from argus_mint.training import TrainingError, TrainingStore, _forge_lora, judge, split_held_out
 from argus_mint.training_clients import ForgeClient, ProofClient, TrainingClientError
-from tests.test_identity_check import Proof as ScoreProof
-from tests.test_identity_check import art_for, calibrate, parts
 from tests.test_teasers import AUTH, PID, REPO, approve, png
 from tests.test_training import FakeForge, FakeProof, keeper_with_training, make, step
 from tests.test_training import world as world  # noqa: PLC0414 - the fixture
@@ -180,17 +177,6 @@ def test_a_broken_record_is_an_http_error_on_the_candidate_route(world):
 
 
 # -- identity check and clients --------------------------------------------------------------------------
-
-
-def test_an_infinite_identity_score_is_an_error_not_a_pass(tmp_path):
-    root = tmp_path / "projects" / PID
-    shutil.copytree(REPO / "projects" / PID, root)
-    calibrate(root, min_score=0.6)
-    approve(root)
-    identity, scene = parts(root)
-    for bad in (float("inf"), float("nan")):
-        ch = check_identity(art=art_for(scene), identity=identity, scene=scene, proof=ScoreProof(bad))
-        assert ch.outcome == "error" and "non-finite" in ch.reason and ch.score is None
 
 
 def test_run_ids_stay_one_path_segment_and_odd_bodies_are_client_errors():

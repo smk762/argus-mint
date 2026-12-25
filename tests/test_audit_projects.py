@@ -4,19 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from datetime import UTC, datetime
-from types import SimpleNamespace
 
-from argus_mint.posting import AnchorLeaf, AnchorStore, approved_at
+from argus_mint.posting import AnchorLeaf, AnchorStore
 from tests.test_posting import _record
-
-SHA = "ab" * 32
-
-
-def test_approved_at_is_none_for_an_approved_draft_without_a_matching_approval():
-    other = SimpleNamespace(at=datetime.now(UTC), image_sha256="cd" * 32, decision="approved")
-    d = SimpleNamespace(status="approved", image_sha256=SHA, reviews=[other])
-    assert approved_at(d) is None
 
 
 def test_concurrent_anchor_adds_keep_every_record(tmp_path, monkeypatch):

@@ -43,7 +43,7 @@ from typing import Annotated, Any, Literal
 
 import structlog
 from argus_cortex.auth import check_bearer
-from argus_cortex.fs import is_safe_name
+from argus_cortex.fs import is_safe_name, write_atomic
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
 from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
@@ -66,7 +66,6 @@ from argus_mint.cards import (
     DraftStore,
     IdentityCheck,
     review,
-    write_atomic,
 )
 from argus_mint.catalogue import CatalogueError, record_decision
 from argus_mint.darkroom import DarkroomClient, DarkroomError
@@ -668,6 +667,7 @@ def create_app(
                     teaser=TeaserOf(project=d.teaser.project.id, number=d.teaser.number) if d.teaser else None,
                 )
             )
+        items.sort(key=lambda s: (s.created_at, s.id), reverse=True)  # newest first, whenever it was last reviewed
         return DraftList(items=items[offset : offset + limit], total=len(items))
 
     @app.get("/drafts/{draft_id}")
@@ -719,8 +719,6 @@ def create_app(
             raise HTTPException(422, str(e)) from e
         t = pick(templates(), body.template.id, body.template.version, "template")
         lf = pick(frames(), body.frame.id, body.frame.version, "frame") if body.frame else None
-        if lf is not None and lf.frame.project is not None:
-            raise HTTPException(422, f"frame {lf.frame.id} is project {lf.frame.project}'s, for its teasers only")
         bt = pick(bios(), body.bio.id, body.bio.version, "bio template") if body.bio else None
         if bt is not None:
             if writer is None:

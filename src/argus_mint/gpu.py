@@ -1,7 +1,7 @@
 """GPU leases for work argus-mint asks for directly: the bio writer's model.
 
 Renders go through darkroom, which takes its own leases (mint only tells it the priority). A bio is written by a
-model in Ollama behind the suite's chat API, so the writer takes a lease on ``ollama:<model>`` first. The coordinator
+model in Ollama, called directly, so the writer takes a lease on ``ollama:<model>`` first. The coordinator
 comes from argus-cortex's environment: ``ARGUS_GPU_BROKER_URL`` (with ``ARGUS_GPU_BROKER_TOKEN``) alone switches the
 argus-iris broker on, and cortex reads the tenant from ``gpu-tenant.yaml`` in the working directory or at
 ``/app/gpu-tenant.yaml``, where the image ships it. With no broker URL (or

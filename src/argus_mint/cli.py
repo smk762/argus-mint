@@ -20,6 +20,7 @@ import httpx
 import structlog
 import typer
 import typer.core
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import PeerRefused, peer_url
 from eth_account import Account
@@ -40,7 +41,6 @@ from argus_mint.cards import (
     load_draft,
     review,
     save_draft,
-    write_atomic,
 )
 from argus_mint.darkroom import DarkroomClient, DarkroomError
 from argus_mint.frames import load_frame
@@ -99,7 +99,7 @@ AccountOpt = Annotated[
         f"password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: ${KEY_ENV}",
     ),
 ]
-NetworkOpt = Annotated[str, typer.Option(envvar="ARGUS_MINT_NETWORK", help="base | base-sepolia | anvil")]
+NetworkOpt = Annotated[str, typer.Option(help="base | base-sepolia | anvil")]
 RpcOpt = Annotated[
     str | None,
     typer.Option(envvar="ARGUS_MINT_RPC_URL", help="JSON-RPC URL (default: the network's public endpoints)"),
@@ -483,7 +483,7 @@ def review_cmd(
     """Step 2 of 3: approve or reject a draft's card image (look at it first).
 
     The moderator and the owner each review once. Both must approve before `publish`; a
-    rejection closes the draft. The decision is bound to the image's sha256.
+    rejection closes that image. The decision is bound to the image's sha256.
     """
     if role not in REVIEWERS:
         raise typer.BadParameter(f"must be one of {', '.join(REVIEWERS)}", param_hint="--as")
@@ -501,12 +501,12 @@ def publish(
     card: Annotated[
         str, typer.Option(envvar="ARGUS_MINT_CARD", help="Card contract address (EIP-712 verifyingContract)")
     ],
-    network: Annotated[
-        str, typer.Option(envvar="ARGUS_MINT_NETWORK", help="base | base-sepolia | anvil (sets the chain id)")
-    ] = "base-sepolia",
+    network: Annotated[str, typer.Option(help="base | base-sepolia | anvil (sets the chain id)")] = "base-sepolia",
     chain_id: Annotated[int | None, typer.Option(help="Chain id override (default: from --network)")] = None,
     price: Annotated[int, typer.Option(help="Mint price in wei")] = 0,
-    ttl: Annotated[int, typer.Option(envvar="ARGUS_MINT_VOUCHER_TTL", help="Voucher lifetime in seconds")] = 3600,
+    ttl: Annotated[
+        int, typer.Option(min=1, envvar="ARGUS_MINT_VOUCHER_TTL", help="Voucher lifetime in seconds")
+    ] = 3600,
     deadline: Annotated[int | None, typer.Option(help="Voucher deadline (unix seconds); overrides --ttl")] = None,
     ipfs_api: IpfsOpt = None,
     account: AccountOpt = None,
@@ -882,7 +882,7 @@ def teasers_pose(
         raise _fail(f"{out} exists: a pose file never changes once written; give it a new --version")
     out.parent.mkdir(exist_ok=True)
     doc = pose.model_dump(mode="json", exclude={"guard", "approved_by", "approved_at"})
-    write_atomic(out, json.dumps(doc, indent=1) + "\n")
+    write_atomic(out, json.dumps(doc, indent=1) + "\n", mode=0o644)  # a reviewed file: others read it
     typer.echo(json.dumps({"file": str(out), "id": pose.id, "version": pose.version, "hash": "0x" + pose.hash().hex(),
                            "keypoints_sha256": pose.keypoints_sha256()}, indent=2))  # fmt: skip
 

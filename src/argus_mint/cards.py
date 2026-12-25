@@ -20,15 +20,14 @@ public metadata or provenance.
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import stat
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from pydantic import (
     AwareDatetime,
@@ -76,8 +75,6 @@ __all__ = [
     "load_draft",
     "review",
     "save_draft",
-    "write_atomic",
-    "write_atomic_bytes",
 ]
 
 Role = Literal["moderator", "owner"]
@@ -252,13 +249,6 @@ class Post(BaseModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     recorded_at: AwareDatetime
     by: Literal["poster", "moderator"]
-
-    @field_validator("url")
-    @classmethod
-    def _http(cls, v: str | None) -> str | None:
-        if v is not None and not v.startswith(("https://", "http://")):
-            raise ValueError("a post's url is an http(s) URL")
-        return v
 
 
 class TeaserFile(BaseModel):
@@ -481,41 +471,6 @@ class CardDraft(BaseModel):
         )
 
 
-def write_atomic(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
-    write_atomic_bytes(path, text.encode("utf-8"))
-
-
-def write_atomic_bytes(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` by rename: a concurrent reader sees the old file or the new one, never part of one."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    _fsync_dir(path.parent)
-
-
-def _fsync_dir(directory: Path) -> None:
-    """Persist a rename in ``directory`` (best effort: not every platform can open a directory)."""
-    try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def review(
     draft: CardDraft,
     *,
@@ -523,8 +478,9 @@ def review(
     approve: bool,
     by: str,
     note: str = "",
+    at: datetime | None = None,
 ) -> CardDraft:
-    """``draft`` with one more decision. Each role decides once per image; a rejected draft is closed."""
+    """``draft`` with one more decision. Each role decides once per image; a rejected image is closed."""
     if draft.status == "rejected":
         raise DraftError("this image was rejected; edit the card's text or render a new draft")
     if role not in draft.awaiting():
@@ -533,7 +489,7 @@ def review(
         role=role,
         decision="approved" if approve else "rejected",
         by=by,
-        at=datetime.now(UTC),
+        at=at or datetime.now(UTC),
         image_sha256=draft.image_sha256,
         note=note,
     )
@@ -557,9 +513,9 @@ def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, imag
     """Write ``draft.json`` (and the images, when given) into ``directory``."""
     directory.mkdir(parents=True, exist_ok=True)
     if art is not None:
-        write_atomic_bytes(directory / ART_FILE, art)
+        write_atomic(directory / ART_FILE, art)
     if image is not None and draft.frame is not None:
-        write_atomic_bytes(directory / CARD_FILE, image)
+        write_atomic(directory / CARD_FILE, image)
     write_atomic(directory / DRAFT_FILE, draft.model_dump_json(indent=2) + "\n")
 
 

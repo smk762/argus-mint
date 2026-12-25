@@ -29,12 +29,13 @@ from pathlib import Path
 from typing import Any
 
 import structlog
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint import merkle
 from argus_mint.backgrounds import BackgroundError
-from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord, write_atomic
+from argus_mint.cards import CardDraft, DraftError, DraftStore, Post, TeaserRecord
 from argus_mint.frames import LoadedFrame
 from argus_mint.projects import ProjectBundle, file_strings
 from argus_mint.spoilers import SpoilerList
@@ -146,8 +147,7 @@ def approved_at(d: CardDraft) -> datetime | None:
     """When the current image's last approval was given (None while it isn't approved)."""
     if d.status != "approved":
         return None
-    # None, not a crash, for an approved draft with no approval of its current image on record.
-    return max((r.at for r in d.reviews if r.image_sha256 == d.image_sha256 and r.decision == "approved"), default=None)
+    return max(r.at for r in d.reviews if r.image_sha256 == d.image_sha256 and r.decision == "approved")
 
 
 # -- anchors ---------------------------------------------------------------------------------------

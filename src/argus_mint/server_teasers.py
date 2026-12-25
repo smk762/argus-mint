@@ -361,7 +361,7 @@ def add_teaser_routes(
             except DraftNotFound as e:
                 raise HTTPException(404, str(e)) from e
             except DraftError as e:
-                raise HTTPException(409, str(e)) from e
+                raise HTTPException(400 if "not a draft id" in str(e) else 409, str(e)) from e
             if d.kind != "teaser":
                 raise HTTPException(409, "only a teaser has an identity check")
             if drafts.published(draft_id):

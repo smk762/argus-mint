@@ -43,7 +43,7 @@ def _schema_defs():
 
 
 class FakeWriter:
-    def write(self, **kw):
+    def write(self, *, model, system, prompt, temperature, max_tokens):
         return "{name} polishes a lyrical lute."
 
 
@@ -664,8 +664,8 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
             checks.append(text)
             return super().check_text(text)
 
-    def write(self, **kw):
-        bios.append(json.dumps(kw))
+    def write(self, *, model, system, prompt, temperature, max_tokens):
+        bios.append(json.dumps([model, system, prompt]))
         return "{name} polishes a lyrical lute."
 
     monkeypatch.setattr(FakeWriter, "write", write)
@@ -1277,3 +1277,15 @@ def test_wire_schema_keeps_the_saved_file_an_object_and_a_name_non_empty(setup, 
     draft_id = _create(c, owner).json()["id"]
     body = {"action": "edit", "edit": {"name": ""}}
     assert c.post(f"/drafts/{draft_id}/challenge", json=body).status_code == 422
+
+
+def test_drafts_are_listed_newest_first_whichever_was_reviewed_last(setup, owner):
+    c = setup()
+    first, second = (_create(c, owner, asset=a).json()["id"] for a in ("unit-1", "unit-2"))
+    assert (
+        c.post(
+            f"/drafts/{first}/review", json={"role": "moderator", "approve": True, "by": "mod"}, headers=AUTH
+        ).status_code
+        == 200
+    )
+    assert [d["id"] for d in c.get("/drafts").json()["items"]] == [second, first]

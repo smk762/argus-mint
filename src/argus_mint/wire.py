@@ -662,7 +662,7 @@ class TeaserStages(_Wire):
     """The stages a teaser has reached, as argus-mint works them out (a client never does)."""
 
     quote_final: bool  # its line is approved
-    concept_chosen: bool  # its identity and scene are approved
+    concept_chosen: bool  # its identity, its scene and, when it names one, its pose are approved
     image_made: bool  # a draft made from the current line, identity and scene is approved or published
     posted: bool = False  # a draft of this teaser has a post recorded
     minted: bool = False  # a draft of this teaser is published (pinned, metadata, signed voucher)

@@ -69,12 +69,11 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import structlog
-from argus_cortex.fs import PathRefused, safe_join, safe_name
+from argus_cortex.fs import PathRefused, safe_join, safe_name, write_atomic
 from argus_cortex.hashing import sha256_file, sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint._codec import hex0x
-from argus_mint.cards import write_atomic
 from argus_mint.projects import Identity, IdentityTraining, Project
 from argus_mint.render import Darklight, RenderError, RenderFailed, render_requests
 from argus_mint.templates import SAFE_REL_PATH_PATTERN, SEED_MAX, RenderRequest
