@@ -87,6 +87,10 @@ def test_a_forge_run_started_for_another_config_is_not_adopted(world):
     _edit(world, runs=(*r.runs[:-1], stale))
     forge.end = "succeeded"
     forge.runs["forge-1"]["status"] = "running"  # still going in forge, but trained for another trigger
+    forge.polls = -100
+    v = step(c, "train", expect="failed")
+    assert "409 run forge-1 is active" in v["record"]["runs"][-1]["error"] and list(forge.runs) == ["forge-1"]
+    forge.runs["forge-1"]["status"] = "succeeded"
     forge.polls = 0
     v = step(c, "train")
     assert [k for k, _ in forge.calls].count("run") == 2 and v["record"]["lora"]["forge_run"] == "forge-2"

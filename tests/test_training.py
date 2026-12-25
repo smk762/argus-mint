@@ -34,6 +34,7 @@ from argus_mint.training import (
     refusal,
     split_held_out,
     step_state,
+    vouches,
 )
 from argus_mint.training_clients import CuratorClient, ForgeClient, LensClient, ProofClient, TrainingClientError
 from tests.test_teasers import AUTH, PID, REPO, TOKEN, Stub, approve, png
@@ -139,7 +140,8 @@ class FakeForge:
     ``config`` writes ``forge/kohya/config.toml`` and ``dataset.toml`` into the export as forge does, and
     the run trains the LoRA they name. ``intrude``: fields of another ``/config`` for the same export that
     lands between mint's and its ``/run`` (``output_name``, ``trigger``, ``base_model``, or ``learning_rate``:
-    a field mint doesn't read back). ``base_model``: the one forge writes whatever mint asks for."""
+    a field mint doesn't read back). While a run is active, ``/config`` for its export and any new ``/run``
+    are 409s. ``base_model``: the one forge writes whatever mint asks for."""
 
     def __init__(
         self, exports: Path, *, enabled: bool = True, end: str = "succeeded", write: bool = True, report: str = "lora"
@@ -177,8 +179,14 @@ class FakeForge:
     def _base(self, body):
         return self.base_model or body.get("base_model", "forge-default.safetensors")
 
+    def _refuse_if_active(self, route, export_dir=None):
+        for r in self.runs.values():
+            if r["status"] in ("queued", "pending", "running") and export_dir in (None, r["_export_dir"]):
+                raise TrainingClientError(f"forge POST {route}: 409 run {r['run_id']} is active", 409)
+
     def config(self, body):
         self.calls.append(("config", body))
+        self._refuse_if_active("/config", body["export_dir"])
         files = self._forge(body)
         return {
             "trainer": "kohya",
@@ -191,6 +199,8 @@ class FakeForge:
 
     def run(self, body, idempotency_key=None):
         self.calls.append(("run", body))
+        if idempotency_key not in self.keys:
+            self._refuse_if_active("/run")
         if self.intrude:
             last = next(b for k, b in reversed(self.calls) if k == "config")
             self._forge(last | self.intrude)
@@ -422,6 +432,27 @@ def test_a_lora_is_approved_only_as_a_passing_training_run_pinned_it(world):
     assert r.status_code == 409 and "no passing training run pinned" in r.json()["detail"]
 
 
+def test_only_the_passing_run_that_pinned_a_lora_vouches_for_it(world):
+    _, root, _, _ = world
+    make(world, upto=len(STEPS))
+    rec = TrainingStore(world[0] / "training").all()[0]
+    v2 = load_bundle(root).identities[("keeper", 2)][0]
+    assert vouches([rec], PID, v2) is None and vouches([], PID, v2) is not None
+    assert vouches([], PID, v2.model_copy(update={"lora": None})) is None  # no LoRA: nothing to vouch for
+    assert vouches([rec], "another-project", v2) is not None
+    for change in (
+        {"id": "lamp"},
+        {"version": 3},
+        {"lora": v2.lora.model_copy(update={"name": "mint/other.safetensors"})},
+        {"proof_run": "other"},
+        {"proof_export": "other"},
+    ):
+        assert vouches([rec], PID, v2.model_copy(update=change)) is not None, change
+    failed = rec.evaluation.model_copy(update={"passed": False})
+    for change in ({"pinned": None}, {"evaluation": None}, {"evaluation": failed}):
+        assert vouches([rec.model_copy(update=change)], PID, v2) is not None, change
+
+
 # -- must never happen ------------------------------------------------------------------------------------
 
 
@@ -526,6 +557,14 @@ def test_pin_needs_a_passing_proof_run(world):
     proof.manifest = real
     v = step(c, "pin")
     assert v["record"]["pinned"]["identity_version"] == 2
+
+
+def test_select_drops_the_images_curator_refused(world):
+    _, _, exports, _ = world
+    refused = {"keeper-v1-01.png", "keeper-v1-02.png"}  # the closest to the identity: ranked first if kept
+    c, _sib, _ = make(world, upto=2, curator=FakeCurator(exports, refuse=tuple(refused)))
+    sel = c.get(URL).json()["record"]["selection"]
+    assert sel["kept"] == 10 and not refused & {*sel["train"], *sel["held_out"]}
 
 
 def test_select_refuses_an_image_curator_kept_from_an_earlier_training(world):
