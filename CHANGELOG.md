@@ -90,7 +90,7 @@ All notable changes to this project are documented here. Versions come from git 
   rebuild it).
 - Unused API: `DarkroomClient`'s `advisory_policies` and `thinking`, `Rendered.provenance` (use `Provenance.for_render`),
   `metadata.content_hash_hex`, `library.dumps`, `Library.maybe`, `frames.tint_matrix(None)`, `teasers.TeaserNotFound`,
-  `Network.public_rpc`, `.block_time`, `.blockscout_api` and `.address_url`, `abi.NAMES`, `server.DEFAULT_PORT`,
+  `Network.public_rpc`, `.block_time`, `.blockscout_api` and `.address_url`, `server.DEFAULT_PORT`,
   `cards.write_atomic` and `cards.write_atomic_bytes` (use `argus_cortex.fs.write_atomic`).
 - The error for an unversioned `teasers.json`, which no release wrote; such a file is ignored.
 
