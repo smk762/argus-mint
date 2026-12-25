@@ -35,7 +35,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
     model_validator,
 )
@@ -524,7 +523,6 @@ def review(
     approve: bool,
     by: str,
     note: str = "",
-    at: datetime | None = None,
 ) -> CardDraft:
     """``draft`` with one more decision. Each role decides once per image; a rejected draft is closed."""
     if draft.status == "rejected":
@@ -535,7 +533,7 @@ def review(
         role=role,
         decision="approved" if approve else "rejected",
         by=by,
-        at=at or datetime.now(UTC),
+        at=datetime.now(UTC),
         image_sha256=draft.image_sha256,
         note=note,
     )
@@ -557,7 +555,6 @@ def check_publishable(draft: CardDraft, art: bytes, image: bytes) -> None:
 
 def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, image: bytes | None = None) -> None:
     """Write ``draft.json`` (and the images, when given) into ``directory``."""
-    directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if art is not None:
         write_atomic_bytes(directory / ART_FILE, art)
@@ -568,14 +565,13 @@ def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, imag
 
 def load_draft(directory: Path) -> tuple[CardDraft, bytes, bytes]:
     """The draft in ``directory`` with its art and card image bytes."""
-    directory = Path(directory)
     try:
         draft = CardDraft.model_validate(json.loads((directory / DRAFT_FILE).read_text(encoding="utf-8")))
         art = (directory / ART_FILE).read_bytes()
         image = (directory / CARD_FILE).read_bytes() if draft.frame is not None else art
     except OSError as e:
         raise DraftError(f"{directory}: {e}") from e
-    except (ValueError, ValidationError) as e:
+    except ValueError as e:
         raise DraftError(f"{directory}/{DRAFT_FILE}: {e}") from e
     return draft, art, image
 
@@ -656,7 +652,7 @@ class DraftStore:
             return ()
         try:
             return tuple(Post.model_validate(p) for p in json.loads(f.read_text(encoding="utf-8"))["posts"])
-        except (OSError, ValueError, KeyError, TypeError, ValidationError) as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
             raise DraftError(f"{f}: {e}") from e
 
     def add_post(self, draft_id: str, post: Post) -> tuple[Post, ...]:

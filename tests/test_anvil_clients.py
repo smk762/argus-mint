@@ -14,8 +14,6 @@ from .conftest import ANVIL_KEY0
 
 pytestmark = pytest.mark.anvil
 
-ZERO = "0x" + "00" * 20
-
 
 def _mine(w3, n: int) -> None:
     for _ in range(n):
@@ -74,10 +72,7 @@ def test_indexer_survives_a_reorg(w3, deploy):
         state = {"cursor": Cursor(0)}
 
         def apply(t: Transfer) -> None:
-            if t.to_address == ZERO:
-                owners.pop(t.token_id, None)
-            else:
-                owners[t.token_id] = t.to_address
+            owners[t.token_id] = t.to_address
 
         def step() -> None:
             state["cursor"] = follow(rpc, card.address, state["cursor"], confirmations, apply)

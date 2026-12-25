@@ -106,7 +106,7 @@ def load(dump: dict[str, Any]) -> Tree:
     Every leaf is re-hashed from its value and every inner node recomputed, so a tampered
     dump is rejected rather than trusted.
     """
-    if dump.get("format") != "standard-v1" or dump.get("leafEncoding") != ["bytes32"]:
+    if not isinstance(dump, dict) or dump.get("format") != "standard-v1" or dump.get("leafEncoding") != ["bytes32"]:
         raise ValueError("expected a standard-v1 dump with leafEncoding ['bytes32']")
     nodes = tuple(to_bytes32(h) for h in dump["tree"])
     values = tuple(to_bytes32(entry["value"][0]) for entry in dump["values"])

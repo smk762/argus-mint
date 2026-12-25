@@ -4,7 +4,8 @@
      tests/test_cli_docs.py fails when this file differs from the CLI. -->
 
 `argus-mint` (or `python -m argus_mint`) needs the `cli` extra: `pip install "argus-mint[cli]"`.
-Logs go to stderr; every command's result is JSON on stdout. Password prompts go to the terminal.
+Logs go to stderr and results to stdout: JSON, except `version`, `templates`, `frames` and `preflight` (plain or
+tab-separated lines) and `schema` (which writes a file). Password prompts go to the terminal.
 
 For the review flow these commands drive, see [drafts.md](drafts.md) and [review.md](review.md).
 
@@ -66,8 +67,8 @@ argus-mint preflight [OPTIONS] TEMPLATE
 | Argument / option | Required | Default | Env | Help |
 |---|---|---|---|---|
 | `TEMPLATE` | yes |  |  | Template YAML file (any status) |
-| `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |
-| `--policy` |  | `default` |  | darkroom enforcing policy (default: the SFW policy) |
+| `--darkroom` |  |  |  | argus-darkroom base URL, e.g. http://localhost:8106 (default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL) |
+| `--policy` |  | `default` | `ARGUS_MINT_POLICY` | darkroom enforcing policy (default: the SFW policy) |
 | `--limit` |  | `256` |  | Refuse templates with more combinations than this |
 | `--text`, `--no-text` |  | `--text` |  | Also run the text pre-flight on every combination |
 
@@ -107,8 +108,8 @@ argus-mint sample [OPTIONS] TEMPLATE
 | `--bio` |  |  |  | Bio template YAML: a language model writes the card's bio |
 | `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer: an Ollama base URL (http://host:11434) |
 | `--text` |  |  |  | Display text for a frame slot, slot=text (repeat), e.g. class=Ranger |
-| `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |
-| `--policy` |  | `default` |  | darkroom enforcing policy (default: the SFW policy) |
+| `--darkroom` |  |  |  | argus-darkroom base URL, e.g. http://localhost:8106 (default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL) |
+| `--policy` |  | `default` | `ARGUS_MINT_POLICY` | darkroom enforcing policy (default: the SFW policy) |
 
 ## argus-mint draft
 
@@ -135,15 +136,15 @@ argus-mint draft [OPTIONS]
 | `--asset-id` |  |  |  | 0x 32-byte asset id |
 | `--asset` |  |  |  | Asset key; asset id = keccak256(utf8 key) |
 | `--description` |  |  |  | Metadata description (default: the bio, if one is written) |
-| `--consumer` |  | `argus-mint` |  | Consumer name recorded in provenance |
+| `--consumer` |  | `argus-mint` | `ARGUS_MINT_CONSUMER` | Consumer name recorded in provenance |
 | `--external-url` |  |  |  |  |
 | `--frame` |  |  |  | Frame YAML to composite on top (must be approved) |
 | `--bio` |  |  |  | Bio template YAML: a language model writes the card's bio |
 | `--writer` |  |  | `ARGUS_MINT_WRITER_URL` | Bio writer: an Ollama base URL (http://host:11434) |
 | `--text` |  |  |  | Display text for a frame slot, slot=text (repeat), e.g. class=Ranger |
 | `--image` |  |  |  | Use this image instead of rendering |
-| `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |
-| `--policy` |  | `default` |  | darkroom enforcing policy (default: the SFW policy) |
+| `--darkroom` |  |  |  | argus-darkroom base URL, e.g. http://localhost:8106 (default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL) |
+| `--policy` |  | `default` | `ARGUS_MINT_POLICY` | darkroom enforcing policy (default: the SFW policy) |
 | `--accept-review`, `--no-accept-review` |  | `--no-accept-review` |  | Accept darkroom 'review' images (default: retry) |
 | `--placeholder` |  |  |  | Placeholder art (for dry runs; publish needs --dry-run) |
 
@@ -169,7 +170,7 @@ argus-mint review [OPTIONS] DRAFT_DIR
 
 Step 3 of 3: pin an approved draft, build its metadata and sign the mint voucher; print JSON.
 
-Refuses a draft the moderator and the owner haven't both approved, or whose files changed since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or $ARGUS_MINT_SIGNER_KEY. A dry run signs with a throwaway key, so its voucher can't mint. Send a live result on-chain with `argus-mint submit`.
+Refuses a draft the moderator and the owner haven't both approved, or whose files changed since. A live run pins via --ipfs-api and signs with --account (a Foundry keystore) or $ARGUS_MINT_SIGNER_KEY, once per draft: the result is kept in the draft's publish.json, as the server keeps it. A dry run signs with a throwaway key, so its voucher can't mint. Send a live result on-chain with `argus-mint submit`.
 
 ```
 argus-mint publish [OPTIONS] DRAFT_DIR
@@ -178,11 +179,11 @@ argus-mint publish [OPTIONS] DRAFT_DIR
 | Argument / option | Required | Default | Env | Help |
 |---|---|---|---|---|
 | `DRAFT_DIR` | yes |  |  | Approved draft directory |
-| `--card` | yes |  |  | Card contract address (EIP-712 verifyingContract) |
-| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil (sets the chain id) |
+| `--card` | yes |  | `ARGUS_MINT_CARD` | Card contract address (EIP-712 verifyingContract) |
+| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil (sets the chain id) |
 | `--chain-id` |  |  |  | Chain id override (default: from --network) |
 | `--price` |  | `0` |  | Mint price in wei |
-| `--ttl` |  | `3600` |  | Voucher lifetime in seconds |
+| `--ttl` |  | `3600` | `ARGUS_MINT_VOUCHER_TTL` | Voucher lifetime in seconds |
 | `--deadline` |  |  |  | Voucher deadline (unix seconds); overrides --ttl |
 | `--ipfs-api` |  |  | `ARGUS_MINT_IPFS_API` | Kubo RPC URL for pinning, e.g. http://127.0.0.1:5001 |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
@@ -202,7 +203,7 @@ argus-mint submit [OPTIONS] MINT_JSON
 |---|---|---|---|---|
 | `MINT_JSON` | yes |  |  | JSON printed by `argus-mint publish` ('-' for stdin) |
 | `--card` | yes |  | `ARGUS_MINT_CARD` | The Card contract you mean to mint on; the voucher must name it |
-| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -221,7 +222,7 @@ argus-mint freeze [OPTIONS]
 | `--card` | yes |  |  | Card contract address |
 | `--token-id` | yes |  |  | Token to freeze |
 | `--uri` | yes |  |  | Final metadata: ipfs://<cid> or a bare CID |
-| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -241,7 +242,7 @@ argus-mint anchor [OPTIONS] LEAVES
 | `--ledger` | yes |  |  | Ledger contract address |
 | `--epoch` | yes |  |  | Epoch to anchor (once per epoch) |
 | `--tree` |  |  |  | Write the tree (standard-v1 dump, for proofs) here |
-| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -249,7 +250,7 @@ argus-mint anchor [OPTIONS] LEAVES
 
 Serve drafts, reviews and publishing over HTTP for argus-studio and argus-assay.
 
-Configured by ARGUS_MINT_* variables (README: Configuration): DRAFTS_DIR, SAMPLES_DIR, LIBRARY_DIR, TEMPLATES_DIR, FRAMES_DIR, BIOS_DIR, DARKROOM_URL, POLICY, WRITER_URL, WRITER_KEY, IPFS_API, ACCOUNT (+ KEYSTORE_PASSWORD_FILE, KEYSTORE_DIR) or SIGNER_KEY, NETWORK, CARD, CONSUMER, VOUCHER_TTL, MODERATOR_TOKEN, POSTER_TOKEN, SIWE_DOMAIN, SIWE_URI, CORS_ORIGINS, READ_ONLY, AUTO_MODERATE, BLOCKLIST, PROJECTS_DIR, SPOILERS, CONSENT_DIR, BACKGROUNDS_DIR, LENS_TOKEN (else LENS_API_TOKEN, else the suite-wide ARGUS_LENS_API_TOKEN), PROOF_API_TOKEN (else the suite-wide ARGUS_PROOF_API_TOKEN). The URLs of other Argus services (DARKROOM, CURATOR, LENS, FORGE, PROOF) fall back to the suite-wide ARGUS_<PEER>_URL, from the environment or the suite file; curator and forge are sent ARGUS_CURATOR_API_TOKEN and ARGUS_FORGE_API_TOKEN when set. No token goes over plain http to a host that is neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS.
+Configured by ARGUS_MINT_* variables (README: Configuration): DRAFTS_DIR, SAMPLES_DIR, LIBRARY_DIR, TEMPLATES_DIR, FRAMES_DIR, BIOS_DIR, DARKROOM_URL, POLICY, WRITER_URL, WRITER_KEY, IPFS_API, ACCOUNT (+ KEYSTORE_PASSWORD_FILE, KEYSTORE_DIR) or SIGNER_KEY, NETWORK, CARD, CONSUMER, VOUCHER_TTL, MODERATOR_TOKEN, POSTER_TOKEN, SIWE_DOMAIN, SIWE_URI, CORS_ORIGINS, READ_ONLY, AUTO_MODERATE, BLOCKLIST, PROJECTS_DIR, SPOILERS, CONSENT_DIR, BACKGROUNDS_DIR, TRAINING_DIR, TRAINING_EXPORTS_DIR, LORAS_DIR, LENS_TOKEN (else LENS_API_TOKEN, else the suite-wide ARGUS_LENS_API_TOKEN), PROOF_API_TOKEN (else the suite-wide ARGUS_PROOF_API_TOKEN). The URLs of other Argus services (DARKROOM, CURATOR, LENS, FORGE, PROOF) fall back to the suite-wide ARGUS_<PEER>_URL, from the environment or the suite file; curator and forge are sent ARGUS_CURATOR_API_TOKEN and ARGUS_FORGE_API_TOKEN when set. No token goes over plain http to a host that is neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS.
 
 ```
 argus-mint serve [OPTIONS]
@@ -336,7 +337,7 @@ argus-mint teasers anchor [OPTIONS] PROJECT
 | `--tree` |  |  |  | Write the tree here (default: <anchors>/<project>/epoch-<N>-tree.json) |
 | `--drafts` |  | `drafts` | `ARGUS_MINT_DRAFTS_DIR` | The server's drafts directory |
 | `--anchors` |  | `anchors` | `ARGUS_MINT_ANCHORS_DIR` | Where each project's anchors and trees are kept |
-| `--network` |  | `base-sepolia` |  | base \| base-sepolia \| anvil |
+| `--network` |  | `base-sepolia` | `ARGUS_MINT_NETWORK` | base \| base-sepolia \| anvil |
 | `--rpc-url` |  |  | `ARGUS_MINT_RPC_URL` | JSON-RPC URL (default: the network's public endpoints) |
 | `--account` |  |  | `ARGUS_MINT_ACCOUNT` | Foundry keystore account (name in ~/.foundry/keystores, or a path); password from $ARGUS_MINT_KEYSTORE_PASSWORD_FILE or a prompt. Default: $ARGUS_MINT_SIGNER_KEY |
 
@@ -363,8 +364,8 @@ argus-mint library build [OPTIONS] TEMPLATE
 | `--count` |  | `48` |  | Variable combinations per checkpoint |
 | `--seed` |  | `0` |  | Picks the combinations; group n renders with seed*1000+n |
 | `--model` |  |  |  | Checkpoint (repeat); default: all the template allows |
-| `--darkroom` |  |  | `ARGUS_MINT_DARKROOM_URL` | argus-darkroom base URL, e.g. http://localhost:8106 (else the suite-wide $ARGUS_DARKROOM_URL) |
-| `--policy` |  | `default` |  | darkroom enforcing policy (default: the SFW policy) |
+| `--darkroom` |  |  |  | argus-darkroom base URL, e.g. http://localhost:8106 (default: $ARGUS_MINT_DARKROOM_URL, else the suite-wide $ARGUS_DARKROOM_URL) |
+| `--policy` |  | `default` | `ARGUS_MINT_POLICY` | darkroom enforcing policy (default: the SFW policy) |
 
 ## argus-mint library list
 

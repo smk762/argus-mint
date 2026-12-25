@@ -18,7 +18,8 @@ HEADER = """\
      tests/test_cli_docs.py fails when this file differs from the CLI. -->
 
 `argus-mint` (or `python -m argus_mint`) needs the `cli` extra: `pip install "argus-mint[cli]"`.
-Logs go to stderr; every command's result is JSON on stdout. Password prompts go to the terminal.
+Logs go to stderr and results to stdout: JSON, except `version`, `templates`, `frames` and `preflight` (plain or
+tab-separated lines) and `schema` (which writes a file). Password prompts go to the terminal.
 
 For the review flow these commands drive, see [drafts.md](drafts.md) and [review.md](review.md).
 """
@@ -73,22 +74,14 @@ def _usage(cmd: Any) -> str:
     return " ".join(["[OPTIONS]", *args])
 
 
-def _type(p: Any) -> str:
-    if hasattr(p.type, "choices"):
-        return " \\| ".join(f"`{c}`" for c in p.type.choices)
-    return ""
-
-
 def _params_table(cmd: Any) -> list[str]:
-    params = [p for p in cmd.params if p.name != "help" and not getattr(p, "hidden", False)]
+    params = [p for p in cmd.params if p.name != "help"]
     if not params:
         return []
     rows = ["| Argument / option | Required | Default | Env | Help |", "|---|---|---|---|---|"]
     for p in params:
         env = p.envvar if isinstance(p.envvar, str) else ", ".join(p.envvar or ())
         helptext = getattr(p, "help", None) or ""
-        if choices := _type(p):
-            helptext = f"{helptext} (one of {choices})".strip()
         rows.append(
             "| "
             + " | ".join(
@@ -110,8 +103,6 @@ def _walk(group: Any, prefix: str) -> list[tuple[str, Any]]:
     ctx = typer.Context(group)
     for name in group.list_commands(ctx):
         cmd = group.get_command(ctx, name)
-        if cmd is None or cmd.hidden:
-            continue
         full = f"{prefix} {name}"
         out.append((full, cmd))
         if _is_group(cmd):
@@ -119,10 +110,10 @@ def _walk(group: Any, prefix: str) -> list[tuple[str, Any]]:
     return out
 
 
-def render(app: Any = None) -> str:
-    """Markdown for every command of ``app`` (default: the argus-mint CLI)."""
-    if app is None:
-        from argus_mint.cli import app
+def render() -> str:
+    """Markdown for every command of the argus-mint CLI."""
+    from argus_mint.cli import app
+
     root = typer.main.get_command(app)
     commands = _walk(root, "argus-mint")
     lines = [HEADER, "## Commands", "", "| Command | What it does |", "|---|---|"]
