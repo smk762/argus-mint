@@ -780,21 +780,21 @@ def _anchor_tree(
     if tree_taken:
         raise _fail(tree_taken)
     sender = _sender(account)  # before the dump: a bad account leaves no tree behind to block a retry
-    if tree_out is not None:  # written before sending, so a landed anchor always has its tree
-        if not tree_out.exists() or not _holds(tree_out, tree):
-            tree_out.parent.mkdir(parents=True, exist_ok=True)
-            staged = tree_out.with_name(f".{tree_out.name}.{os.getpid()}.tmp")
-            try:  # staged and no-clobber linked, so a failed write or racer never overwrites tree_out
-                staged.write_text(json.dumps(tree.dump(), indent=2) + "\n")
+    # Written before sending, so a landed anchor always has its tree.
+    if tree_out is not None and (not tree_out.exists() or not _holds(tree_out, tree)):
+        tree_out.parent.mkdir(parents=True, exist_ok=True)
+        staged = tree_out.with_name(f".{tree_out.name}.{os.getpid()}.tmp")
+        try:  # staged and no-clobber linked, so a failed write or racer never overwrites tree_out
+            staged.write_text(json.dumps(tree.dump(), indent=2) + "\n")
+            _check_epoch_free(c, epoch)
+            try:
+                os.link(staged, tree_out)
+            except FileExistsError as e:
                 _check_epoch_free(c, epoch)
-                try:
-                    os.link(staged, tree_out)
-                except FileExistsError as e:
-                    _check_epoch_free(c, epoch)
-                    if not _holds(tree_out, tree):
-                        raise _fail(f"{tree_out} already exists; pass --tree with another path") from e
-            finally:
-                staged.unlink(missing_ok=True)
+                if not _holds(tree_out, tree):
+                    raise _fail(f"{tree_out} already exists; pass --tree with another path") from e
+        finally:
+            staged.unlink(missing_ok=True)
     _check_epoch_free(c, epoch)
     receipt = _transact(chain, w3, c, c.functions.anchor(epoch, tree.root, len(tree)), sender)
     return {
