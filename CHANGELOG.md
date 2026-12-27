@@ -21,8 +21,8 @@ All notable changes to this project are documented here. Versions come from git 
 ### Fixed
 
 - **A teaser is refused (409) when an identity's consent for its reference photos has expired or been revoked.** It is
-  checked before a draft is made and before an identity check is run again; only registration checked it before.
-- A phrase a prompt may not contain is found in fullwidth letters and decomposed accents too.
+  now checked before a draft is made and before an identity check is run again, not only at registration and training.
+- A trigger word already in the prompt in fullwidth letters or with decomposed accents is not added a second time.
 - `GET /drafts` skips a stray or unreadable entry in the drafts folder instead of failing.
 - The published wire schema states the rules `AutoCheck` and `IdentityCheck` already enforced.
 
