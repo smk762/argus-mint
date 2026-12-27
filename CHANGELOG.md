@@ -16,6 +16,11 @@ All notable changes to this project are documented here. Versions come from git 
 - **`make deploy`'s variables moved to `deploy.env.example`** (`cat deploy.env.example >> .env`). An existing `.env`
   works as it is.
 
+### Security
+
+- A training candidate whose recorded file is absolute, or leads outside its record's directory (`..`, a symlink), is
+  refused: never served by the candidate route, never uploaded to curator.
+
 ## [0.6.0] - 2026-12-25
 
 **Before upgrading:**

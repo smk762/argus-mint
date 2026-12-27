@@ -385,11 +385,19 @@ class TrainingStore:
                 log.warning("training_record_unreadable", file=str(f), error=str(e))
         return out
 
+    def candidate_path(self, r: TrainingRecord, c: Candidate) -> Path:
+        """Where ``c``'s image is, resolved, refused unless it is under the record's directory. The
+        record supplies the path and the sha256 both, so a matching hash doesn't make a path safe."""
+        try:
+            return safe_join(self.dir(r.project, r.identity, r.identity_version), c.file)
+        except PathRefused as e:
+            raise TrainingError(f"candidate {c.n}'s file is not under its training directory: {e}") from e
+
     def candidate_image(self, r: TrainingRecord, n: int) -> bytes:
         c = next((c for c in r.candidates if c.n == n), None)
         if c is None:
             raise TrainingError(f"{r.identity} v{r.identity_version} has no candidate {n}")
-        data = (self.dir(r.project, r.identity, r.identity_version) / c.file).read_bytes()
+        data = self.candidate_path(r, c).read_bytes()
         if sha256_hex(data) != c.sha256:
             raise TrainingError(f"candidate {n} on disk differs from the one rendered")
         return data
@@ -630,9 +638,8 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     r = ctx.record()
     if len(r.candidates) < t.train + t.held_out:
         raise TrainingError(f"{len(r.candidates)} candidates; {t.train} to train and {t.held_out} held out need more")
-    d = ctx.store.dir(*ctx.key)
     folder = f"mint/{ctx.project.id}/{ident.id}-v{ident.version}"
-    files = [(Path(c.file).name, (d / c.file).read_bytes()) for c in r.candidates]
+    files = [(Path(c.file).name, ctx.store.candidate_path(r, c).read_bytes()) for c in r.candidates]
     anchors: list[str] = []
     for i, ref in enumerate((x for x in ident.references if not x.held_out), 1):
         data = (ctx.identity_dir / ref.file).read_bytes()
