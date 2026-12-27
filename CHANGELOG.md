@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Changed
 
 - **Every setting is declared in `argus_mint.declared` (cortex ADR-0010).** `.env.example` is generated from it
@@ -15,6 +17,22 @@ All notable changes to this project are documented here. Versions come from git 
   and `ARGUS_MINT_KEYSTORE_PASSWORD_FILE` are read only there: the file is ignored for them.
 - **`make deploy`'s variables moved to `deploy.env.example`** (`cat deploy.env.example >> .env`). An existing `.env`
   works as it is.
+
+### Fixed
+
+- **A teaser is refused (409) when an identity's consent for its reference photos has expired or been revoked.** It is
+  now checked before a draft is made and before an identity check is run again, not only at registration and training.
+- A trigger word already in the prompt in fullwidth letters or with decomposed accents is not added a second time.
+- `GET /drafts` skips a stray or unreadable entry in the drafts folder instead of failing.
+- The published wire schema states the rules `AutoCheck` and `IdentityCheck` already enforced.
+
+### Security
+
+- A training candidate whose recorded file is absolute, or leads outside its record's directory (`..`, a symlink), is
+  refused: never served by the candidate route, never uploaded to curator.
+- **A public `GET /projects/{id}` no longer reports spoiler hits from the project's frame files**, which could be
+  drafts. `checks.spoiler_rules` covers only the files it shows; the moderator's read still scans the frames.
+- A frame crops very wide or tall art before resizing it, so such an image can't make mint build a huge bitmap.
 
 ## [0.6.0] - 2026-12-25
 

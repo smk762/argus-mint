@@ -413,3 +413,15 @@ def test_a_public_project_read_hides_drafts_and_consented_person_fields(make, tm
     assert SUBJECT not in json.dumps(shown)
     full = next(f for f in c.get(f"/projects/{PID}", headers=AUTH).json()["files"] if f["id"] == "jo")
     assert full["doc"]["references"][0]["provenance"]["subject"] == SUBJECT
+
+
+def test_a_public_project_read_reports_no_spoiler_hits_from_frame_files(make, tmp_path):
+    spoilers = tmp_path / "bell.txt"
+    spoilers.write_text("the drowned bell\n")
+    c, _, root = make(spoilers=spoilers)
+    frame = root / "frames" / "harbour-feed-v1.yaml"
+    assert yaml.safe_load(frame.read_text())["status"] == "draft"
+    frame.write_text(frame.read_text() + "# the drowned bell rings at T3\n")
+    assert c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]["spoiler_rules"] == [1]
+    public = c.get(f"/projects/{PID}")
+    assert public.status_code == 200 and public.json()["checks"]["spoiler_rules"] == []

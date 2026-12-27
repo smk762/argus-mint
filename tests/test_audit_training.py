@@ -190,6 +190,30 @@ def test_a_candidate_image_needs_the_moderator_token(world):
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
 
 
+@pytest.mark.parametrize("how", ["absolute", "dotdot", "symlink"])
+def test_a_candidate_outside_the_records_directory_is_never_read(world, how):
+    """The record names both the file and its sha256, so a matching hash is no reason to read it."""
+    c, _sib, _ = make(world)
+    step(c, "candidates")
+    store = _store(world)
+    d = store.dir(*KEY)
+    secret = world[0] / "secret.key"
+    secret.write_bytes(b"not a candidate")
+    if how == "symlink":
+        (d / "candidates" / "link.png").symlink_to(secret)
+    file = {"absolute": str(secret), "dotdot": "../../../secret.key", "symlink": "candidates/link.png"}[how]
+    assert (d / file).read_bytes() == b"not a candidate"  # the path does reach it
+    first, *rest = store.load(*KEY).candidates
+    bad = first.model_copy(update={"file": file, "sha256": hashlib.sha256(b"not a candidate").hexdigest()})
+    _edit(world, candidates=(bad, *rest))
+
+    r = c.get(f"/projects/{PID}/identities/keeper/1/training/candidates/{first.n}", headers=AUTH)
+    assert r.status_code == 500 and "training directory" in r.json()["detail"]
+    assert b"not a candidate" not in r.content
+    v = step(c, "select", expect="failed")  # nor sent to curator
+    assert "training directory" in v["record"]["runs"][-1]["error"]
+
+
 def test_the_training_record_needs_the_moderator_token(world):
     from tests.test_teasers import AUTH
 
