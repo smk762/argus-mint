@@ -338,7 +338,7 @@ A draft can have several posts (one per platform, or reposts). Each is kept in t
 
 Publishing is optional for any approved draft, a card or a teaser: `POST /drafts/{id}/publish` or `argus-mint publish`, as for a card ([drafts.md](drafts.md#publishing)). For a teaser:
 
-- **Asset id:** `keccak256(utf8("argus-mint/teaser/<project>/<T n>"))` (`metadata.teaser_asset_id`). Every draft of a teaser has the same one, so a teaser mints once on a Card contract.
+- **Asset id:** `keccak256(utf8("argus-mint/teaser/<project>/<T n>"))` (`metadata.teaser_asset_id`). Every draft of a teaser has the same one, so a teaser mints once on a Card contract. A newer draft of the same teaser can still be published, but if an earlier one was minted there, the contract refuses its voucher (`AssetAlreadyMinted`), and the minted token keeps its own metadata and content hash.
 - **Metadata:** the same document as a card's (`name`, `description`, `image`, `attributes: []`, `provenance`), with `description` the alt text and a teaser's `provenance`:
 
 ```json
