@@ -45,7 +45,8 @@ class TxPending(TimeExhausted):
 class RpcError(ConnectionError):
     """An RPC endpoint failed to answer. Names its host, never the URL (see :func:`redact_url`).
 
-    ``refused``: it answered with an HTTP 4xx, so it didn't act on the request.
+    ``refused``: it answered with an HTTP 4xx, so it didn't act on the request. Not a 408 or 429: a proxy in
+    front of the node can send either after passing the request on.
     """
 
     refused = False
