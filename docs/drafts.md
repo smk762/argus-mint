@@ -92,4 +92,6 @@ A bio is written the same way: a reply that darkroom's text check flags, or that
 
 The result goes in `published` on the draft: the signer, the render summary, the reviews, the metadata and its CID, the voucher, the signature and the typed data. A draft publishes **once**. `argus-mint publish` keeps the same record (`publish.json`) in the draft directory; once that voucher expires, it can sign a new one for the same contract. The CLI and a running server share no lock, so review a served drafts directory over HTTP, not with `argus-mint review`. Placeholder art is refused.
 
+**Signing again never makes a second card.** `argus-mint publish` signs a new voucher only once the last one has expired, for the same contract and asset id, and it replaces the old one in `publish.json`. The Card contract enforces the rest: it refuses an expired voucher (`VoucherExpired`) and mints each asset id once (`AssetAlreadyMinted`), so of all the vouchers ever signed for an asset, at most one is redeemed.
+
 Nothing reaches IPFS or a voucher before both approvals. Minting itself happens on-chain, sent by the owner's wallet (or `argus-mint submit`).
