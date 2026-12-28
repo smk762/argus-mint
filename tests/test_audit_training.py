@@ -273,3 +273,64 @@ def test_json_error_without_detail_keeps_the_body_and_maybe_keeps_the_status():
     with pytest.raises(TrainingClientError, match="forge busy") as maybe_err:
         forge.status("run-1")
     assert maybe_err.value.status == 503
+
+
+# -- the identity's references in the select step -----------------------------------------------------------
+
+
+def _with_references(world, *refs: tuple[str, bytes, bool]) -> None:
+    """Give the keeper these references: (file, its bytes, held out), written beside its identity file."""
+    root = world[1]
+    out = []
+    for file, data, held_out in refs:
+        path = root / "identities" / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        provenance = {"kind": "stock", "source": "a library", "license": "CC0"}
+        sha = hashlib.sha256(data).hexdigest()
+        out.append({"file": file, "sha256": sha, "provenance": provenance, "held_out": held_out})
+    keeper_with_training(root, references=out)
+    approve(root)
+
+
+def test_an_anchor_left_in_curator_by_an_earlier_training_is_never_used(world):
+    """Curator never overwrites an upload, and mint never sees the anchors again after the scan."""
+    _with_references(world, ("refs/now.png", b"the reference now", False))
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    old = b"another person"
+    sib["curator"].files |= {"anchor-01.png": old, f"anchor-01-{hashlib.sha256(old).hexdigest()[:16]}.png": old}
+    step(c, "select")
+    (scan,) = [body for call, body in sib["curator"].calls if call == "scan"]
+    assert [sib["curator"].files[n] for n in scan["faces"]["reference_paths"]] == [b"the reference now"]
+
+
+def test_held_out_references_that_share_a_file_name_all_reach_proof(world):
+    _with_references(world, ("front/jo.png", b"from the front", True), ("side/jo.png", b"from the side", True))
+    c, _sib, _ = make(world)
+    step(c, "candidates")
+    step(c, "select")
+    sel = _store(world).load(*KEY).selection
+    sent = {p.read_bytes() for p in (world[2] / sel.proof_export / "references").glob("identity-*")}
+    assert sent == {b"from the front", b"from the side"}
+
+
+@pytest.mark.parametrize("held_out", [False, True], ids=["anchor", "held-out"])
+def test_a_reference_outside_the_identitys_directory_is_never_read(world, held_out):
+    _with_references(world, ("../../../secret.key", b"not a reference", held_out))
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    v = step(c, "select", expect="failed")
+    assert "not under its identity's directory" in v["record"]["runs"][-1]["error"]
+    assert b"not a reference" not in sib["curator"].files.values()
+
+
+def test_a_candidate_that_changed_on_disk_is_never_uploaded(world):
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    store = _store(world)
+    r = store.load(*KEY)
+    store.candidate_path(r, r.candidates[0]).write_bytes(b"something else")
+    v = step(c, "select", expect="failed")
+    assert "differs from the one rendered" in v["record"]["runs"][-1]["error"]
+    assert not [call for call, _ in sib["curator"].calls if call == "upload"]
