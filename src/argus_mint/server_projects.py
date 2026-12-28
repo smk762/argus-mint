@@ -272,7 +272,8 @@ def add_project_routes(
         return ProjectList(projects=out)
 
     def public_doc(doc: dict[str, Any]) -> dict[str, Any]:
-        """Drop person-identifying provenance fields from a public project file."""
+        """A project file for anyone: of a reference to a real person, only that it is one. Its file name, image hash and
+        source can lead to them as well as the subject's name can."""
         refs = doc.get("references")
         if not isinstance(refs, list):
             return doc
@@ -282,11 +283,12 @@ def add_project_routes(
             if not isinstance(ref, dict):
                 cleaned.append(ref)
                 continue
-            item = dict(ref)
-            prov = item.get("provenance")
-            if isinstance(prov, dict) and ("subject" in prov or "release_sha256" in prov):
-                item["provenance"] = {k: v for k, v in prov.items() if k not in ("subject", "release_sha256")}
-            cleaned.append(item)
+            prov = ref.get("provenance")
+            if isinstance(prov, dict) and (
+                prov.get("kind") == "consented" or prov.keys() & {"subject", "release_sha256"}
+            ):
+                ref = {"provenance": {"kind": prov.get("kind")}}
+            cleaned.append(ref)
         out["references"] = cleaned
         return out
 
