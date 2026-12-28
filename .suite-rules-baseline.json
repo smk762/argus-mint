@@ -62,12 +62,6 @@
   },
   {
    "rule": "inline-atomic-write",
-   "path": "src/argus_mint/cli.py",
-   "text": "os.replace(staged, tree_out)",
-   "count": 1
-  },
-  {
-   "rule": "inline-atomic-write",
    "path": "src/argus_mint/library.py",
    "text": "os.replace(tmp, cached)",
    "count": 1
