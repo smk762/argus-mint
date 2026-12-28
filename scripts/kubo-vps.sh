@@ -20,7 +20,7 @@ if [[ -z ${KUBO_BIN:-} ]]; then
 fi
 sudo install -m 755 "$KUBO_BIN" /usr/local/bin/ipfs
 
-[[ -d $IPFS_PATH ]] || ipfs init --profile server >/dev/null
+[[ -f $IPFS_PATH/config ]] || ipfs init --profile server >/dev/null
 ipfs config Addresses.API /ip4/127.0.0.1/tcp/5001
 ipfs config Addresses.Gateway "/ip4/127.0.0.1/tcp/$GATEWAY_PORT"
 
