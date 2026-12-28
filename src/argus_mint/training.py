@@ -689,8 +689,10 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         raise TrainingError(f"curator's training export has no manifest.jsonl at {manifest}")
     # proof's held-out check reads the export's training images: give it the training manifest.
     shutil.copyfile(manifest, proof_dir / "manifest.jsonl")
-    for ref in (x for x in ident.references if x.held_out):  # the identity's own held-out references
-        (proof_dir / "references" / f"identity-{Path(ref.file).name}").write_bytes(_reference_image(ctx, ref))
+    # The identity's own held-out references, numbered: two in different directories may share a file name.
+    for i, ref in enumerate((x for x in ident.references if x.held_out), 1):
+        name = f"identity-{i:02d}-{Path(ref.file).name}"
+        (proof_dir / "references" / name).write_bytes(_reference_image(ctx, ref))
     check_held_out(train_dir, proof_dir / "references")
     # curator never overwrites an upload: a folder left from an earlier training keeps that one's images
     for exported, chosen in ((train_dir, train), (proof_dir / "references", held)):

@@ -305,6 +305,16 @@ def test_an_anchor_left_in_curator_by_an_earlier_training_is_never_used(world):
     assert [sib["curator"].files[n] for n in scan["faces"]["reference_paths"]] == [b"the reference now"]
 
 
+def test_held_out_references_that_share_a_file_name_all_reach_proof(world):
+    _with_references(world, ("front/jo.png", b"from the front", True), ("side/jo.png", b"from the side", True))
+    c, _sib, _ = make(world)
+    step(c, "candidates")
+    step(c, "select")
+    sel = _store(world).load(*KEY).selection
+    sent = {p.read_bytes() for p in (world[2] / sel.proof_export / "references").glob("identity-*")}
+    assert sent == {b"from the front", b"from the side"}
+
+
 @pytest.mark.parametrize("held_out", [False, True], ids=["anchor", "held-out"])
 def test_a_reference_outside_the_identitys_directory_is_never_read(world, held_out):
     _with_references(world, ("../../../secret.key", b"not a reference", held_out))
