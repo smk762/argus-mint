@@ -293,6 +293,18 @@ def _with_references(world, *refs: tuple[str, bytes, bool]) -> None:
     approve(root)
 
 
+def test_an_anchor_left_in_curator_by_an_earlier_training_is_never_used(world):
+    """Curator never overwrites an upload, and mint never sees the anchors again after the scan."""
+    _with_references(world, ("refs/now.png", b"the reference now", False))
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    old = b"another person"
+    sib["curator"].files |= {"anchor-01.png": old, f"anchor-01-{hashlib.sha256(old).hexdigest()[:16]}.png": old}
+    step(c, "select")
+    (scan,) = [body for call, body in sib["curator"].calls if call == "scan"]
+    assert [sib["curator"].files[n] for n in scan["faces"]["reference_paths"]] == [b"the reference now"]
+
+
 @pytest.mark.parametrize("held_out", [False, True], ids=["anchor", "held-out"])
 def test_a_reference_outside_the_identitys_directory_is_never_read(world, held_out):
     _with_references(world, ("../../../secret.key", b"not a reference", held_out))

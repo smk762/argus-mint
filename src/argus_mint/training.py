@@ -653,7 +653,9 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     files = [(Path(c.file).name, ctx.store.candidate_image(r, c.n)) for c in r.candidates]  # checked by sha256
     anchors: list[str] = []
     for i, ref in enumerate((x for x in ident.references if not x.held_out), 1):
-        name = f"anchor-{i:02d}{Path(ref.file).suffix.lower() or '.png'}"
+        # Named by its content: curator keeps an earlier upload of the same name, and nothing would show that the
+        # scan was anchored on that one.
+        name = f"anchor-{i:02d}-{ref.sha256[:16]}{Path(ref.file).suffix.lower() or '.png'}"
         files.append((name, _reference_image(ctx, ref)))
         anchors.append(name)
     note(inputs={"folder": folder, "candidates": len(r.candidates), "anchors": anchors})
