@@ -59,18 +59,6 @@
    "path": "scripts/capture_frame.py",
    "text": "os.replace(staged, path)",
    "count": 1
-  },
-  {
-   "rule": "inline-atomic-write",
-   "path": "src/argus_mint/library.py",
-   "text": "os.replace(tmp, cached)",
-   "count": 1
-  },
-  {
-   "rule": "inline-atomic-write",
-   "path": "src/argus_mint/library.py",
-   "text": "tmp.replace(path)",
-   "count": 1
   }
  ]
 }
