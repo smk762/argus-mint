@@ -17,7 +17,6 @@ record's captions and errors can describe one (ADR-0018).
 
 from __future__ import annotations
 
-import queue
 import secrets
 import threading
 from collections.abc import Callable
@@ -28,6 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import structlog
+from argus_cortex.worker import SerialWorker
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 
@@ -53,52 +53,24 @@ log = structlog.get_logger(__name__)
 
 
 @dataclass
-class _Job:
-    run: StepRun
-    ctx: TrainingContext
-
-
-@dataclass
 class TrainingRunner:
-    """Training steps, one at a time on one thread. ``live``: the jobs this process still owns."""
+    """Training steps, one at a time."""
 
     store: TrainingStore
-    jobs: queue.Queue[_Job] = field(default_factory=queue.Queue)
-    thread: threading.Thread | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    live: set[str] = field(default_factory=set)
+    worker: SerialWorker = field(
+        default_factory=lambda: SerialWorker(
+            "argus-mint-training",
+            on_crash=lambda job, e: log.warning("training_job_crashed", job=job, error=str(e)),
+        )
+    )
 
     def submit(self, ctx: TrainingContext, step: str) -> StepRun:
         run = StepRun(step=step, job=secrets.token_hex(8), status="queued", started_at=datetime.now(UTC))  # type: ignore[arg-type]
-        with self.lock:
-            self.live.add(run.job)
-            self.store.set_run(*ctx.key, run)
-            self.jobs.put(_Job(run, ctx))
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._work, name="argus-mint-training", daemon=True)
-                self.thread.start()
+        self.worker.submit(run.job, lambda: self._run(run, ctx), record=lambda: self.store.set_run(*ctx.key, run))
         return run
 
-    def _work(self) -> None:
-        while True:
-            try:
-                job = self.jobs.get(timeout=5)
-            except queue.Empty:
-                with self.lock:
-                    if self.jobs.empty():
-                        self.thread = None
-                        return
-                continue
-            try:
-                self._run(job)
-            except Exception as e:  # the record can't be written: keep working through the queue
-                log.warning("training_job_crashed", job=job.run.job, error=str(e))
-            finally:
-                self.live.discard(job.run.job)
-
-    def _run(self, job: _Job) -> None:
-        ctx = job.ctx
-        run = job.run.model_copy(update={"status": "running"})
+    def _run(self, run: StepRun, ctx: TrainingContext) -> None:
+        run = run.model_copy(update={"status": "running"})
         self.store.set_run(*ctx.key, run)
         box = {"run": run}
 
@@ -176,7 +148,7 @@ def add_training_routes(
     def view(pid: str, iid: str, version: int) -> IdentityTrainingView:
         # Which jobs are live, asked before the record is read: a job that finishes between the two
         # (its last save, then leaving `live`) would otherwise read as running, not live, so failed.
-        live = set(runner.live)
+        live = runner.worker.live()
         try:
             r = store.load(pid, iid, version)
         except TrainingError as e:
@@ -280,7 +252,7 @@ def add_training_routes(
             **({"sleep": clients.sleep} if clients.sleep is not None else {}),
         )  # fmt: skip
         with starting:
-            live = set(runner.live)  # before the record is read (see view)
+            live = runner.worker.live()  # before the record is read (see view)
             with store.lock:
                 try:
                     r = store.start(pid, ident)

@@ -15,11 +15,11 @@ auto-moderation records when it is on and every check passes.
 
 from __future__ import annotations
 
-import queue
 import re
 import secrets
 import threading
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -28,6 +28,7 @@ from typing import Annotated, Any
 
 import structlog
 from argus_cortex.hashing import sha256_hex
+from argus_cortex.worker import SerialWorker
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
@@ -88,20 +89,22 @@ class _Job:
 
 @dataclass
 class BackgroundRunner:
-    """Background jobs, one at a time on one thread. ``live`` holds the jobs this process still owns:
-    a set whose job is queued or running but not live was cut off by a restart."""
+    """Background jobs, one at a time. A set whose job is queued or running but not in
+    ``worker.live()`` was cut off by a restart."""
 
     store: BackgroundStore
     projects_dir: Path
-    jobs: queue.Queue[_Job] = field(default_factory=queue.Queue)
-    thread: threading.Thread | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    live: set[str] = field(default_factory=set)
+    worker: SerialWorker = field(
+        default_factory=lambda: SerialWorker(
+            "argus-mint-backgrounds",
+            on_crash=lambda job, e: log.warning("background_job_crashed", job=job, error=str(e)),
+        )
+    )
 
     # ``shown`` and ``busy`` take ``live`` as it was before ``s`` was read: a job saves its end before it leaves
     # ``live``, so one that ended between a read and a later look at ``live`` would pass for an interrupted one.
 
-    def shown(self, s: BackgroundSet, live: set[str]) -> BackgroundSet:
+    def shown(self, s: BackgroundSet, live: AbstractSet[str]) -> BackgroundSet:
         """``s`` as a client should see it: an interrupted job reads as failed."""
         j = s.job
         if j is not None and j.status in ("queued", "running") and j.id not in live:
@@ -110,38 +113,16 @@ class BackgroundRunner:
             )
         return s
 
-    def busy(self, s: BackgroundSet, live: set[str]) -> bool:
+    def busy(self, s: BackgroundSet, live: AbstractSet[str]) -> bool:
         return s.job is not None and s.job.status in ("queued", "running") and s.job.id in live
 
     def submit(self, project: str, scene: Scene, numbers: list[int], renderer: Any) -> BackgroundJob:
         job = BackgroundJob(
             id=secrets.token_hex(8), status="queued", created_at=datetime.now(UTC), numbers=tuple(numbers)
         )
-        with self.lock:
-            self.live.add(job.id)
-            self.store.set_job(project, scene, job)
-            self.jobs.put(_Job(job.id, project, scene, tuple(numbers), renderer))
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._work, name="argus-mint-backgrounds", daemon=True)
-                self.thread.start()
+        work = _Job(job.id, project, scene, tuple(numbers), renderer)
+        self.worker.submit(job.id, lambda: self._run(work), record=lambda: self.store.set_job(project, scene, job))
         return job
-
-    def _work(self) -> None:
-        while True:
-            try:
-                job = self.jobs.get(timeout=5)
-            except queue.Empty:
-                with self.lock:  # retire under submit()'s lock, so a job queued meanwhile isn't stranded
-                    if self.jobs.empty():
-                        self.thread = None
-                        return
-                continue
-            try:
-                self._run(job)
-            except Exception as e:  # e.g. the manifest can't be written: keep working through the queue
-                log.warning("background_job_crashed", job=job.id, error=str(e))
-            finally:
-                self.live.discard(job.id)
 
     def _set(self, job: _Job, **update: Any) -> None:
         s = self.store.load(job.project, job.scene.id, job.scene.version)
@@ -213,7 +194,7 @@ def add_teaser_routes(
         return found[0]
 
     def background_set(pid: str, scene: str, version: int) -> BackgroundSet:
-        live = set(runner.live)
+        live = runner.worker.live()
         try:
             s = store.load(pid, scene, version)
         except BackgroundError as e:
@@ -250,7 +231,7 @@ def add_teaser_routes(
         # Background work: darkroom leases the GPU at batch priority, behind a person.
         renderer = darkroom.batch() if hasattr(darkroom, "batch") else darkroom
         with starting:
-            live = set(runner.live)
+            live = runner.worker.live()
             try:
                 s = store.start(pid, sc)
             except BackgroundError as e:
@@ -266,7 +247,7 @@ def add_teaser_routes(
     @app.get("/projects/{pid}/backgrounds")
     def list_backgrounds(pid: str) -> BackgroundSetList:
         bundle(pid)
-        live = set(runner.live)
+        live = runner.worker.live()
         try:
             return BackgroundSetList(sets=[runner.shown(s, live) for s in store.sets(pid)])
         except BackgroundError as e:

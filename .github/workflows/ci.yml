@@ -28,9 +28,9 @@ jobs:
         with:
           enable-cache: true
       - name: ruff check
-        run: uvx ruff@0.15.16 check src/ tests/
+        run: uvx ruff@0.15.16 check src/ tests/ scripts/
       - name: ruff format --check
-        run: uvx ruff@0.15.16 format --check src/ tests/
+        run: uvx ruff@0.15.16 format --check src/ tests/ scripts/
 
   test:
     runs-on: ubuntu-latest

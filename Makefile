@@ -17,13 +17,13 @@ lock:  ## Re-resolve uv.lock after a dependency change in pyproject.toml
 	$(UV) lock
 
 lint:  ## Ruff check + format check (+ forge fmt --check when forge is installed)
-	$(RUFF) check src/ tests/
-	$(RUFF) format --check src/ tests/
+	$(RUFF) check src/ tests/ scripts/
+	$(RUFF) format --check src/ tests/ scripts/
 	@if [ -x "$(FORGE)" ]; then cd contracts && $(FORGE) fmt --check; fi
 
 format:  ## Ruff autoformat + autofix, forge fmt
-	$(RUFF) format src/ tests/
-	$(RUFF) check --fix src/ tests/
+	$(RUFF) format src/ tests/ scripts/
+	$(RUFF) check --fix src/ tests/ scripts/
 	@if [ -x "$(FORGE)" ]; then cd contracts && $(FORGE) fmt; fi
 
 # pytest processes; TEST_WORKERS=0 runs one, for a debugger

@@ -5,6 +5,7 @@ Each test names the rule it holds. If one fails, the rule was broken: fix the ch
 
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import os
@@ -459,3 +460,107 @@ def test_the_image_build_context_leaves_secrets_out():
     patterns = [ln for ln in lines if ln and not ln.startswith("#")]
     assert [p for p in SECRETS if p not in patterns] == []
     assert [p for p in patterns if p.startswith("!")] == [], "a re-include could bring a secret back"
+
+
+def test_only_example_teasers_is_tracked_under_projects():
+    """Real teaser projects, consent records, training runs and anchors live outside the repo;
+    only the neutral `projects/example-teasers` is committed."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "projects"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("not a git checkout")
+    tracked = [line for line in out.splitlines() if line]
+    assert tracked, "projects/example-teasers is gone"
+    stray = [p for p in tracked if not p.startswith("projects/example-teasers/")]
+    assert stray == [], f"non-example files tracked under projects/: {stray}"
+
+
+# Game-domain words that argus-mint must never name in its code or contracts (CLAUDE.md).
+# "hex" is also checked, with a short allowlist for hexadecimal encoding and colour helpers.
+GAME_WORDS = frozenset({"battle", "battles", "coin", "coins", "unit", "units", "hexes"})
+CRYPTO_HEX_IDENTIFIERS = frozenset(
+    {"hex", "hex0x", "_HEX", "sha256_hex", "token_hex", "hex_colour", "hexdigest", "fromhex"}
+)
+_IDENT_PARTS = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_SOL_STRIP = re.compile(r'//.*?$|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.MULTILINE | re.DOTALL)
+
+
+def _is_game_identifier(name: str) -> bool:
+    parts = [p.lower() for p in _IDENT_PARTS.findall(name)]
+    if any(p in GAME_WORDS for p in parts):
+        return True
+    return "hex" in parts and name not in CRYPTO_HEX_IDENTIFIERS
+
+
+def _python_game_identifiers(source: str) -> list[tuple[int, str]]:
+    tree = ast.parse(source)
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        pairs: list[tuple[int, str]] = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            pairs.append((node.lineno, node.name))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+                for a in args:
+                    pairs.append((a.lineno, a.arg))
+                for extra in (node.args.vararg, node.args.kwarg):
+                    if extra is not None:
+                        pairs.append((extra.lineno, extra.arg))
+        elif isinstance(node, ast.Name):
+            pairs.append((node.lineno, node.id))
+        elif isinstance(node, ast.Attribute):
+            pairs.append((node.lineno, node.attr))
+        elif isinstance(node, ast.alias):
+            pairs.append((node.lineno, node.asname or node.name))
+        for lineno, name in pairs:
+            if _is_game_identifier(name):
+                hits.append((lineno, name))
+    return sorted(set(hits))
+
+
+def _solidity_game_identifiers(source: str) -> list[str]:
+    stripped = _SOL_STRIP.sub(" ", source)
+    return sorted(
+        {m.group(0) for m in re.finditer(r"\b[A-Za-z_][A-Za-z0-9_]*\b", stripped) if _is_game_identifier(m.group(0))}
+    )
+
+
+def test_no_game_words_in_src_or_contract_identifiers():
+    """argus-mint has no game in it, not even in names: no game words in identifiers under src/ or contracts/src/."""
+    found: list[str] = []
+    for p in sorted((ROOT / "src").rglob("*.py")):
+        for lineno, name in _python_game_identifiers(p.read_text(encoding="utf-8")):
+            found.append(f"{p.relative_to(ROOT)}:{lineno} {name}")
+    for p in sorted((ROOT / "contracts" / "src").rglob("*.sol")):
+        for name in _solidity_game_identifiers(p.read_text(encoding="utf-8")):
+            found.append(f"{p.relative_to(ROOT)} {name}")
+    assert found == [], f"game words in identifiers: {found}"
+
+
+@pytest.mark.parametrize(
+    ("name", "banned"),
+    [
+        ("battle_id", True),
+        ("BattleResult", True),
+        ("coinBalance", True),
+        ("unit_class", True),
+        ("UnitStats", True),
+        ("hex_tile", True),
+        ("hexGrid", True),
+        ("hexes", True),
+        ("sha256_hex", False),
+        ("token_hex", False),
+        ("hex0x", False),
+        ("hex_colour", False),
+        ("merkle_root", False),
+    ],
+)
+def test_the_game_word_check_knows_game_identifiers(name, banned):
+    assert _is_game_identifier(name) is banned
+    assert _python_game_identifiers("# battles, coins, hexes and units in a comment\nx = sha256_hex(b'a')\n") == []
+    assert _solidity_game_identifiers("// battles, coins, hexes and units\ncontract Ledger { bytes32 root; }\n") == []

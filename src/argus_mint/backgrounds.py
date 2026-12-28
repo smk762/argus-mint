@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from argus_cortex.fs import write_atomic
+from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from argus_mint._codec import hex0x
@@ -293,7 +294,7 @@ class BackgroundStore:
         """The background's PNG, checked against the sha256 it was recorded (and reviewed) with."""
         s, b = self.find(project, bg_id)
         data = (self.dir(project, s.scene, s.scene_version) / b.file).read_bytes()
-        if hashlib.sha256(data).hexdigest() != b.sha256:
+        if sha256_hex(data) != b.sha256:
             raise BackgroundDamaged(f"background {bg_id} on disk differs from the one rendered")
         return data
 
@@ -347,7 +348,7 @@ class BackgroundStore:
             s, b = self.find(project, bg_id)
             if b.review is not None:
                 raise BackgroundError(f"background {bg_id} was already {b.review.decision}")
-            image_sha = hashlib.sha256(self.image(project, bg_id)).hexdigest()  # what the moderator saw
+            image_sha = sha256_hex(self.image(project, bg_id))  # what the moderator saw
             decision = BackgroundReview(
                 decision="approved" if approve else "rejected",
                 by=by,
