@@ -230,7 +230,7 @@ argus-mint freeze [OPTIONS]
 
 Build a Merkle tree over LEAVES and anchor its root in the Ledger (COMMITTER_ROLE).
 
-Leaves are the consumer's 32-byte record hashes; blank lines and # comments are skipped. Keep the --tree dump: proofs for individual records come from it.
+Leaves are the consumer's 32-byte record hashes; blank lines and # comments are skipped. Pass --tree and keep the dump: proofs for individual records come from it. Without it, only the same LEAVES rebuild the tree, so keep that file.
 
 ```
 argus-mint anchor [OPTIONS] LEAVES

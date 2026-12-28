@@ -747,7 +747,8 @@ def anchor(
     """Build a Merkle tree over LEAVES and anchor its root in the Ledger (COMMITTER_ROLE).
 
     Leaves are the consumer's 32-byte record hashes; blank lines and # comments are skipped.
-    Keep the --tree dump: proofs for individual records come from it.
+    Pass --tree and keep the dump: proofs for individual records come from it. Without it, only the
+    same LEAVES rebuild the tree, so keep that file.
     """
     try:
         values = [
