@@ -26,7 +26,6 @@ import asyncio
 import http.client
 import math
 import os
-import queue
 import random
 import re
 import secrets
@@ -49,6 +48,7 @@ from argus_cortex.peers import peer_url
 from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
 from argus_cortex.settings import Setting
+from argus_cortex.worker import SerialWorker
 from eth_utils import to_checksum_address
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -1146,10 +1146,9 @@ class _SampleRunner:
 
     def __init__(self, root: Path):
         self.root = Path(root)
-        self.queue: queue.Queue[tuple[str, list[dict[str, str]], Any]] = queue.Queue()
-        self.thread: threading.Thread | None = None
-        self.lock = threading.Lock()
-        self.live: set[str] = set()
+        self.worker = SerialWorker(
+            "argus-mint-samples", on_crash=lambda job, e: log.warning("sample_job_crashed", job=job, error=str(e))
+        )
 
     def _dir(self, job_id: str) -> Path:
         if not is_safe_name(job_id, pattern=_JOB_ID):
@@ -1167,7 +1166,7 @@ class _SampleRunner:
             raise HTTPException(404, f"no sample job {job_id}")
         # Ask before reading: a job that finishes between the two (its last save, then leaving
         # `live`) would otherwise be read as running, found not live, and reported as interrupted.
-        live = job_id in self.live
+        live = job_id in self.worker.live()
         try:
             job = SampleJob.model_validate_json(f.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
@@ -1202,33 +1201,8 @@ class _SampleRunner:
 
     def submit(self, request: SampleRequest, picks: list[dict[str, str]], run_one: Any) -> SampleJob:
         job = SampleJob(id=secrets.token_hex(8), status="queued", created_at=datetime.now(UTC), request=request)
-        with self.lock:
-            self.live.add(job.id)
-            self._save(job)
-            self.queue.put((job.id, picks, run_one))
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._work, name="argus-mint-samples", daemon=True)
-                self.thread.start()
+        self.worker.submit(job.id, lambda: self._run(job.id, picks, run_one), record=lambda: self._save(job))
         return job
-
-    def _work(self) -> None:
-        while True:
-            try:
-                job_id, picks, run_one = self.queue.get(timeout=5)
-            except queue.Empty:
-                # Retire under the lock submit() holds: a job queued while this thread was on its
-                # way out would otherwise find it "alive" and never be picked up.
-                with self.lock:
-                    if self.queue.empty():
-                        self.thread = None
-                        return
-                continue
-            try:
-                self._run(job_id, picks, run_one)
-            except Exception as e:  # e.g. job.json can't be written: keep working through the queue
-                log.warning("sample_job_crashed", job=job_id, error=str(e))
-            finally:
-                self.live.discard(job_id)
 
     def _run(self, job_id: str, picks: list[dict[str, str]], run_one: Any) -> None:
         job = self.get(job_id).model_copy(update={"status": "running"})

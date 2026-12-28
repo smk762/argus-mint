@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+### Changed
+
+- Needs `argus-cortex>=0.26.0,<0.27`: sample, background and training jobs run on its `SerialWorker`.
+
 ## [0.7.0] - 2026-12-27
 
 ### Changed

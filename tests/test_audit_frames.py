@@ -7,6 +7,8 @@ import io
 import json
 import os
 import stat
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -170,6 +172,103 @@ def test_the_route_serves_and_records_the_resolved_file_it_checked(tmp_path):
     r = _Route((root / "missing.woff2").as_uri())
     route(r)
     assert r.aborted and len(refused) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/style.css",
+        "https://fonts.googleapis.com/css2?family=Inter",
+        "http://127.0.0.1:8108/health",
+        "https://[::1]/overlay.png",
+        "data:image/png;base64,iVBORw0KGgo=",
+        "blob:null/1234",
+        "ftp://example.com/font.ttf",
+        "ws://example.com/socket",
+        "wss://example.com/socket",
+        "//example.com/style.css",
+    ],
+)
+def test_the_route_refuses_every_non_file_url(tmp_path, url):
+    """Any network or non-file URL is aborted and recorded as refused so the capture fails."""
+    loaded, refused = {}, []
+    route = capture_frame._router([tmp_path.resolve()], loaded, refused)
+    r = _Route(url)
+    route(r)
+    assert r.aborted and r.served is None and loaded == {} and refused == [url]
+
+
+def test_playwright_render_aborts_network_and_websocket_requests_and_fails(tmp_path, monkeypatch):
+    """playwright_render installs the route and WebSocket blockers and raises CaptureError if any URL is refused."""
+    html = tmp_path / "overlay.html"
+    html.write_text("<html></html>", encoding="utf-8")
+    route_handlers = []
+    ws_handlers = []
+    http_req = _Route("https://example.com/tracker.js")
+
+    class _FakeWS:
+        def __init__(self, url: str):
+            self.url = url
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    ws_req = _FakeWS("wss://example.com/live")
+
+    class _FakePage:
+        def goto(self, _uri, *, wait_until=None):
+            for h in route_handlers:
+                h(http_req)
+            for h in ws_handlers:
+                h(ws_req)
+
+        def evaluate(self, _expr):
+            pass
+
+        def screenshot(self, **_kwargs):
+            return _png()
+
+    class _FakeContext:
+        def route(self, pattern, handler):
+            assert pattern == "**/*"
+            route_handlers.append(handler)
+
+        def route_web_socket(self, pattern, handler):
+            assert pattern == "**/*"
+            ws_handlers.append(handler)
+
+        def new_page(self):
+            return _FakePage()
+
+    class _FakeBrowser:
+        version = "0.0"
+
+        def new_context(self, **_kwargs):
+            return _FakeContext()
+
+        def close(self):
+            pass
+
+    class _FakePlaywright:
+        def __enter__(self):
+            self.chromium = types.SimpleNamespace(launch=lambda: _FakeBrowser())
+            return self
+
+        def __exit__(self, *_exc):
+            pass
+
+    fake_sync_api = types.ModuleType("playwright.sync_api")
+    fake_sync_api.sync_playwright = lambda: _FakePlaywright()  # type: ignore[attr-defined]
+    fake_playwright = types.ModuleType("playwright")
+    fake_playwright.sync_api = fake_sync_api  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright", fake_playwright)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+
+    with pytest.raises(capture_frame.CaptureError, match="https://example.com/tracker.js"):
+        capture_frame.playwright_render(html, 200, 100)
+    assert http_req.aborted and http_req.served is None
+    assert ws_req.closed
 
 
 # -- backgrounds ----------------------------------------------------------------------------------

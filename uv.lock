@@ -203,14 +203,14 @@ wheels = [
 
 [[package]]
 name = "argus-cortex"
-version = "0.23.0"
+version = "0.26.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/30/897af7f369da8f52e0eedbd88e1cc456db8502f8d9cf6c209e94ebaa9103/argus_cortex-0.23.0.tar.gz", hash = "sha256:ec06c7f9c40cc73a9817e54132f31ffb17c6f55e03034508b0b9025c3f718185", size = 615902, upload-time = "2026-12-20T07:10:38.383Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/13/bb/d3782467465d8d05355c7b616c319c94d651a241113df1314aff90788292/argus_cortex-0.26.0.tar.gz", hash = "sha256:6d3b5e5208ba2b9ce883a31d99c4c62ed269d0f2d9465a89e9163eb6abba8514", size = 643393, upload-time = "2026-12-28T08:57:12.27Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/d3/0acb4cead5e083843e8b75a8bca2bc1f2f8c99948217d7cac7af1ef53356/argus_cortex-0.23.0-py3-none-any.whl", hash = "sha256:d14b36092f428e0ba2161895acbc76e5eeb0b802e5cddaba1ef975edcbf6f1ce", size = 243490, upload-time = "2026-12-20T07:10:36.747Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/91/3117e0ffd0f095ffbd725dc743192f7b5f1939bcc136229cce8119036bed/argus_cortex-0.26.0-py3-none-any.whl", hash = "sha256:20cb780388772f72459d1c686f16cf9cab3af0428b6dcd7572aa0f5701a9ff29", size = 249848, upload-time = "2026-12-28T08:57:10.724Z" },
 ]
 
 [package.optional-dependencies]
@@ -267,8 +267,8 @@ server = [
 
 [package.metadata]
 requires-dist = [
-    { name = "argus-cortex", specifier = ">=0.23.0,<0.24" },
-    { name = "argus-cortex", extras = ["remote", "server"], marker = "extra == 'server'", specifier = ">=0.23.0,<0.24" },
+    { name = "argus-cortex", specifier = ">=0.26.0,<0.27" },
+    { name = "argus-cortex", extras = ["remote", "server"], marker = "extra == 'server'", specifier = ">=0.26.0,<0.27" },
     { name = "better-profanity", marker = "extra == 'server'", specifier = ">=0.7,<0.8" },
     { name = "eth-abi", specifier = ">=5.0" },
     { name = "eth-account", specifier = ">=0.13" },

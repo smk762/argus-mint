@@ -8,7 +8,7 @@ usage is in [README.md](README.md).
 ## What this is
 
 Provenance tokens for game assets: a Python package (and an HTTP service, `argus-mint serve`) plus Foundry contracts
-that render art from reviewed templates through darklight, pin it to IPFS, mint transferable **Card**s and soulbound
+that render art from reviewed templates through darkroom, pin it to IPFS, mint transferable **Card**s and soulbound
 **Deed**s, and anchor commit/reveal secrets and Merkle roots in a **Ledger** so anyone can verify a consumer's records.
 First consumer: atlas-realms (smk762/argus-realms), which writes its own adapter.
 
@@ -60,7 +60,7 @@ catalogue instead of a test here.
 | A consumer's deterministic code reads the chain | Consumer-side, in each consumer: argus-realms' `tests/test_deterministic_imports.py` (its rules and tick engine import no chain, network or database client; smk762/argus-realms#19). A new consumer adds the same |
 | A spoiler's text appears in a response, draft, fixture or log | **Partial**: `test_server_projects::test_example_project_trips_the_spoiler_rule_by_number_only` (responses name rule numbers only) |
 | A consent record (it names a person) is served, or its subject appears in a problem | **Partial**: `test_references::test_a_missing_or_broken_record_is_a_problem_that_names_no_one`; no route reads `CONSENT_DIR` except the check |
-| A frame capture loads anything from the network | **Partial**: `capture_frame.playwright_render` aborts every request but `file://` and fails the capture (untested: Playwright isn't a test dependency); `test_project_frames::test_the_example_frame_records_the_sources_it_was_captured_from` |
+| A frame capture loads anything from the network | **Partial**: `test_audit_frames::test_the_route_refuses_every_non_file_url`, `::test_playwright_render_aborts_network_and_websocket_requests_and_fails` (fake Playwright context; Chromium isn't a test dependency); `test_project_frames::test_the_example_frame_records_the_sources_it_was_captured_from` |
 | A teaser's stage is worked out anywhere but mint (a client computes it) | **Partial**: mint serves it (`test_teasers::test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts`); the client side is argus-assay's to check |
 
 Also unchecked: library thumbnails are previews only, never a card's image.

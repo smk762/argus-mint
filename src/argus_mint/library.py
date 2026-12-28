@@ -19,15 +19,14 @@ from __future__ import annotations
 import contextlib
 import io
 import math
-import os
 import random
 import re
-import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import write_atomic
 from argus_cortex.hashing import sha256_hex
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -175,14 +174,9 @@ class Library:
             im.save(buf, format="JPEG", quality=82, optimize=True)
         # Cache by rename, so a concurrent request never reads half a file. A library that can't
         # be written to (a read-only mount) is still served, just uncached.
-        tmp = cached.with_name(f".{cached.name}.{secrets.token_hex(4)}.tmp")
-        try:
+        with contextlib.suppress(OSError):
             cached.parent.mkdir(exist_ok=True)
-            tmp.write_bytes(buf.getvalue())
-            os.replace(tmp, cached)
-        except OSError:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
+            write_atomic(cached, buf.getvalue())
         return buf.getvalue()
 
 
@@ -270,9 +264,7 @@ def build(
     failed = {(f["group"], f["model"]) for f in manifest.failed}
 
     def save() -> None:
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_text(manifest.model_dump_json(indent=1) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        write_atomic(path, manifest.model_dump_json(indent=1) + "\n")
 
     total = len(models) * len(sets)
     n = 0
