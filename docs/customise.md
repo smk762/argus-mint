@@ -31,7 +31,7 @@ Any colours are allowed: if the owner wants black on black, so be it. A frame wi
 | `slots.<slot>` | `colour` (unset: the frame's own), `effect` (`none \| shadow \| outline \| glow`), `effect_colour` (default black), `background` |
 | `background` | `colour`, `opacity` 0–1 (default 0.6), `radius` (default 8), `padding` (default 4), in overlay pixels |
 
-The style goes into the card's provenance, so the card can be redrawn exactly from its public metadata.
+The style goes into the card's provenance. What else a redraw needs, and what the metadata doesn't hold, is under [Redrawing a card](#redrawing-a-card).
 
 ## The flow
 
@@ -118,4 +118,18 @@ Example: `#7a1f1f` at strength 0.6 gives `tint_matrix` = `(0.485831, 0.168504, 0
 
 A frame's fonts ship with it, next to its YAML, and are part of the frame's hash. card-green v1 uses Cinzel and Crimson Text, both under the SIL Open Font License. `/fonts/<path>` serves only fonts the frame names, as `font/ttf` or `font/otf`, cacheable for a day.
 
-Compositing is deterministic for a given Pillow version, so a style and the frame's hash fix the card's pixels.
+## Redrawing a card
+
+Compositing is deterministic: the same inputs give the same pixels. They are:
+
+| Input | In the public metadata |
+|---|---|
+| the unframed art | yes: `provenance.art`, its IPFS address |
+| the frame, with its overlay and fonts | its id, version and hash (`provenance.frame`); the files come from argus-mint's catalogue |
+| the style | yes: `provenance.style` |
+| the name | yes: `name` |
+| the bio | as `description`, when the draft set no other description |
+| the other display texts (`texts`) | **no**: only in the draft and on the image itself |
+| the Pillow version (and the libraries it draws with) | **no**: another version may place or smooth pixels differently |
+
+So the metadata alone redraws a card only when it has no other display texts and its `description` is its bio, and only with the Pillow that baked it. To check a published card, compare the image with its IPFS address, which the on-chain content hash covers.
