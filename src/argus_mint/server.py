@@ -1237,9 +1237,9 @@ class _SampleRunner:
                 sample = run_one(n, values)
                 d = self._dir(job_id)
                 if sample.art is not None:
-                    (d / f"{n}-art.png").write_bytes(sample.art)
+                    write_atomic(d / f"{n}-art.png", sample.art)
                 if sample.framed is not None:
-                    (d / f"{n}-framed.png").write_bytes(sample.framed)
+                    write_atomic(d / f"{n}-framed.png", sample.framed)
                 items.append(
                     SampleItem(n=n, art=sample.art is not None, framed=sample.framed is not None, **sample.item)
                 )

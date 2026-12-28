@@ -955,6 +955,21 @@ def test_a_sample_job_cleared_away_mid_listing_is_left_out(setup, tmp_path, monk
     assert r.status_code == 200 and [j["id"] for j in r.json()["items"]] == [kept]
 
 
+def test_a_sample_image_is_never_served_half_written(setup, monkeypatch):
+    real = Path.write_bytes
+
+    def half_then_enospc(self, data):
+        if self.name.endswith("-art.png"):
+            real(self, data[: len(data) // 2])
+            raise OSError(28, "ENOSPC")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", half_then_enospc)
+    c = setup()
+    r = c.get(f"/samples/{_sample_job(c)}/1/art")
+    assert r.status_code == 404 or r.content.endswith(b"IEND\xaeB`\x82")
+
+
 def test_a_review_is_refused_when_the_image_on_disk_was_changed(setup, owner, tmp_path):
     c = setup()
     draft_id = _create(c, owner).json()["id"]
