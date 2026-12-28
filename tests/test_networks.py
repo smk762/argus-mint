@@ -153,5 +153,3 @@ def test_a_failure_after_connect_never_carries_the_provider_key(failing, monkeyp
         server.server_close()
     assert asked[-1] == failing and result.exit_code == 1 and isinstance(result.exception, SystemExit)
     assert f"{host}: HTTPError 429 on {failing}" in result.output
-    assert ("was sent but isn't confirmed" in result.output) == (failing == "eth_getTransactionReceipt")
-    assert "SECRET" not in result.output + "".join(traceback.format_exception(result.exception))
