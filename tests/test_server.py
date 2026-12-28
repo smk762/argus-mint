@@ -368,15 +368,14 @@ def test_a_draft_the_cli_published_while_the_server_pinned_it_is_not_published_t
     publish = server.publish
 
     def meanwhile(*args, **kw):
-        result = publish(*args, **kw)
-        store.save_published(draft_id, result | {"signer": "the CLI"})
-        return result
+        store.save_published(draft_id, {"signer": "the CLI"})
+        return publish(*args, **kw)
 
     store = DraftStore(tmp_path / "drafts")
     monkeypatch.setattr(server, "publish", meanwhile)
     r = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH)
     assert r.status_code == 409 and "already published" in r.json()["detail"]
-    assert store.published(draft_id)["signer"] == "the CLI"
+    assert store.published(draft_id) == {"signer": "the CLI"}
 
 
 def test_rejection_and_bad_requests(setup, owner):
