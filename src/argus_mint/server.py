@@ -1177,10 +1177,15 @@ class _SampleRunner:
     def all(self) -> list[SampleJob]:
         if not self.root.is_dir():
             return []
-        found = [p for p in self.root.iterdir() if is_safe_name(p.name, pattern=_JOB_ID) and (p / "job.json").is_file()]
-        ordered = sorted(found, key=lambda p: (p / "job.json").stat().st_mtime, reverse=True)
+        found = []
+        for p in self.root.iterdir():
+            if is_safe_name(p.name, pattern=_JOB_ID):
+                try:
+                    found.append(((p / "job.json").stat().st_mtime, p))
+                except OSError:  # not a job, or cleared away since iterdir() listed it
+                    continue
         jobs = []
-        for p in ordered:
+        for _, p in sorted(found, key=lambda x: x[0], reverse=True):
             try:
                 jobs.append(self.get(p.name))
             except HTTPException as e:
