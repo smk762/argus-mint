@@ -411,6 +411,10 @@ def test_a_public_project_read_hides_drafts_and_consented_person_fields(make, tm
     prov = shown["doc"]["references"][0]["provenance"]
     assert "subject" not in prov and "release_sha256" not in prov
     assert SUBJECT not in json.dumps(shown)
+    # nor what leads to them: the file's name, the photo's hash, the shoot it came from, its licence
+    assert shown["doc"]["references"] == [{"provenance": {"kind": "consented"}}]
+    for private in ("refs/jo.png", IMAGE, CONSENTED["source"], CONSENTED["license"]):
+        assert private not in json.dumps(shown)
     full = next(f for f in c.get(f"/projects/{PID}", headers=AUTH).json()["files"] if f["id"] == "jo")
     assert full["doc"]["references"][0]["provenance"]["subject"] == SUBJECT
 
