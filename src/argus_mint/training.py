@@ -74,7 +74,7 @@ from argus_cortex.hashing import sha256_file, sha256_hex
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from argus_mint._codec import hex0x
-from argus_mint.projects import Identity, IdentityTraining, Project
+from argus_mint.projects import Identity, IdentityTraining, Project, Reference
 from argus_mint.render import Darklight, RenderError, RenderFailed, render_requests
 from argus_mint.templates import SAFE_REL_PATH_PATTERN, SEED_MAX, RenderRequest
 
@@ -626,6 +626,17 @@ def _references_cleared(ctx: TrainingContext) -> None:
         raise TrainingError("the identity's references can't be used now: " + "; ".join(found))
 
 
+def _reference_image(ctx: TrainingContext, ref: Reference) -> bytes:
+    """``ref``'s image, refused unless it is under the identity's directory and is the one recorded."""
+    try:
+        data = safe_join(ctx.identity_dir, ref.file).read_bytes()
+    except PathRefused as e:
+        raise TrainingError(f"reference {ref.file} is not under its identity's directory: {e}") from e
+    if sha256_hex(data) != ref.sha256:
+        raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
+    return data
+
+
 def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     curator = ctx.curator
     _references_cleared(ctx)  # before any reference reaches curator or proof's export
@@ -639,14 +650,11 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     if len(r.candidates) < t.train + t.held_out:
         raise TrainingError(f"{len(r.candidates)} candidates; {t.train} to train and {t.held_out} held out need more")
     folder = f"mint/{ctx.project.id}/{ident.id}-v{ident.version}"
-    files = [(Path(c.file).name, ctx.store.candidate_path(r, c).read_bytes()) for c in r.candidates]
+    files = [(Path(c.file).name, ctx.store.candidate_image(r, c.n)) for c in r.candidates]  # checked by sha256
     anchors: list[str] = []
     for i, ref in enumerate((x for x in ident.references if not x.held_out), 1):
-        data = (ctx.identity_dir / ref.file).read_bytes()
-        if sha256_hex(data) != ref.sha256:
-            raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
         name = f"anchor-{i:02d}{Path(ref.file).suffix.lower() or '.png'}"
-        files.append((name, data))
+        files.append((name, _reference_image(ctx, ref)))
         anchors.append(name)
     note(inputs={"folder": folder, "candidates": len(r.candidates), "anchors": anchors})
     uploaded = curator.upload(folder, files)
@@ -680,10 +688,7 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     # proof's held-out check reads the export's training images: give it the training manifest.
     shutil.copyfile(manifest, proof_dir / "manifest.jsonl")
     for ref in (x for x in ident.references if x.held_out):  # the identity's own held-out references
-        data = (ctx.identity_dir / ref.file).read_bytes()
-        if sha256_hex(data) != ref.sha256:
-            raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
-        (proof_dir / "references" / f"identity-{Path(ref.file).name}").write_bytes(data)  # the bytes checked
+        (proof_dir / "references" / f"identity-{Path(ref.file).name}").write_bytes(_reference_image(ctx, ref))
     check_held_out(train_dir, proof_dir / "references")
     # curator never overwrites an upload: a folder left from an earlier training keeps that one's images
     for exported, chosen in ((train_dir, train), (proof_dir / "references", held)):

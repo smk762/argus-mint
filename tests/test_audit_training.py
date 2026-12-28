@@ -273,3 +273,42 @@ def test_json_error_without_detail_keeps_the_body_and_maybe_keeps_the_status():
     with pytest.raises(TrainingClientError, match="forge busy") as maybe_err:
         forge.status("run-1")
     assert maybe_err.value.status == 503
+
+
+# -- the identity's references in the select step -----------------------------------------------------------
+
+
+def _with_references(world, *refs: tuple[str, bytes, bool]) -> None:
+    """Give the keeper these references: (file, its bytes, held out), written beside its identity file."""
+    root = world[1]
+    out = []
+    for file, data, held_out in refs:
+        path = root / "identities" / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        provenance = {"kind": "stock", "source": "a library", "license": "CC0"}
+        sha = hashlib.sha256(data).hexdigest()
+        out.append({"file": file, "sha256": sha, "provenance": provenance, "held_out": held_out})
+    keeper_with_training(root, references=out)
+    approve(root)
+
+
+@pytest.mark.parametrize("held_out", [False, True], ids=["anchor", "held-out"])
+def test_a_reference_outside_the_identitys_directory_is_never_read(world, held_out):
+    _with_references(world, ("../../../secret.key", b"not a reference", held_out))
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    v = step(c, "select", expect="failed")
+    assert "not under its identity's directory" in v["record"]["runs"][-1]["error"]
+    assert b"not a reference" not in sib["curator"].files.values()
+
+
+def test_a_candidate_that_changed_on_disk_is_never_uploaded(world):
+    c, sib, _ = make(world)
+    step(c, "candidates")
+    store = _store(world)
+    r = store.load(*KEY)
+    store.candidate_path(r, r.candidates[0]).write_bytes(b"something else")
+    v = step(c, "select", expect="failed")
+    assert "differs from the one rendered" in v["record"]["runs"][-1]["error"]
+    assert not [call for call, _ in sib["curator"].calls if call == "upload"]
