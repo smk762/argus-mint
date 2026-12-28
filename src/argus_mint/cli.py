@@ -759,6 +759,12 @@ def _holds(path: Path, tree: Any) -> bool:
         return False
 
 
+def _check_epoch_free(c: Any, epoch: int) -> None:
+    root, count, at = c.functions.root(epoch).call()
+    if at:
+        raise _fail(f"epoch {epoch} is already anchored (root {hex0x(bytes(root))}, {count} leaves)")
+
+
 def _anchor_tree(
     tree: merkle.Tree, ledger: str, epoch: int, tree_out: Path | None, network: str, rpc_url: str | None,
     account: str | None, *, tree_taken: str | None = None,
@@ -770,20 +776,26 @@ def _anchor_tree(
     """
     chain, net, w3 = _chain(network, rpc_url)
     c = chain.contract(w3, "Ledger", ledger)
-    root, count, at = c.functions.root(epoch).call()
-    if at:
-        raise _fail(f"epoch {epoch} is already anchored (root {hex0x(bytes(root))}, {count} leaves)")
+    _check_epoch_free(c, epoch)
     if tree_taken:
         raise _fail(tree_taken)
     sender = _sender(account)  # before the dump: a bad account leaves no tree behind to block a retry
-    if tree_out is not None:  # written before sending, so a landed anchor always has its tree
+    # Written before sending, so a landed anchor always has its tree.
+    if tree_out is not None and (not tree_out.exists() or not _holds(tree_out, tree)):
         tree_out.parent.mkdir(parents=True, exist_ok=True)
         staged = tree_out.with_name(f".{tree_out.name}.{os.getpid()}.tmp")
-        try:  # staged and renamed, so a failed write leaves no half a tree at tree_out
+        try:  # staged and no-clobber linked, so a failed write or racer never overwrites tree_out
             staged.write_text(json.dumps(tree.dump(), indent=2) + "\n")
-            os.replace(staged, tree_out)
+            _check_epoch_free(c, epoch)
+            try:
+                os.link(staged, tree_out)
+            except FileExistsError as e:
+                _check_epoch_free(c, epoch)
+                if not _holds(tree_out, tree):
+                    raise _fail(f"{tree_out} already exists; pass --tree with another path") from e
         finally:
             staged.unlink(missing_ok=True)
+    _check_epoch_free(c, epoch)
     receipt = _transact(chain, w3, c, c.functions.anchor(epoch, tree.root, len(tree)), sender)
     return {
         **_tx(net, receipt, sender),

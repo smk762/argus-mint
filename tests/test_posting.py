@@ -534,6 +534,66 @@ def test_an_anchor_with_no_sender_leaves_no_tree_to_block_its_retry(mint, monkey
     assert json.loads(tree.read_text())["tree"][0] == out["root"]
 
 
+def test_anchor_refuses_to_overwrite_existing_tree_and_rechecks_chain_before_send(tmp_path, monkeypatch):
+    """`anchor` never overwrites an existing `--tree` dump (even from a concurrent racer that lands between
+    the initial chain check and the dump/send), and re-checks the chain immediately before sending."""
+    first = merkle.build([b"\x01" * 32])
+    second = merkle.build([b"\x02" * 32])
+    leaves = tmp_path / "leaves.txt"
+    leaves.write_text("0x" + ("02" * 32) + "\n")
+    tree_out = tmp_path / "epoch-1-tree.json"
+    first_dump = json.dumps(first.dump(), indent=2) + "\n"
+
+    monkeypatch.setenv(KEY_ENV, "0x" + "11" * 32)
+    monkeypatch.setattr(cli, "_chain", lambda *a: (FreshLedger, networks.get("anvil"), None))
+    tree_out.write_text(first_dump)
+    r = CliRunner().invoke(
+        cli.app, ["anchor", str(leaves), "--ledger", SIGNER.address, "--epoch", "1", "--tree", str(tree_out)]
+    )
+    assert r.exit_code == 1 and "already exists" in r.output
+    assert tree_out.read_text() == first_dump
+
+    # Concurrent racer: epoch is free at the initial check, then the winner writes tree_out and anchors on-chain
+    # while the loser resolves its sender, before the loser writes its dump or sends a transaction.
+    tree_out.unlink()
+    anchored: list[tuple[bytes, int, int]] = []
+    sent: list[object] = []
+
+    class RacingLedger:
+        @staticmethod
+        def contract(w3, name, address):
+            def root_of(epoch):
+                val = anchored[0] if anchored else (b"\0" * 32, 0, 0)
+                return type("Call", (), {"call": lambda self: val})()
+
+            anchor_fn = lambda epoch, root, count: (epoch, root, count)  # noqa: E731
+            fns = type("F", (), {"root": staticmethod(root_of), "anchor": staticmethod(anchor_fn)})()
+            return type("Ledger", (), {"address": address, "functions": fns})()
+
+        @staticmethod
+        def send(w3, fn, sender, value=0):
+            sent.append(fn)
+            return {"transactionHash": b"\xbb" * 32, "blockNumber": 8, "gasUsed": 21000}
+
+    real_sender = cli._sender
+
+    def slow_sender(account):
+        out = real_sender(account)
+        tree_out.write_text(first_dump)
+        anchored.append((first.root, len(first), 100))
+        return out
+
+    monkeypatch.setattr(cli, "_chain", lambda *a: (RacingLedger, networks.get("anvil"), None))
+    monkeypatch.setattr(cli, "_sender", slow_sender)
+    r2 = CliRunner().invoke(
+        cli.app, ["anchor", str(leaves), "--ledger", SIGNER.address, "--epoch", "1", "--tree", str(tree_out)]
+    )
+    assert r2.exit_code == 1 and "already anchored" in r2.output
+    assert tree_out.read_text() == first_dump
+    assert json.loads(tree_out.read_text())["tree"][0] != "0x" + second.root.hex()
+    assert sent == []
+
+
 def test_export_writes_the_reviewed_png_and_its_record(mint):
     build, root, store, tmp = mint
     c = build()
