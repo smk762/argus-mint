@@ -9,5 +9,5 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_gitignore_covers_env_variants_and_key_files():
     lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    for pat in (".env", ".env.*", "!.env.example", "*.pem", "*.key", "keystore/", "*.keystore"):
+    for pat in (".env", ".env.*", "deploy.env", "!.env.example", "*.pem", "*.key", "keystore/", "*.keystore"):
         assert pat in lines, pat
