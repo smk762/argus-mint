@@ -45,7 +45,8 @@ class TxPending(TimeExhausted):
 class RpcError(ConnectionError):
     """An RPC endpoint failed to answer. Names its host, never the URL (see :func:`redact_url`).
 
-    ``refused``: it answered with an HTTP 4xx, so it didn't act on the request.
+    ``refused``: it answered with an HTTP 4xx, so it didn't act on the request. Not a 408 or 429: a proxy in
+    front of the node can send either after passing the request on.
     """
 
     refused = False
@@ -84,7 +85,11 @@ class _Provider(Web3.HTTPProvider):
         except RequestException as e:
             status = f" {e.response.status_code}" if e.response is not None else ""
             reason = f"{type(e).__name__}{status} on {method}"
-            refused = e.response is not None and 400 <= e.response.status_code < 500
+            refused = (
+                e.response is not None
+                and 400 <= e.response.status_code < 500
+                and e.response.status_code not in (408, 429)
+            )
         # Outside the handler, so the original isn't chained as this one's context.
         error = RpcError(f"{redact_url(str(self.endpoint_uri))}: {reason}")
         error.refused = refused
