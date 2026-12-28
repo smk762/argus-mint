@@ -33,12 +33,13 @@ def test_the_original_is_never_written_in_place(tmp_path, template_doc):
 def test_a_review_key_on_an_unterminated_last_line_is_edited(tmp_path, template_doc, last):
     path = _draft(tmp_path, template_doc)
     text = path.read_text()
-    if last == "status: draft":
-        text = text.replace("status: draft\n", "")
+    text = text.replace(last + "\n", "")
     path.write_text(text + last)  # no newline at the end
     record_decision(path, "approve", by="mod", today=date(2026, 11, 17), validate=load_template)
     t = load_template(path)
     assert (t.status, t.approved_by, t.approved_at) == ("approved", "mod", date(2026, 11, 17))
+    # assert the key occurs exactly once in the edited file
+    assert path.read_text().count(last.split(":")[0].strip() + ":") == 1
 
 
 def test_an_unterminated_guard_block_is_replaced_whole(tmp_path):
