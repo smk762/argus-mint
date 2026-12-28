@@ -95,6 +95,14 @@ def test_env_key_and_none():
         load_signer(None, {KEY_ENV: "0x1234"})
 
 
+@pytest.mark.parametrize("bad", ["\u201c{}\u201d", "{}\u2019", "{}zz", "{}ab"])
+def test_a_malformed_key_is_not_chained_to_the_error(bad):
+    """The parser's UnicodeEncodeError holds the whole key (`object`) and quotes a character of it."""
+    with pytest.raises(KeyLoadError, match="not a valid private key") as e:
+        load_signer(None, {KEY_ENV: bad.format(KEY)})
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
 def test_default_dir_is_foundrys():
     assert keystore_path("deployer", {}) == Path.home() / ".foundry" / "keystores" / "deployer"
 

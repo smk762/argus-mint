@@ -94,6 +94,7 @@ def load_signer(
     if key := declared.read(declared.SIGNER_KEY, env):
         try:
             return Account.from_key(key)
-        except (ValueError, TypeError) as e:
-            raise KeyLoadError(f"${KEY_ENV} is not a valid private key") from e
+        except (ValueError, TypeError):
+            pass  # raised below, out of this block: the parser's error can hold the key, so it is not chained
+        raise KeyLoadError(f"${KEY_ENV} is not a valid private key")
     return None

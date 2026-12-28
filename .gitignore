@@ -19,6 +19,7 @@ node_modules/
 # Local deploy settings (see .env.example and deploy.env.example)
 .env
 .env.*
+deploy.env
 !.env.example
 *.pem
 *.key
