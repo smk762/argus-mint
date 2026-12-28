@@ -909,7 +909,8 @@ def teasers_pose(
         )  # fmt: skip
     except (OSError, ValueError, ProjectError) as e:  # ValidationError and JSONDecodeError are ValueErrors
         raise _fail(f"no pose was written: {e}") from e
-    out = project_dir / "poses" / f"{pose.id}-v{pose.version}.json"
+    # Pose holds id to ID_PATTERN.
+    out = project_dir / "poses" / f"{pose.id}-v{pose.version}.json"  # nosemgrep: inter-path-join
     if out.exists():
         raise _fail(f"{out} exists: a pose file never changes once written; give it a new --version")
     out.parent.mkdir(exist_ok=True)
