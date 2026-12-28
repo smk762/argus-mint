@@ -145,7 +145,7 @@ def _router(allowed: Sequence[Path], loaded: dict[Path, str], refused: list[str]
         if parsed.scheme == "file":
             try:
                 path = Path(unquote(parsed.path)).resolve()
-            except (OSError, ValueError):  # not a path at all (a %00 in it, a symlink loop)
+            except (OSError, RuntimeError, ValueError):  # a %00 in it; a symlink loop (RuntimeError before 3.13)
                 refused.append(url)
                 r.abort()
                 return
