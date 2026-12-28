@@ -814,7 +814,7 @@ def create_app(
         """The owner changes the card's text or style; it is redrawn and reviewed again."""
         edit = TextEdit(name=body.name, bio=body.bio, texts=body.texts, style=body.style)
         by, signed_image = _verify_owner(draft_id, body.message, body.signature, f"edit:{_edit_hash(edit)}")
-        with lock:
+        with lock, store.locked(draft_id):
             try:
                 d, art, _image = load_draft(draft_id)
                 if store.published(draft_id):
@@ -848,7 +848,7 @@ def create_app(
             by, signed_image = _verify_owner(
                 draft_id, body.message, body.signature, "approve" if body.approve else "reject"
             )
-        with lock:
+        with lock, store.locked(draft_id):
             try:
                 d, _art, image = load_draft(draft_id)
                 if store.published(draft_id):
@@ -914,7 +914,7 @@ def create_app(
             raise HTTPException(422, "price or deadline is more than a voucher can hold")
         signer_now = get_signer()
         try:
-            with lock:
+            with lock, store.locked(draft_id):
                 d, art, image = load_draft(draft_id)
                 if store.published(draft_id):
                     raise DraftError("this draft is already published")
@@ -928,9 +928,11 @@ def create_app(
                     d, art, image, pinner=pinner, signer=signer_now, chain_id=net.chain_id, card=cfg.card,
                     price=body.price, deadline=body.deadline, ttl=cfg.voucher_ttl,
                 )  # fmt: skip
-                with lock:
+                with lock, store.locked(draft_id):
                     if load_draft(draft_id) != (d, art, image):  # changed on disk, by something but this server
                         raise DraftError("the draft changed while it was being published")
+                    if store.published(draft_id):  # by the CLI, meanwhile
+                        raise DraftError("this draft is already published")
                     store.save_published(draft_id, result)
             finally:
                 publishing.discard(draft_id)

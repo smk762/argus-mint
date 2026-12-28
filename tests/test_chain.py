@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 import pytest
@@ -37,3 +41,77 @@ def test_transient_4xx_statuses_are_not_refused():
             assert exc_info.value.refused is should_be_refused, (
                 f"status {status_code}: expected refused={should_be_refused}, got {exc_info.value.refused}"
             )
+
+
+class _Fn:
+    def build_transaction(self, tx):
+        return tx | {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+
+    def transact(self, tx):  # what web3 does with an account the node holds
+        return self.w3.eth.send_transaction(self.build_transaction(tx))
+
+
+@contextmanager
+def _node(send_answer: bytes | None):
+    """A node over HTTP: ``send_answer`` is its body for a broadcast (None: it hangs up without one)."""
+
+    class Node(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            result = {"number": "0x1", "baseFeePerGas": "0x1"} if body["method"] == "eth_getBlockByNumber" else "0x1"
+            answer = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+            if body["method"].startswith("eth_send"):
+                answer = send_answer
+            if answer is not None:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(answer)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Node)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v2/SECRETKEY"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+REFUSED = b'{"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "insufficient funds"}}'
+
+
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "unlocked"])
+@pytest.mark.parametrize("answer", [None, b"<html>Bad gateway</html>", b'{"ok": true}'], ids=["none", "html", "shape"])
+def test_a_broadcast_with_no_readable_answer_may_have_been_sent(answer, signed):
+    pytest.importorskip("web3")
+    from eth_account import Account
+    from web3 import Web3
+
+    from argus_mint import chain
+
+    account = Account.create()
+    fn = _Fn()
+    with _node(answer) as url:
+        fn.w3 = w3 = Web3(chain._Provider(url))
+        with pytest.raises(chain.TxPending, match="may have been sent") as e:
+            chain.send(w3, fn, account if signed else account.address)
+    assert "SECRETKEY" not in str(e.value)
+
+
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "unlocked"])
+def test_a_broadcast_the_node_refused_is_not_pending(signed):
+    pytest.importorskip("web3")
+    from eth_account import Account
+    from web3 import Web3
+    from web3.exceptions import Web3RPCError
+
+    from argus_mint import chain
+
+    account = Account.create()
+    fn = _Fn()
+    with _node(REFUSED) as url:
+        fn.w3 = w3 = Web3(chain._Provider(url))
+        with pytest.raises(Web3RPCError, match="insufficient funds"):
+            chain.send(w3, fn, account if signed else account.address)

@@ -110,7 +110,7 @@ def add_post_routes(
     ) -> DraftPosts:
         """Record a post of an approved teaser's image. The same post sent again is recorded once (200)."""
         by = require_poster(authorization)
-        with lock:
+        with lock, drafts.locked(draft_id):
             try:
                 d, _art, image = drafts.load(draft_id)
                 if d.kind != "teaser":

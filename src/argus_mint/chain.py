@@ -4,6 +4,7 @@ to an address, and send a contract call as a transaction and wait for it to land
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,7 +18,7 @@ try:
     from requests import RequestException
     from web3 import Web3
     from web3.contract import Contract
-    from web3.exceptions import TimeExhausted, Web3Exception
+    from web3.exceptions import ContractLogicError, TimeExhausted, Web3Exception, Web3RPCError
 except ImportError as e:  # pragma: no cover - exercised only without the extra
     raise ImportError("the chain clients need the `chain` extra: pip install 'argus-mint[chain]'") from e
 
@@ -166,14 +167,27 @@ def send(w3: Web3, fn: Any, account: Any = None, *, value: int = 0, timeout: flo
         )
         signed = account.sign_transaction(tx)
         tx_hash = signed.hash
-        try:
-            w3.eth.send_raw_transaction(signed.raw_transaction)
-        except RpcError as e:
-            if e.refused:
-                raise
-            raise TxPending(f"transaction {hex0x(bytes(tx_hash))} may have been sent: {e}") from e
+        named = f"transaction {hex0x(bytes(tx_hash))}"
+        broadcast = partial(w3.eth.send_raw_transaction, signed.raw_transaction)
     else:
-        tx_hash = fn.transact({"value": value} | ({"from": account} if account else {}))
+        # Built first, so a failure before the send (a gas estimate, say) isn't taken for an unclear one.
+        sender = account or w3.eth.default_account
+        tx = fn.build_transaction({"value": value} | ({"from": sender} if sender else {}))
+        tx_hash = None
+        named = "a transaction (its hash is unknown)"
+        broadcast = partial(w3.eth.send_transaction, tx)
+    try:
+        sent = broadcast()
+    except (Web3RPCError, ContractLogicError):  # the node answered, and refused it
+        raise
+    except RpcError as e:
+        if e.refused:
+            raise
+        raise TxPending(f"{named} may have been sent: {e}") from e
+    except (Web3Exception, ValueError) as e:  # an answer that isn't JSON-RPC: a proxy's page, say
+        raise TxPending(f"{named} may have been sent: the node's answer was unreadable ({type(e).__name__})") from e
+    if tx_hash is None:
+        tx_hash = sent
     try:
         receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=timeout)
     except (Web3Exception, ValueError, RpcError) as e:  # a timeout, or a node that errs when asked

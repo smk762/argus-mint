@@ -19,10 +19,13 @@ public metadata or provenance.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import re
 import secrets
 import stat
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -544,6 +547,22 @@ def check_publishable(draft: CardDraft, art: bytes, image: bytes) -> None:
         raise NotApproved(f"the card image still needs approval from: {', '.join(draft.awaiting())}")
 
 
+@contextlib.contextmanager
+def draft_lock(directory: Path) -> Iterator[None]:
+    """Hold the draft in ``directory`` alone, across processes, from the read to the write of a change to it.
+
+    The CLI and a running server may share a drafts directory: without this, two reviews at once would each
+    start from the same file, and the second would drop the first. Not re-entrant. A directory that holds no
+    draft isn't locked: loading it is what fails.
+    """
+    if not (directory / DRAFT_FILE).is_file():
+        yield
+        return
+    with open(directory / LOCK_FILE, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def save_draft(directory: Path, draft: CardDraft, art: bytes | None = None, image: bytes | None = None) -> None:
     """Write ``draft.json`` (and the images, when given) into ``directory``."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -568,6 +587,7 @@ def load_draft(directory: Path) -> tuple[CardDraft, bytes, bytes]:
 
 
 PUBLISHED_FILE = "publish.json"
+LOCK_FILE = ".lock"
 POSTS_FILE = "posts.json"
 _DRAFT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
@@ -590,6 +610,12 @@ class DraftStore:
         if not _DRAFT_ID.fullmatch(draft_id):
             raise DraftError(f"not a draft id: {draft_id!r}")
         return self.root / draft_id
+
+    def locked(self, draft_id: str) -> contextlib.AbstractContextManager[None]:
+        """:func:`draft_lock` on a draft. A malformed id locks nothing: loading it is what refuses it."""
+        if not _DRAFT_ID.fullmatch(draft_id):
+            return contextlib.nullcontext()
+        return draft_lock(self.root / draft_id)
 
     def exists(self, draft_id: str) -> bool:
         return (self.path(draft_id) / DRAFT_FILE).is_file()
@@ -647,7 +673,7 @@ class DraftStore:
             raise DraftError(f"{f}: {e}") from e
 
     def add_post(self, draft_id: str, post: Post) -> tuple[Post, ...]:
-        """Append ``post`` (the caller holds the drafts lock). Returns every post of the draft."""
+        """Append ``post`` (the caller holds the draft: :meth:`locked`). Returns every post of the draft."""
         if not self.exists(draft_id):  # a post only ever belongs to a draft
             raise DraftNotFound(f"no draft {draft_id}")
         posts = (*self.posts(draft_id), post)
