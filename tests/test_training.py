@@ -1372,7 +1372,9 @@ def test_pinning_never_replaces_a_draft_saved_while_it_was_being_checked(world):
                 doc = yaml.safe_load((root / "identities" / "keeper-v1.yaml").read_text())
                 for k in ("approved_by", "approved_at", "guard"):
                     doc.pop(k, None)
-                theirs.write_text(yaml.safe_dump(doc | {"version": 2, "status": "draft", "prompt": "theirs"}))
+                tmp = theirs.with_suffix(".tmp")
+                tmp.write_text(yaml.safe_dump(doc | {"version": 2, "status": "draft", "prompt": "theirs"}))
+                tmp.replace(theirs)
             return super().check_text(text, policy)
 
     darkroom = Racing()
