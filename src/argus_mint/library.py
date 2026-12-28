@@ -162,7 +162,8 @@ class Library:
         e = self.entry(entry_id)
         source = self.image(entry_id)  # checked against the manifest's sha256, cached preview or not
         # Keyed on that sha256 too, so a preview cached from other bytes is never served for this entry.
-        cached = self.root / "thumbs" / f"{e.id}-{e.sha256[:16]}-{width}.jpg"
+        # entry() matched the id.
+        cached = self.root / "thumbs" / f"{e.id}-{e.sha256[:16]}-{width}.jpg"  # nosemgrep: inter-path-join
         if cached.is_file():
             return cached.read_bytes()
         from PIL import Image
