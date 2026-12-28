@@ -16,6 +16,7 @@ import time
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 import structlog
@@ -134,6 +135,13 @@ def _darkroom_url(given: str | None, *, required: bool = False) -> str | None:
     """--darkroom, else what argus-cortex's ``peers`` finds: $ARGUS_MINT_DARKROOM_URL, then the suite-wide
     $ARGUS_DARKROOM_URL, each from the environment and then the suite file. A value that is not a URL is an error."""
     if given:
+        try:
+            parts = urlsplit(given)
+            ok = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
+        except ValueError:  # an unclosed "[", or a port that isn't one
+            ok = False
+        if not ok:
+            raise _fail("--darkroom must be an absolute http(s) URL with a host", 2)
         return given
     try:
         url = peer_url("darkroom", declared.DARKROOM_URL.name)
