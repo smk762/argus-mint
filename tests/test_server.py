@@ -989,6 +989,42 @@ def test_a_damaged_draft_or_sample_job_is_logged_and_left_out_of_its_list(setup,
     assert c.get(f"/samples/{damaged.name}").status_code == 500
 
 
+def _sample_job(c) -> str:
+    body = {"template": {"id": "test-portrait", "version": 1}, "count": 1}
+    return _wait(c, c.post("/samples", json=body, headers=AUTH).json()["id"])["id"]
+
+
+def test_a_sample_job_cleared_away_mid_listing_is_left_out(setup, tmp_path, monkeypatch):
+    c = setup()
+    kept, gone = _sample_job(c), _sample_job(c)
+    real = Path.is_file
+
+    def cleared_after_the_check(self, **kw):
+        found = real(self, **kw)
+        if self == tmp_path / "samples" / gone / "job.json":
+            self.unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(Path, "is_file", cleared_after_the_check)
+    r = c.get("/samples")
+    assert r.status_code == 200 and [j["id"] for j in r.json()["items"]] == [kept]
+
+
+def test_a_sample_image_is_never_served_half_written(setup, monkeypatch):
+    real = Path.write_bytes
+
+    def half_then_enospc(self, data):
+        if self.name.endswith("-art.png"):
+            real(self, data[: len(data) // 2])
+            raise OSError(28, "ENOSPC")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", half_then_enospc)
+    c = setup()
+    r = c.get(f"/samples/{_sample_job(c)}/1/art")
+    assert r.status_code == 404 or r.content.endswith(b"IEND\xaeB`\x82")
+
+
 def test_a_review_is_refused_when_the_image_on_disk_was_changed(setup, owner, tmp_path):
     c = setup()
     draft_id = _create(c, owner).json()["id"]

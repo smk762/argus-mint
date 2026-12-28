@@ -1,10 +1,11 @@
 """argus-mint's declared settings (``argus_mint.declared``): what is declared is what is read, from either place."""
 
-import re
+import ast
 from dataclasses import fields
 from pathlib import Path
 
 import pytest
+import typer
 import typer.main
 from typer.testing import CliRunner
 
@@ -30,18 +31,77 @@ def suite(tmp_path, monkeypatch):
     return write
 
 
-def _envvars(group) -> set[str]:
-    out = set()
-    for cmd in group.commands.values():
-        out |= _envvars(cmd) if hasattr(cmd, "commands") else {p.envvar for p in cmd.params if p.envvar}
+def _envvars(cmd) -> set[str]:
+    """The variables ``cmd`` reads: its own options' (a group has some too) and its subcommands'."""
+    out = {p.envvar for p in cmd.params if p.envvar}
+    for sub in getattr(cmd, "commands", {}).values():
+        out |= _envvars(sub)
     return out
+
+
+ENV_READERS = {"environ", "environb", "getenv", "getenvb"}
+
+
+def _env_reads(source: str) -> list[int]:
+    """The lines of ``source`` that take the environment from ``os``, whatever name they give it."""
+    nodes = list(ast.walk(ast.parse(source)))
+    imports = [a for n in nodes if isinstance(n, ast.Import) for a in n.names]
+    modules = {a.asname or a.name for a in imports if a.name == "os"} | {"os"}
+    lines = []
+    for n in nodes:
+        if isinstance(n, ast.ImportFrom):
+            taken = n.module == "os" and not n.level and any(a.name in ENV_READERS | {"*"} for a in n.names)
+        else:
+            taken = (
+                isinstance(n, ast.Attribute)
+                and n.attr in ENV_READERS
+                and isinstance(n.value, ast.Name)
+                and n.value.id in modules
+            )
+        if taken:
+            lines.append(n.lineno)
+    return sorted(lines)
+
+
+@pytest.mark.parametrize(
+    ("source", "read"),
+    [
+        ("import os\nos.environ['A']", True),
+        ("import os\nos.getenv('A')", True),
+        ("from os import environ", True),
+        ("from os import path, getenv as g", True),
+        ("from os import *", True),
+        ("import os as o\no.environ.get('A')", True),
+        ("import os\nos.path.join('a')", False),
+        ("import environment", False),
+        ("from .os import environ", False),
+        ("'os.environ in a docstring'", False),
+    ],
+)
+def test_the_environment_check_sees_every_way_to_read_it(source, read):
+    assert bool(_env_reads(source)) is read
+
+
+def test_the_envvar_check_sees_a_groups_own_options():
+    cli, sub = typer.Typer(), typer.Typer()
+    cli.add_typer(sub, name="sub")
+
+    @cli.callback()
+    def top(a: str = typer.Option("", envvar="ON_THE_APP")): ...
+
+    @sub.callback()
+    def group(b: str = typer.Option("", envvar="ON_A_GROUP")): ...
+
+    @sub.command()
+    def cmd(c: str = typer.Option("", envvar="ON_A_COMMAND")): ...
+
+    assert _envvars(typer.main.get_command(cli)) == {"ON_THE_APP", "ON_A_GROUP", "ON_A_COMMAND"}
 
 
 def test_only_declared_settings_are_read():
     for path in SRC.rglob("*.py"):
-        text = path.read_text()
         if path.name != "declared.py":  # its EnvOnly settings skip the suite file
-            assert not re.search(r"os\.(environ|getenv)|import environ", text), f"{path.name}: read it through declared"
+            assert _env_reads(path.read_text()) == [], f"{path.name}: read it through declared"
     assert {f.name.upper() for f in fields(Settings)} <= {n.removeprefix("ARGUS_MINT_") for n in NAMES}
     assert _envvars(typer.main.get_command(app)) == {s.name for s in declared.CLI_SETTINGS}
 

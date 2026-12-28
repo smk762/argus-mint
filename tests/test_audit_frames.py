@@ -262,6 +262,14 @@ def test_a_path_swapped_for_a_symlink_after_the_check_is_refused_not_followed(tm
     assert r.aborted and r.served is None and loaded == {} and refused == [page.as_uri()]
 
 
+def test_a_file_url_that_is_no_path_is_refused(tmp_path):
+    """A NUL in a path is a ValueError on resolve: refused and recorded like any other, not raised in the browser's callback."""
+    loaded, refused = {}, []
+    r = _Route(tmp_path.as_uri() + "/a%00.png")
+    capture_frame._router([tmp_path], loaded, refused)(r)
+    assert r.aborted and r.served is None and loaded == {} and refused == [r.request.url]
+
+
 @pytest.mark.parametrize("overlay", ["bad\x00name.png", "loop.png"])
 def test_a_malformed_or_looping_overlay_is_not_the_same_file(tmp_path, overlay):
     """A frame JSON's overlay with a NUL in it, or a symlink loop: not this PNG, and no exception."""

@@ -143,7 +143,12 @@ def _router(allowed: Sequence[Path], loaded: dict[Path, str], refused: list[str]
         url = r.request.url
         parsed = urlparse(url)
         if parsed.scheme == "file":
-            path = Path(unquote(parsed.path)).resolve()
+            try:
+                path = Path(unquote(parsed.path)).resolve()
+            except (OSError, ValueError):  # not a path at all (a %00 in it, a symlink loop)
+                refused.append(url)
+                r.abort()
+                return
             if path.suffix.lower() in PAGE_ASSETS and _inside(path, allowed):
                 try:
                     data = _read_checked(path)

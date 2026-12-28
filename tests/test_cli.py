@@ -472,3 +472,13 @@ def test_the_console_script_names_the_missing_extra(tmp_path):
     code = f"import sys; sys.modules['typer'] = None; from {module} import {func}; {func}()"
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path, timeout=60)
     assert r.returncode == 1 and "argus-mint[cli]" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize(
+    "url", ["darkroom:8106", "ftp://darkroom", "http://", "http://[bad", "http://d:x", "/srv/darkroom"]
+)
+def test_a_darkroom_option_that_is_no_url_is_refused_up_front(monkeypatch, url):
+    monkeypatch.setattr(cli, "DarkroomClient", lambda *a, **kw: pytest.fail("a client was made"))
+    template = str(Path(__file__).parents[1] / "templates" / "no-such.yaml")
+    result = runner.invoke(app, ["preflight", template, "--darkroom", url])
+    assert result.exit_code == 2 and "--darkroom must be an absolute http(s) URL" in result.output
