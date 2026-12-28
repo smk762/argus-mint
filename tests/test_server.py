@@ -324,6 +324,61 @@ def test_tokens_and_roles(setup, owner):
     assert owner_without_signature.status_code == 422
 
 
+def test_a_cli_review_and_a_served_one_at_the_same_moment_are_both_kept(setup, owner, tmp_path, monkeypatch):
+    """Both read the draft before either writes, unless each holds it: the second write would drop the first."""
+    from typer.testing import CliRunner
+
+    from argus_mint import cli
+
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    read, review = threading.Event(), cli.review
+    served = {}
+
+    def slow_review(*args, **kw):  # the CLI has read the draft and not yet written it
+        read.set()
+        http.join(timeout=1)
+        return review(*args, **kw)
+
+    def over_http():
+        assert read.wait(10)
+        body = {"role": "moderator", "approve": True, "by": "mod-1"}
+        served["status"] = c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH).status_code
+
+    monkeypatch.setattr(cli, "review", slow_review)
+    http = threading.Thread(target=over_http)
+    http.start()
+    args = ["review", str(tmp_path / "drafts" / draft_id), "--as", "owner", "--by", owner.address, "--approve"]
+    assert CliRunner().invoke(cli.app, args).exit_code == 0
+    http.join(timeout=10)
+    assert served["status"] == 200
+    d = c.get(f"/drafts/{draft_id}").json()
+    assert {r["role"] for r in d["draft"]["reviews"]} == {"moderator", "owner"} and d["status"] == "approved"
+
+
+def test_a_draft_the_cli_published_while_the_server_pinned_it_is_not_published_twice(
+    setup, owner, tmp_path, monkeypatch
+):
+    from argus_mint import server
+
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
+    publish = server.publish
+
+    def meanwhile(*args, **kw):
+        result = publish(*args, **kw)
+        store.save_published(draft_id, result | {"signer": "the CLI"})
+        return result
+
+    store = DraftStore(tmp_path / "drafts")
+    monkeypatch.setattr(server, "publish", meanwhile)
+    r = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH)
+    assert r.status_code == 409 and "already published" in r.json()["detail"]
+    assert store.published(draft_id)["signer"] == "the CLI"
+
+
 def test_rejection_and_bad_requests(setup, owner):
     c = setup()
     assert _create(c, owner, template={"id": "nope", "version": 1}).status_code == 404

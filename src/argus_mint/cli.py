@@ -40,6 +40,7 @@ from argus_mint.cards import (
     PUBLISHED_FILE,
     REVIEWERS,
     check_publishable,
+    draft_lock,
     load_draft,
     review,
     save_draft,
@@ -489,11 +490,12 @@ def review_cmd(
     """
     if role not in REVIEWERS:
         raise typer.BadParameter(f"must be one of {', '.join(REVIEWERS)}", param_hint="--as")
-    d, _art, image = load_draft(draft_dir)
-    if sha256_hex(image) != d.image_sha256:
-        raise _fail("the card image on disk differs from the one rendered for this draft")
-    d = review(d, role=role, approve=approve, by=by, note=note)  # type: ignore[arg-type]
-    save_draft(draft_dir, d)
+    with draft_lock(draft_dir):  # a server may be reviewing the same draft
+        d, _art, image = load_draft(draft_dir)
+        if sha256_hex(image) != d.image_sha256:
+            raise _fail("the card image on disk differs from the one rendered for this draft")
+        d = review(d, role=role, approve=approve, by=by, note=note)  # type: ignore[arg-type]
+        save_draft(draft_dir, d)
     typer.echo(json.dumps({"draft": str(draft_dir), "status": d.status, "awaiting": d.awaiting()}, indent=2))
 
 
@@ -571,7 +573,12 @@ def publish(
         price=price, deadline=deadline, ttl=ttl,
     )  # fmt: skip
     if not dry_run:
-        write_atomic(record, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+        with draft_lock(draft_dir):  # pinned without it, so look again: a server may share this directory
+            if load_draft(draft_dir) != (d, art, image):
+                raise _fail("the draft changed while it was being published")
+            if record.exists():
+                _check_can_resign(record, resolved_chain_id, card)
+            write_atomic(record, json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     out = {"dry_run": dry_run, "draft": str(draft_dir), "signer_is_ephemeral": key is None, **result}
     typer.echo(json.dumps(out, indent=2, ensure_ascii=False))
 

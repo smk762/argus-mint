@@ -389,7 +389,7 @@ def add_teaser_routes(
         identity, scene = made_from(d)
         check_consent(identity)
         checked = check_identity(art=art, identity=identity, scene=scene, proof=proof)
-        with lock:
+        with lock, drafts.locked(draft_id):
             now, _art, image = pending()
             if (
                 now.art_sha256 != d.art_sha256 or now.image_sha256 != d.image_sha256
