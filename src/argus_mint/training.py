@@ -631,6 +631,8 @@ def _reference_image(ctx: TrainingContext, ref: Reference) -> bytes:
         data = safe_join(ctx.identity_dir, ref.file).read_bytes()
     except PathRefused as e:
         raise TrainingError(f"reference {ref.file} is not under its identity's directory: {e}") from e
+    except OSError as e:
+        raise TrainingError(f"reference {ref.file} can't be read: {e}") from e
     if sha256_hex(data) != ref.sha256:
         raise TrainingError(f"reference {ref.file} differs from its recorded sha256")
     return data

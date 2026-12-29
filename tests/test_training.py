@@ -1397,3 +1397,12 @@ def test_training_store_update_returns_validated_coerced_record(tmp_path):
     updated = store.update("p", "keeper", 1, runs=[run_dict])
     assert isinstance(updated.runs, tuple)
     assert len(updated.runs) == 1 and isinstance(updated.runs[0], StepRun)
+
+
+def test_reference_image_missing_file_raises_training_error(tmp_path):
+    from types import SimpleNamespace
+
+    ref = SimpleNamespace(file="missing.png", sha256="0" * 64)
+    ctx = SimpleNamespace(identity_dir=tmp_path)
+    with pytest.raises(TrainingError, match=r"reference missing\.png can't be read"):
+        training._reference_image(ctx, ref)  # type: ignore[arg-type]
