@@ -124,7 +124,7 @@ The four reads need no token, for every status: a card's owner has no token and 
 | `GET /drafts/{id}/art` | | the unframed render (PNG) |
 | `POST /drafts` | moderator | make a draft (201) |
 | `POST /drafts/{id}/challenge` | | the sign-in message for the owner's wallet |
-| `POST /drafts/{id}/review` | moderator or owner | record a decision; `image_sha256` names the image the reviewer was shown (required from the moderator since wire 2.0, 422 without it), and 409 if the card was redrawn since |
+| `POST /drafts/{id}/review` | moderator or owner | record a decision; bound to the image the reviewer was shown (moderator sends `image_sha256`, required since wire 2.0, 422 without it; owner's signed EIP-4361 challenge binds `urn:sha256:<image_sha256>`), and 409 if the card was redrawn since |
 | `POST /drafts/{id}/edit` | owner | change text or style; the card is redrawn and reviewed again |
 | `POST /drafts/{id}/publish` | moderator | pin and sign an approved draft, a card or a teaser |
 
@@ -155,11 +155,11 @@ Rendering can take a while: the request returns when the draft is made. If every
 
 ### `POST /drafts/{id}/challenge`
 
-`{"action": "review", "approve": true}` for a review, or `{"action": "edit", "edit": {name?, bio?, texts?, style?}}` for an edit. Returns `{message, nonce, expires_at}`. The message is valid for 10 minutes and works once. A review challenge needs the draft `pending` and awaiting the owner; an edit challenge needs an unpublished framed card (pending, rejected or approved). A published draft, a teaser, or an unframed card is 409.
+`{"action": "review", "approve": true}` for a review, or `{"action": "edit", "edit": {name?, bio?, texts?, style?}}` for an edit. Returns `{message, nonce, expires_at}`. The EIP-4361 message binds the draft id and its current `image_sha256` (`urn:sha256:<image_sha256>` in its resources), is valid for 10 minutes, and works once. A review challenge needs the draft `pending` and awaiting the owner; an edit challenge needs an unpublished framed card (pending, rejected or approved). A published draft, a teaser, or an unframed card is 409.
 
 ### `POST /drafts/{id}/review`
 
-Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": "", "image_sha256": "<draft.image_sha256 as shown>"}` with the bearer token. Owner: `{"role": "owner", "approve": true, "message": "…", "signature": "0x…"}`; `by` is taken from the signature. Returns the draft.
+Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": "", "image_sha256": "<draft.image_sha256 as shown>"}` with the bearer token. Owner: `{"role": "owner", "approve": true, "message": "…", "signature": "0x…"}`; `by` is taken from the signature, and the signed challenge already binds the draft's `image_sha256` (optional `image_sha256` in the body is checked too), returning 409 if the card was redrawn since the challenge was issued. Returns the draft.
 
 ### `POST /drafts/{id}/edit`
 
