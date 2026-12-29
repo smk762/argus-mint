@@ -552,12 +552,9 @@ def draft_lock(directory: Path) -> Iterator[None]:
     """Hold the draft in ``directory`` alone, across processes, from the read to the write of a change to it.
 
     The CLI and a running server may share a drafts directory: without this, two reviews at once would each
-    start from the same file, and the second would drop the first. Not re-entrant. A directory that holds no
-    draft isn't locked: loading it is what fails.
+    start from the same file, and the second would drop the first. Not re-entrant.
     """
-    if not (directory / DRAFT_FILE).is_file():
-        yield
-        return
+    directory.mkdir(parents=True, exist_ok=True)
     with open(directory / LOCK_FILE, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
