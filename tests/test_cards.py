@@ -140,3 +140,15 @@ def test_posts_belong_to_a_draft_and_an_unreadable_file_is_a_draft_error(tmp_pat
     monkeypatch.setattr(Path, "read_text", gone)
     with pytest.raises(DraftError, match="Input/output error"):
         store.posts("a-draft")
+
+
+def test_draft_lock_acquires_lock_before_draft_file_exists(tmp_path):
+    import fcntl
+
+    from argus_mint.cards import LOCK_FILE, draft_lock
+
+    d = tmp_path / "new-draft"
+    with draft_lock(d):
+        assert (d / LOCK_FILE).is_file()
+        with open(d / LOCK_FILE, "a") as probe, pytest.raises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)

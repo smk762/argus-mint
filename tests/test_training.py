@@ -1383,3 +1383,52 @@ def test_pinning_never_replaces_a_draft_saved_while_it_was_being_checked(world):
     v = step(c, "pin", expect="failed")
     assert "save a new version" in v["record"]["runs"][-1]["error"]
     assert yaml.safe_load(theirs.read_text())["prompt"] == "theirs"
+
+
+def test_training_store_update_returns_validated_coerced_record(tmp_path):
+    from datetime import UTC, datetime
+
+    store = TrainingStore(tmp_path)
+    rec = TrainingRecord(
+        project="p", identity="keeper", identity_version=1, identity_hash="0x" + "0" * 64, metric="identity"
+    )
+    store.save(rec)
+    run_dict = StepRun(step="candidates", job="0" * 16, status="done", started_at=datetime.now(UTC)).model_dump()
+    updated = store.update("p", "keeper", 1, runs=[run_dict])
+    assert isinstance(updated.runs, tuple)
+    assert len(updated.runs) == 1 and isinstance(updated.runs[0], StepRun)
+
+
+def test_reference_image_missing_file_raises_training_error(tmp_path):
+    from types import SimpleNamespace
+
+    ref = SimpleNamespace(file="missing.png", sha256="0" * 64)
+    ctx = SimpleNamespace(identity_dir=tmp_path)
+    with pytest.raises(TrainingError, match=r"reference missing\.png can't be read"):
+        training._reference_image(ctx, ref)  # type: ignore[arg-type]
+
+
+def test_select_rejects_candidates_with_duplicate_basenames(world):
+    _, _, exports, _ = world
+    curator = FakeCurator(exports)
+    c, _sib, _ = make(world, upto=1, curator=curator)
+    store = TrainingStore(world[0] / "training")
+    r = store.all()[0]
+    d = store.dir(r.project, r.identity, r.identity_version)
+    a, b = d / "candidates" / "a" / "dup.png", d / "candidates" / "b" / "dup.png"
+    a.parent.mkdir(parents=True, exist_ok=True)
+    b.parent.mkdir(parents=True, exist_ok=True)
+    img_a, img_b = png(8, 8, (101, 0, 0)), png(8, 8, (102, 0, 0))
+    a.write_bytes(img_a)
+    b.write_bytes(img_b)
+    c0 = r.candidates[0].model_copy(
+        update={"file": "candidates/a/dup.png", "sha256": hashlib.sha256(img_a).hexdigest()}
+    )
+    c1 = r.candidates[1].model_copy(
+        update={"file": "candidates/b/dup.png", "sha256": hashlib.sha256(img_b).hexdigest()}
+    )
+    store.save(r.model_copy(update={"candidates": (c0, c1, *r.candidates[2:])}))
+
+    v = step(c, "select", expect="failed")
+    assert "duplicate candidate filename 'dup.png'" in v["record"]["runs"][-1]["error"]
+    assert [k for k, _ in curator.calls] == []
