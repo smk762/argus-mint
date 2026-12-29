@@ -5,7 +5,17 @@
 # The RPC (5001) and gateway stay on 127.0.0.1; only the swarm port 4001 (tcp+udp) should be public.
 set -euo pipefail
 
-VERSION=${KUBO_VERSION:-v0.43.1}
+DEFAULT_VERSION=v0.43.1
+DEFAULT_SHA512=ff53b2428794fc8cca39505d28c15b4cceaef4b90a09284f291f611fcdc8c06399690575fc89cbd4d85ef71f3652581296c6f2e710386f887c8edf36b6e89d71
+VERSION=${KUBO_VERSION:-$DEFAULT_VERSION}
+if [[ -n ${KUBO_SHA512:-} ]]; then
+  SHA512=$KUBO_SHA512
+elif [[ $VERSION == "$DEFAULT_VERSION" ]]; then
+  SHA512=$DEFAULT_SHA512
+else
+  echo "KUBO_SHA512 must be set when overriding KUBO_VERSION ($VERSION)" >&2
+  exit 1
+fi
 GATEWAY_PORT=${GATEWAY_PORT:-8080}
 export IPFS_PATH=${IPFS_PATH:-$HOME/.ipfs}
 
@@ -13,7 +23,7 @@ if [[ -z ${KUBO_BIN:-} ]]; then
   tmp=$(mktemp -d)
   tarball=kubo_${VERSION}_linux-amd64.tar.gz
   curl -fL --retry 3 -o "$tmp/$tarball" "https://dist.ipfs.tech/kubo/$VERSION/$tarball"
-  curl -fL --retry 3 -o "$tmp/$tarball.sha512" "https://dist.ipfs.tech/kubo/$VERSION/$tarball.sha512"
+  printf '%s  %s\n' "$SHA512" "$tarball" > "$tmp/$tarball.sha512"
   (cd "$tmp" && sha512sum -c "$tarball.sha512")
   tar -xzf "$tmp/$tarball" -C "$tmp"
   KUBO_BIN=$tmp/kubo/ipfs
@@ -45,7 +55,8 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now ipfs
+sudo systemctl enable ipfs
+sudo systemctl restart ipfs
 
 # wait for the daemon's API (not just the CLI) before using it
 for ((i = 0; i < 60; i++)); do
