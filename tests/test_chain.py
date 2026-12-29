@@ -105,7 +105,13 @@ def test_a_broadcast_with_no_readable_answer_may_have_been_sent(answer, signed):
         fn.w3 = w3 = Web3(chain._Provider(url))
         with pytest.raises(chain.TxPending, match="may have been sent") as e:
             chain.send(w3, fn, account if signed else account.address)
-    assert "SECRETKEY" not in str(e.value)
+    msg = str(e.value)
+    assert "SECRETKEY" not in msg
+    if signed:
+        raw_hex = account.key.hex().removeprefix("0x")
+        assert raw_hex.lower() not in msg.lower()
+        assert f"0x{raw_hex}".lower() not in msg.lower()
+        assert repr(account.key) not in msg
 
 
 @pytest.mark.parametrize("signed", [True, False], ids=["signed", "unlocked"])
