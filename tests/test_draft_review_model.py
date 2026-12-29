@@ -11,7 +11,8 @@ Example tests cover the known paths one by one; this checks that no order of the
 - reviews and edits are only ever added to: a refused step changes nothing
 - a draft read back from its store is the draft that was saved, with its images
 
-Every edit here writes a name the draft never had, so every edit draws an image that was never reviewed.
+Some edits here put back text the draft had before, or change only what doesn't show, so they draw the same pixels:
+those need both approvals again too.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from argus_mint.cards import (
 from argus_mint.frames import FrameError, LoadedFrame, compose, load_frame
 from argus_mint.metadata import BioRef, CardStyle, SlotStyle, Tint
 from argus_mint.templates import Template, fill
-from argus_mint.workflow import card_texts, edit_text
+from argus_mint.workflow import card_texts, edit_text, stamp_edit
 
 # The model's own copy of the rule, not the code's constant: both of these approve an image before it is published.
 ROLES = ("moderator", "owner")
@@ -186,13 +187,14 @@ class DraftReview(RuleBasedStateMachine):
     @rule(
         bio=st.none() | st.lists(words, min_size=1, max_size=4),
         display=st.none() | words | st.just(""),
+        rename=st.booleans(),
         style=st.none() | st.sampled_from(STYLES[1:]) | st.just(CardStyle()),
         by=people,
     )
-    def edit(self, bio: list[str] | None, display: str | None, style: CardStyle | None, by: str) -> None:
+    def edit(self, bio: list[str] | None, display: str | None, rename: bool, style: CardStyle | None, by: str) -> None:
         m, before = self.model, self.draft
-        self.fresh += 1
-        name = f"Card {self.fresh}"
+        self.fresh += rename
+        name = f"Card {self.fresh}" if rename else m.name
         new_bio = " ".join(bio) if bio is not None else m.bio
         new_texts = dict(m.texts)
         if display:
@@ -200,10 +202,12 @@ class DraftReview(RuleBasedStateMachine):
         elif display == "":
             new_texts.pop("class", None)
         new_style = m.style if style is None else (None if style == CardStyle() else style)
-        want = ["name"]
+        want = ["name"] if name != m.name else []
         want += ["bio"] if new_bio != m.bio else []
         want += ["texts.class"] if new_texts != m.texts else []
         want += ["style"] if new_style != m.style else []
+        if not want:  # refused: edit_that_changes_nothing
+            return
 
         self.draft, image = edit_text(
             before,
@@ -217,14 +221,15 @@ class DraftReview(RuleBasedStateMachine):
             style=style,
         )
         d = self.draft
-        assert sha256_hex(image) not in m.decisions and image != m.image, "a new name draws a new image"
+        assert sha256_hex(image) not in m.decisions and image != m.image, "every edit makes a new image"
         m.name, m.bio, m.texts, m.style, m.image, m.edits = name, new_bio, new_texts, new_style, image, m.edits + 1
         assert (d.name, d.bio.text if d.bio else None, d.texts, d.style) == (name, new_bio, new_texts, new_style)
         assert d.description == new_bio  # the description was the bio, so it follows it
         assert d.edits[:-1] == before.edits and d.reviews == before.reviews  # history is kept
         last = d.edits[-1]
         assert (last.role, last.by, list(last.fields), last.image_sha256) == ("owner", by, want, sha256_hex(image))
-        assert image == compose(self.frame, ART, card_texts(self.frame, name, new_bio, new_texts), new_style)
+        drawn = compose(self.frame, ART, card_texts(self.frame, name, new_bio, new_texts), new_style)
+        assert image == stamp_edit(drawn, m.edits)
         # the new image is pending and needs every approval again, whatever the old one had
         assert d.status == "pending" and d.awaiting() == list(ROLES) and d.auto_check is None
 

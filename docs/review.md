@@ -49,7 +49,7 @@ Only the owner changes a card; the moderator approves or rejects. The owner may 
 
 - is signed like a review: a challenge with `{"action": "edit", "edit": {…}}`, whose resources also include the sha256 of the exact edit, so the signature covers those changes and nothing else;
 - redraws the card on the same art, with the same frame (checked by hash);
-- makes a new image, so **both approvals are needed again**, while the old reviews stay as history;
+- makes a new image, so **both approvals are needed again**, while the old reviews stay as history. This holds even when the picture looks the same (say, only the cut-off end of a long bio changed): the PNG holds the number of the edit, so its sha256 always changes;
 - is recorded in the draft's `edits`: who changed which fields, and the new image's sha256;
 - works on an unpublished framed card (pending, rejected or approved), never on a published one, a teaser, or an unframed card.
 

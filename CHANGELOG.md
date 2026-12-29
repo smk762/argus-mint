@@ -15,6 +15,13 @@ All notable changes to this project are documented here. Versions come from git 
 
 - Needs `argus-cortex>=0.26.0,<0.27`: sample, background and training jobs run on its `SerialWorker`.
 
+### Security
+
+- **Every owner edit needs both approvals again, even one that changes no pixel.** An edit to text that isn't visible
+  on the card (the cut-off end of a long bio) drew the same image, so the moderator's approval still counted and the
+  new text could be published unseen. An edited card's PNG now holds the edit's number, so its sha256 always changes.
+  An unpublished draft that was edited before this release keeps its approvals: check its text before publishing it.
+
 ## [0.7.0] - 2026-12-27
 
 ### Changed

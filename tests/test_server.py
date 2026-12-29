@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
@@ -15,6 +16,7 @@ import yaml
 from eth_account import Account
 from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
+from PIL import Image
 
 import argus_mint
 from argus_mint import wire
@@ -814,6 +816,35 @@ def test_free_text_never_reaches_a_model(setup, owner, tmp_path, monkeypatch):
     assert not leaked, f"free text reached a model: {leaked}"
     drawn = c.get(f"/drafts/{draft_id}").json()["draft"]
     assert drawn["name"] == free[2] and drawn["texts"] == {"class": free[4]}  # it went on the card instead
+
+
+def test_an_edit_that_changes_no_pixel_needs_new_approvals(setup, owner):
+    """The end of a bio too long for its slot is cut off on the card but published whole."""
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    long = "A quiet line by the sea and the long road home. " * 30
+
+    def shown():
+        with Image.open(io.BytesIO(c.get(f"/drafts/{draft_id}/image").content)) as im:
+            return im.convert("RGBA").tobytes()
+
+    def moderate(image):
+        body = {"role": "moderator", "approve": True, "by": "mod", "image_sha256": image}
+        return c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH)
+
+    first = _edit_as_owner(c, draft_id, owner, {"bio": long + "END."}).json()["draft"]["image_sha256"]
+    pixels = shown()
+    assert moderate(first).json()["awaiting"] == ["owner"]
+    stale = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}).json()["message"]
+
+    for text in ("UNSEEN.", "END."):  # new text, then the text that was approved
+        edited = _edit_as_owner(c, draft_id, owner, {"bio": long + text}).json()
+        assert shown() == pixels and edited["draft"]["image_sha256"] != first
+        assert edited["status"] == "pending" and edited["awaiting"] == ["moderator", "owner"]
+        assert moderate(first).status_code == 409  # still looking at the card as it was
+    assert _signed_review(c, draft_id, owner, stale).status_code == 401
+    assert _owner_review(c, draft_id, owner).json()["awaiting"] == ["moderator"]
+    assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 409
 
 
 def test_editing_text_redraws_and_needs_new_approvals(setup, owner):
