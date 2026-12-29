@@ -166,6 +166,8 @@ jobs:
       final: ${{ steps.tag.outputs.final }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # verify the chosen tag's commit is on origin/main
       - id: tag
         env:
           CORTEX_VERSION: ${{ github.event.client_payload.version }}
@@ -187,6 +189,10 @@ jobs:
           fi
           # An annotated tag lists its commit on the peeled ^{} line.
           sha=$(echo "$refs" | awk -v t="refs/tags/$tag" '$2 == t {l = $1} $2 == t "^{}" {p = $1} END {print p ? p : l}')
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::$tag ($sha) is not on main. Nothing is published."
+            exit 1
+          fi
           echo "Rebuilding $tag ($sha) for cortex $CORTEX_VERSION."
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
