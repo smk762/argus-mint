@@ -1030,14 +1030,17 @@ def test_a_sample_job_cleared_away_as_it_is_listed_is_left_out(setup, tmp_path, 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user")
 def test_a_sample_job_that_may_not_be_read_is_logged_and_left_out(setup, tmp_path):
     c = setup()
-    kept, closed = _sample_job(c), _sample_job(c)
-    (tmp_path / "samples" / closed).chmod(0)
+    kept = _sample_job(c)
+    closed = tmp_path / "samples" / ("ab" * 8)  # made by hand: a job just done may still be syncing its directory
+    closed.mkdir()
+    (closed / "job.json").write_text("{}")
+    closed.chmod(0)
     try:
         with structlog.testing.capture_logs() as logs:
             assert [j["id"] for j in c.get("/samples").json()["items"]] == [kept]
     finally:
-        (tmp_path / "samples" / closed).chmod(0o700)
-    assert [(e["event"], e["job"]) for e in logs] == [("sample_job_unreadable", closed)]
+        closed.chmod(0o700)
+    assert [(e["event"], e["job"]) for e in logs] == [("sample_job_unreadable", closed.name)]
 
 
 def test_a_sample_image_is_never_served_half_written(setup, monkeypatch):
