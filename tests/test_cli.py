@@ -475,7 +475,17 @@ def test_the_console_script_names_the_missing_extra(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "url", ["darkroom:8106", "ftp://darkroom", "http://", "http://[bad", "http://d:x", "/srv/darkroom"]
+    "url",
+    [
+        "darkroom:8106",
+        "ftp://darkroom",
+        "http://",
+        "http://[bad",
+        "http://d:x",
+        "/srv/darkroom",
+        "http://d/?a=1",
+        "http://d/#x",
+    ],
 )
 def test_a_darkroom_option_that_is_no_url_is_refused_up_front(monkeypatch, url):
     monkeypatch.setattr(cli, "DarkroomClient", lambda *a, **kw: pytest.fail("a client was made"))

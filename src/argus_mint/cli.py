@@ -139,10 +139,11 @@ def _darkroom_url(given: str | None, *, required: bool = False) -> str | None:
         try:
             parts = urlsplit(given)
             ok = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
+            ok = ok and not parts.query and not parts.fragment
         except ValueError:  # an unclosed "[", or a port that isn't one
             ok = False
         if not ok:
-            raise _fail("--darkroom must be an absolute http(s) URL with a host", 2)
+            raise _fail("--darkroom must be an absolute http(s) URL with a host, and no query or fragment", 2)
         return given
     try:
         url = peer_url("darkroom", declared.DARKROOM_URL.name)
