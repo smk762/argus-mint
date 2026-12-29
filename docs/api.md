@@ -25,8 +25,8 @@ Errors are JSON `{"detail": …}`. `detail` is usually a sentence; a failed rend
 | 401 / 403 | missing or wrong token; bad, reused or expired challenge; signer isn't the owner |
 | 404 | no such draft, template, frame, bio, sample or library entry |
 | 409 | the state doesn't allow it: already reviewed, rejected, published, not approved, nothing changed, darkroom can't render the template |
-| 422 | the request is invalid: a value outside a template's list, an unknown slot, a past deadline, every render attempt rejected, or darkroom failing during a render |
-| 502 | a backend (darkroom, the bio writer, IPFS) failed |
+| 422 | the request is invalid (a value outside a template's list, an unknown slot, a past deadline), or a draft's render/bio attempt loop ended without a usable result (`{error, attempts}` when every render attempt is rejected or darkroom errors mid-attempt; `{error, bio_attempts}` when every bio attempt fails checks) |
+| 502 | a backend (darkroom, the bio writer, IPFS) failed outside a draft's attempt loop (for example template checks, bio-writer transport errors, or IPFS pinning) |
 | 503 | the server isn't configured for this (no darkroom, writer, SIWE domain, signer, IPFS or Card) |
 
 ## Health
@@ -151,7 +151,7 @@ The four reads need no token, for every status: a card's owner has no token and 
 - Optional: `description` (default: the bio), `external_url`, `style`.
 - The template, frame and bio template are named by id and version, never by path, and must be approved. The shipped `card-green` and `example-bio` are drafts: review them first, or leave `frame`, `bio` and `texts` out.
 
-Rendering can take a while: the request returns when the draft is made. If every attempt is rejected the answer is 422 with `{error, attempts}`; a bio that can't be written is 422 with `{error, bio_attempts}`.
+Rendering can take a while: the request returns when the draft is made. If every render attempt is rejected (or darkroom errors during an attempt) the answer is 422 with `{error, attempts}`; if every bio attempt fails checks the answer is 422 with `{error, bio_attempts}`. Backend failures outside the attempt loop (for example a bio-writer transport error) return 502.
 
 ### `POST /drafts/{id}/challenge`
 
