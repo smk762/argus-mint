@@ -7,7 +7,9 @@ the moderator and the owner have both approved the exact image (hard rule 9).
 
 from __future__ import annotations
 
+import struct
 import time
+import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -38,6 +40,7 @@ __all__ = [
     "edit_text",
     "publish",
     "sample_card",
+    "stamp_edit",
 ]
 
 RESERVED_SLOTS = ("name", "bio")  # filled by argus-mint, never by the consumer
@@ -337,8 +340,9 @@ def edit_text(
     ``None`` leaves a field as it is; ``texts`` replaces the given slots (an empty string clears
     one); ``style`` replaces the whole style (a plain style clears it). Only a framed draft,
     with the very frame it was made with (by hash), can be edited.
-    The new image needs both approvals again; the old reviews stay as history. Hand-written
-    text never goes to a model (hard rule 1).
+    The new image needs both approvals again; the old reviews stay as history. That holds for an
+    edit that moves no pixel too (:func:`stamp_edit`). Hand-written text never goes to a model
+    (hard rule 1).
     """
     if draft.kind == "teaser":
         raise DraftError("a teaser's text is its reviewed line and project: save a new version of those instead")
@@ -385,6 +389,7 @@ def edit_text(
     if not fields:
         raise DraftError("nothing changed")
     image = compose(frame, art, card_texts(frame, new_name, new_bio.text if new_bio else None, new_texts), new_style)
+    image = stamp_edit(image, len(draft.edits) + 1)
     edit = Edit(role=role, by=by, at=datetime.now(UTC), fields=tuple(fields), image_sha256=sha256_hex(image))  # type: ignore[arg-type]
     updated = draft.model_copy(
         update={
@@ -399,6 +404,21 @@ def edit_text(
         }
     )
     return updated, image
+
+
+def stamp_edit(png: bytes, number: int) -> bytes:
+    """``png`` with the draft's edit ``number`` written in a ``tEXt`` chunk, so every edit makes a new image.
+
+    Reviews, the owner's challenge and the moderator's request all name an image by its sha256. An edit can change
+    the published text and draw the same pixels (the cut-off end of a long bio, text back to what it was):
+    unstamped, an approval of the old text would count for the new.
+    """
+    end = struct.pack(">I4s", 0, b"IEND")
+    at = len(png) - len(end) - 4
+    if png[at:-4] != end:
+        raise ValueError("not a PNG that ends in IEND")
+    body = b"tEXt" + b"argus-mint:edit\x00" + str(number).encode("ascii")
+    return png[:at] + struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + png[at:]
 
 
 def _plain_to_none(style: CardStyle | None) -> CardStyle | None:

@@ -39,7 +39,7 @@ The style goes into the card's provenance. What else a redraw needs, and what th
 2. **Load fonts.** `GET /frames/{id}/{version}/fonts/<path>` serves each font the layout names.
 3. **Preview** in the browser as SVG: the art, the frame overlay (`GET /frames/{id}/{version}/overlay`) with the tint filter, slot backgrounds, then the text. A frame's [effects](catalogue.md#effects) (lens, scanlines, noise…) aren't drawn in SVG: when the frame has any, the preview says *"effects not previewed: the baked PNG is what's reviewed"*.
 4. **Sign the edit.** `POST /drafts/{id}/challenge` with `{"action": "edit", "edit": {name?, bio?, texts?, style?}}`. The returned message covers the sha256 of exactly that edit. The owner's wallet signs it.
-5. **Bake.** `POST /drafts/{id}/edit` with the same fields plus `message` and `signature`. Any difference from what was signed is refused. argus-mint redraws the card on the same art, with the exact frame the draft was made with (checked by hash), and saves the new image.
+5. **Bake.** `POST /drafts/{id}/edit` with the same fields plus `message` and `signature`. Any difference from what was signed is refused. argus-mint redraws the card on the same art, with the exact frame the draft was made with (checked by hash), and saves the new image. The edit's number is written into the PNG (a `tEXt` chunk, `argus-mint:edit`), so an edit that changes no pixel still makes a new image.
 6. **Review again.** The new image needs both approvals ([review.md](review.md)).
 
 ## Layout
@@ -132,4 +132,4 @@ Compositing is deterministic: the same inputs give the same pixels. They are:
 | the other display texts (`texts`) | **no**: only in the draft and on the image itself |
 | the Pillow version (and the libraries it draws with) | **no**: another version may place or smooth pixels differently |
 
-So the metadata alone redraws a card only when it has no other display texts and its `description` is its bio, and only with the Pillow that baked it. To check a published card, compare the image with its IPFS address, which the on-chain content hash covers.
+So the metadata alone redraws a card only when it has no other display texts and its `description` is its bio, and only with the Pillow that baked it. An edited card's PNG also holds the number of its last edit, so a redraw gives its pixels but not its bytes. To check a published card, compare the image with its IPFS address, which the on-chain content hash covers.
