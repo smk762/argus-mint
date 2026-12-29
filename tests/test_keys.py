@@ -73,6 +73,15 @@ def test_a_json_file_that_is_not_a_keystore(tmp_path, doc):
         load_signer(str(path), {}, prompt=lambda _: "pw")
 
 
+@pytest.mark.parametrize("text", [KEY, KEY.removeprefix("0x"), f'"{KEY}"'])
+def test_a_raw_key_given_as_the_keystore_is_not_chained_to_the_error(tmp_path, text):
+    path = tmp_path / "raw"
+    path.write_text(text)
+    with pytest.raises(KeyLoadError, match="not a v3 keystore") as e:
+        load_signer(str(path), {}, prompt=lambda _: "pw")
+    assert e.value.__cause__ is None and e.value.__context__ is None and KEY[2:] not in str(e.value)
+
+
 def test_unreadable_password_file(keystores, tmp_path):
     (tmp_path / "utf16").write_bytes(b"\xff\xfeh\x00")
     for name in ("absent", "utf16"):
@@ -80,6 +89,7 @@ def test_unreadable_password_file(keystores, tmp_path):
         with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
             load_signer("deployer", env, prompt=_no_prompt)
         assert "0xff" not in str(e.value)  # a byte of the password
+    assert e.value.__cause__ is None and e.value.__context__ is None  # the decode error holds all of it
 
 
 def test_a_blank_setting_is_unset(keystores):

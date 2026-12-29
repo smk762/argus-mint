@@ -55,10 +55,15 @@ def keystore_path(account: str, env: Mapping[str, str] | None = None) -> Path:
 
 
 def load_keystore(path: Path, password: str) -> LocalAccount:
+    keyfile = None
     try:
         keyfile = json.loads(path.read_text())
-    except (OSError, ValueError) as e:
+    except OSError as e:
         raise KeyLoadError(f"cannot read keystore {path}: {e}") from e
+    except ValueError:
+        pass  # raised below, out of this block: the error holds the whole file, which may be a raw key
+    if not isinstance(keyfile, dict):  # a string would be parsed again, and its error hold it
+        raise KeyLoadError(f"{path} is not a v3 keystore")
     try:
         return Account.from_key(Account.decrypt(keyfile, password))
     except (KeyError, TypeError, NotImplementedError) as e:
@@ -82,12 +87,15 @@ def load_signer(
         if not path.is_file():
             raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
         if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
+            password = None
             try:
                 password = Path(pw_file).expanduser().read_text().rstrip("\r\n")
             except OSError as e:
                 raise KeyLoadError(f"cannot read ${PASSWORD_FILE_ENV}: {e}") from e
-            except UnicodeDecodeError:  # its message quotes a byte of the password
-                raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text") from None
+            except UnicodeDecodeError:
+                pass  # raised below, out of this block: the error holds the password
+            if password is None:
+                raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text")
         else:
             password = prompt(f"password for keystore {path.name}: ")
         return load_keystore(path, password)
