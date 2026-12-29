@@ -12,9 +12,11 @@ A key is never read from a command-line argument (that would leak into shell his
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -36,6 +38,8 @@ __all__ = [
 KEY_ENV = declared.SIGNER_KEY.name
 PASSWORD_FILE_ENV = declared.KEYSTORE_PASSWORD_FILE.name
 KEYSTORE_DIR_ENV = declared.KEYSTORE_DIR.name
+# Longer than an address (40 digits), which a keystore may well be named after.
+_LIKE_A_KEY = re.compile(r"(0[xX])?[0-9a-fA-F]{48,}")
 
 
 class KeyLoadError(Exception):
@@ -64,6 +68,8 @@ def load_keystore(path: Path, password: str) -> LocalAccount:
         pass  # raised below, out of this block: the error holds the whole file, which may be a raw key
     if not isinstance(keyfile, dict):  # a string would be parsed again, and its error hold it
         raise KeyLoadError(f"{path} is not a v3 keystore")
+    if any("\ud800" <= c <= "\udfff" for c in password):  # the encoder's own error would hold the password
+        raise KeyLoadError("the keystore password is not valid UTF-8 text")
     try:
         return Account.from_key(Account.decrypt(keyfile, password))
     except (KeyError, TypeError, NotImplementedError) as e:
@@ -85,6 +91,11 @@ def load_signer(
     if account and account.strip():
         path = keystore_path(account, env)
         if not path.is_file():
+            if _LIKE_A_KEY.search(account):  # never quoted: it may be the key itself
+                raise KeyLoadError(
+                    "the keystore account given looks like a raw private key, not a keystore's name or path; "
+                    f"a raw key goes in ${KEY_ENV}"
+                )
             raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
         if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
             password = None
@@ -97,7 +108,11 @@ def load_signer(
             if password is None:
                 raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text")
         else:
-            password = prompt(f"password for keystore {path.name}: ")
+            password = None
+            with contextlib.suppress(UnicodeDecodeError):  # raised below: the codec's error holds what was typed
+                password = prompt(f"password for keystore {path.name}: ")
+            if password is None:
+                raise KeyLoadError("the keystore password is not valid UTF-8 text")
         return load_keystore(path, password)
     if key := declared.read(declared.SIGNER_KEY, env):
         try:

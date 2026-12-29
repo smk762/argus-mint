@@ -127,3 +127,28 @@ def test_reads_a_keystore_written_by_cast(tmp_path):
         check=True, capture_output=True,
     )  # fmt: skip
     assert load_signer(str(tmp_path / "made-by-cast"), {}, prompt=lambda _: "pw").address == ADDRESS
+
+
+@pytest.mark.parametrize("given", ["{}", "0x{}", " 0X{} ", "\u201c0x{}\u201d", "{}ab", "keys/{}"])
+def test_a_raw_key_given_as_the_account_is_not_repeated(keystores, given):
+    env = {KEYSTORE_DIR_ENV: str(keystores)}
+    with pytest.raises(KeyLoadError, match="looks like a raw private key") as e:
+        load_signer(given.format(KEY[2:]), env, prompt=_no_prompt)
+    assert KEY[2:] not in str(e.value) and e.value.__context__ is None
+
+
+def test_a_missing_keystore_named_after_its_address_is_named_in_the_error(keystores):
+    with pytest.raises(KeyLoadError, match=ADDRESS):
+        load_signer(ADDRESS, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+
+
+def test_a_typed_password_that_is_not_text_is_not_chained_to_the_error(keystores):
+    """The codec's error holds the whole password (`object`), whether the prompt or the keystore raises it."""
+
+    def strict(_: str) -> str:
+        return b"hunter2\xff".decode()
+
+    for prompt in (strict, lambda _: "hunter2\udcff"):
+        with pytest.raises(KeyLoadError, match="password is not valid UTF-8") as e:
+            load_signer("deployer", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=prompt)
+        assert e.value.__cause__ is None and e.value.__context__ is None and "hunter2" not in str(e.value)
