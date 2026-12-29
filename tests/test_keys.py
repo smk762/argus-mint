@@ -61,8 +61,9 @@ def test_wrong_password(keystores):
 
 
 def test_missing_keystore(keystores):
-    with pytest.raises(KeyLoadError, match="cast wallet new ghost"):
+    with pytest.raises(KeyLoadError, match="cast wallet new ghost") as e:
         load_signer("ghost", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+    assert str(keystores / "ghost") in str(e.value)
 
 
 @pytest.mark.parametrize("doc", ["{}", "[]", '{"version": 3}', '{"version": 3, "crypto": {}}', '{"version": 2}'])
@@ -129,12 +130,41 @@ def test_reads_a_keystore_written_by_cast(tmp_path):
     assert load_signer(str(tmp_path / "made-by-cast"), {}, prompt=lambda _: "pw").address == ADDRESS
 
 
-@pytest.mark.parametrize("given", ["{}", "0x{}", " 0X{} ", "\u201c0x{}\u201d", "{}ab", "keys/{}"])
-def test_a_raw_key_given_as_the_account_is_not_repeated(keystores, given):
-    env = {KEYSTORE_DIR_ENV: str(keystores)}
-    with pytest.raises(KeyLoadError, match="looks like a raw private key") as e:
-        load_signer(given.format(KEY[2:]), env, prompt=_no_prompt)
-    assert KEY[2:] not in str(e.value) and e.value.__context__ is None
+HEX = KEY[2:]
+SECRETS = [
+    *(HEX, f"0x{HEX}", f" 0X{HEX} ", f"\u201c0x{HEX}\u201d", f"{HEX}ab", f"keys/{HEX}"),
+    *(f"{HEX[:30]}z{HEX[31:]}", f"{HEX[:32]} {HEX[32:]}", f"{HEX[:32]}\n{HEX[32:]}", bytes.fromhex(HEX).hex(":")),
+    *("test " * 11 + "junk", HEX * 5),  # a seed phrase; longer than a file's name can be
+]
+
+
+@pytest.mark.parametrize("given", SECRETS)
+def test_a_secret_given_as_the_account_is_not_repeated(keystores, given):
+    with pytest.raises(KeyLoadError, match="not repeated here") as e:
+        load_signer(given, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+    assert given.strip() not in str(e.value) and HEX[:20] not in str(e.value) and "junk" not in str(e.value)
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+@pytest.mark.parametrize("account", [HEX, "deployer"])
+def test_a_keystore_directory_that_cannot_be_searched(keystores, monkeypatch, account):
+    """Python 3.12 and 3.13 raise the OS error from `is_file`, with the whole path in it; 3.14 answers False."""
+
+    def refused(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", refused)
+    with pytest.raises(KeyLoadError, match="Permission denied") as e:
+        load_signer(account, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+    assert HEX not in str(e.value) and e.value.__cause__ is None and e.value.__context__ is None
+
+
+@pytest.mark.parametrize("password", ["hunter2-pass", "~hunter2-pass", "hunter2-pass" * 30])
+def test_a_password_given_as_the_password_file_is_not_repeated(keystores, password):
+    env = {KEYSTORE_DIR_ENV: str(keystores), PASSWORD_FILE_ENV: password}
+    with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
+        load_signer("deployer", env, prompt=_no_prompt)
+    assert "hunter2" not in str(e.value) and e.value.__cause__ is None and e.value.__context__ is None
 
 
 def test_a_missing_keystore_named_after_its_address_is_named_in_the_error(keystores):

@@ -16,7 +16,7 @@ import contextlib
 import getpass
 import json
 import os
-import re
+import string
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -38,8 +38,6 @@ __all__ = [
 KEY_ENV = declared.SIGNER_KEY.name
 PASSWORD_FILE_ENV = declared.KEYSTORE_PASSWORD_FILE.name
 KEYSTORE_DIR_ENV = declared.KEYSTORE_DIR.name
-# Longer than an address (40 digits), which a keystore may well be named after.
-_LIKE_A_KEY = re.compile(r"(0[xX])?[0-9a-fA-F]{48,}")
 
 
 class KeyLoadError(Exception):
@@ -78,6 +76,15 @@ def load_keystore(path: Path, password: str) -> LocalAccount:
         raise KeyLoadError(f"cannot decrypt keystore {path}: wrong password?") from e
 
 
+def _may_be_a_secret(account: str) -> bool:
+    """Whether ``account`` could be a private key (whole, mistyped or broken up) or a seed phrase.
+
+    An address, which keystores are often named after, has 41 hex digits with its ``0x``.
+    """
+    digits = max(sum(c in string.hexdigits for c in part) for part in account.split(os.sep))
+    return digits >= 48 or len(account.split()) >= 12
+
+
 def load_signer(
     account: str | None,
     env: Mapping[str, str] | None = None,
@@ -89,24 +96,30 @@ def load_signer(
     password file is configured (``getpass`` writes to the terminal, not stdout).
     """
     if account and account.strip():
-        path = keystore_path(account, env)
-        if not path.is_file():
-            if _LIKE_A_KEY.search(account):  # never quoted: it may be the key itself
+        path, found, reason = Path(account), False, "no keystore"
+        try:
+            path = keystore_path(account, env)
+            found = path.is_file()
+        except (OSError, RuntimeError) as e:  # an unsearchable directory, a name too long, an unknown ~user
+            reason = f"cannot look for a keystore ({getattr(e, 'strerror', None) or type(e).__name__})"
+        if not found:  # raised out of the except block: the OS error holds the path, so whatever was given
+            if _may_be_a_secret(account):
                 raise KeyLoadError(
-                    "the keystore account given looks like a raw private key, not a keystore's name or path; "
-                    f"a raw key goes in ${KEY_ENV}"
+                    f"{reason} at the account given (not repeated here: it may be a key). The account is a keystore's "
+                    f"name or path; a raw key goes in ${KEY_ENV}"
                 )
-            raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
+            raise KeyLoadError(f"{reason} at {path} (create one with `cast wallet new {account}`)")
         if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
-            password = None
+            password, reason = None, "it names a file that is not UTF-8 text"
             try:
                 password = Path(pw_file).expanduser().read_text().rstrip("\r\n")
-            except OSError as e:
-                raise KeyLoadError(f"cannot read ${PASSWORD_FILE_ENV}: {e}") from e
             except UnicodeDecodeError:
-                pass  # raised below, out of this block: the error holds the password
-            if password is None:
-                raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text")
+                pass
+            except (OSError, RuntimeError) as e:
+                reason = getattr(e, "strerror", None) or type(e).__name__
+            if password is None:  # raised out of the except blocks: the errors hold the password, or what was
+                # given as the file's path, which may be the password itself
+                raise KeyLoadError(f"cannot read the file ${PASSWORD_FILE_ENV} names: {reason}")
         else:
             password = None
             with contextlib.suppress(UnicodeDecodeError):  # raised below: the codec's error holds what was typed
