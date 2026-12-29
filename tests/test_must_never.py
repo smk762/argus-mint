@@ -518,7 +518,20 @@ def _python_game_identifiers(source: str) -> list[tuple[int, str]]:
         elif isinstance(node, ast.Attribute):
             pairs.append((node.lineno, node.attr))
         elif isinstance(node, ast.alias):
-            pairs.append((node.lineno, node.asname or node.name))
+            for part in node.name.split("."):
+                pairs.append((node.lineno, part))
+            if node.asname is not None:
+                pairs.append((node.lineno, node.asname))
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                for part in node.module.split("."):
+                    pairs.append((node.lineno, part))
+        elif isinstance(node, ast.keyword):
+            if node.arg is not None:
+                pairs.append((node.lineno, node.arg))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for n in node.names:
+                pairs.append((node.lineno, n))
         for lineno, name in pairs:
             if _is_game_identifier(name):
                 hits.append((lineno, name))
@@ -566,3 +579,16 @@ def test_the_game_word_check_knows_game_identifiers(name, banned):
     assert _is_game_identifier(name) is banned
     assert _python_game_identifiers("# battles, coins, hexes and units in a comment\nx = sha256_hex(b'a')\n") == []
     assert _solidity_game_identifiers("// battles, coins, hexes and units\ncontract Ledger { bytes32 root; }\n") == []
+
+
+def test_python_game_identifiers_checks_kwargs_imports_and_scopes():
+    src = (
+        "from battle_pkg.sub import ok\n"
+        "def f():\n"
+        "    global unit_count\n"
+        "    def g():\n"
+        "        nonlocal coin_total\n"
+        "        return make(hex_tile=1)\n"
+    )
+    found = {name for _, name in _python_game_identifiers(src)}
+    assert {"battle_pkg", "unit_count", "coin_total", "hex_tile"} <= found
