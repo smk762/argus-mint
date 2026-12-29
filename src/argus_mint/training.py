@@ -651,7 +651,13 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
     if len(r.candidates) < t.train + t.held_out:
         raise TrainingError(f"{len(r.candidates)} candidates; {t.train} to train and {t.held_out} held out need more")
     folder = f"mint/{ctx.project.id}/{ident.id}-v{ident.version}"
-    files = [(Path(c.file).name, ctx.store.candidate_image(r, c.n)) for c in r.candidates]  # checked by sha256
+    names: dict[str, Candidate] = {}
+    for c in r.candidates:
+        name = Path(c.file).name
+        if name in names:
+            raise TrainingError(f"duplicate candidate filename {name!r}")
+        names[name] = c
+    files = [(name, ctx.store.candidate_image(r, c.n)) for name, c in names.items()]  # checked by sha256
     anchors: list[str] = []
     for i, ref in enumerate((x for x in ident.references if not x.held_out), 1):
         # Named by its content: curator keeps an earlier upload of the same name, and nothing would show that the
@@ -674,7 +680,6 @@ def _select(ctx: TrainingContext, note: Callable[..., None]) -> dict[str, Any]:
         "max_identity_distance": 0.4, "require_adult": True,
     }  # fmt: skip
     picked = curator.select(scan_id, {"face_source": face_source})
-    names = {Path(c.file).name: c for c in r.candidates}
     kept = [row["rel_path"] for row in picked.get("rows") or [] if not row.get("keep_reason")]
     kept = [k for k in kept if k in names]  # never an anchor
     train, held = split_held_out(rank_kept(scan, kept), t.train, t.held_out)
