@@ -433,6 +433,8 @@ SECRETS = (
     ".git",
     "**/.env",
     "**/.env.*",
+    "**/deploy.env",
+    "**/deploy.env.*",
     "**/secrets",
     "**/*.key",
     "**/*.pem",

@@ -12,6 +12,7 @@ A key is never read from a command-line argument (that would leak into shell his
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -55,10 +56,17 @@ def keystore_path(account: str, env: Mapping[str, str] | None = None) -> Path:
 
 
 def load_keystore(path: Path, password: str) -> LocalAccount:
+    keyfile = None
     try:
         keyfile = json.loads(path.read_text())
-    except (OSError, ValueError) as e:
+    except OSError as e:
         raise KeyLoadError(f"cannot read keystore {path}: {e}") from e
+    except ValueError:
+        pass  # raised below, out of this block: the error holds the whole file, which may be a raw key
+    if not isinstance(keyfile, dict):  # a string would be parsed again, and its error hold it
+        raise KeyLoadError(f"{path} is not a v3 keystore")
+    if any("\ud800" <= c <= "\udfff" for c in password):  # the encoder's own error would hold the password
+        raise KeyLoadError("the keystore password is not valid UTF-8 text")
     try:
         return Account.from_key(Account.decrypt(keyfile, password))
     except (KeyError, TypeError, NotImplementedError) as e:
@@ -78,18 +86,38 @@ def load_signer(
     password file is configured (``getpass`` writes to the terminal, not stdout).
     """
     if account and account.strip():
-        path = keystore_path(account, env)
-        if not path.is_file():
-            raise KeyLoadError(f"no keystore at {path} (create one with `cast wallet new {account}`)")
+        path, found, reason = Path(), False, ""
+        try:
+            path = keystore_path(account, env)
+            found = path.is_file()
+        except (OSError, RuntimeError) as e:  # an unsearchable directory, a name too long, an unknown ~user
+            reason = getattr(e, "strerror", None) or type(e).__name__
+        # Raised out of the except block, and neither setting's value is repeated: a key, a seed phrase or a
+        # password may have been put in the wrong one, and the OS error holds the path made of both.
+        if reason:
+            raise KeyLoadError(f"cannot look for the keystore: {reason} (the account given, or ${KEYSTORE_DIR_ENV})")
+        if not found:
+            raise KeyLoadError(
+                f"no keystore: the account given is neither a file nor a name in ${KEYSTORE_DIR_ENV} (unset: "
+                f"~/.foundry/keystores). Create one with `cast wallet new <name>`; a raw key goes in ${KEY_ENV}"
+            )
         if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
+            password, reason = None, "it names a file that is not UTF-8 text"
             try:
                 password = Path(pw_file).expanduser().read_text().rstrip("\r\n")
-            except OSError as e:
-                raise KeyLoadError(f"cannot read ${PASSWORD_FILE_ENV}: {e}") from e
-            except UnicodeDecodeError:  # its message quotes a byte of the password
-                raise KeyLoadError(f"${PASSWORD_FILE_ENV} names a file that is not UTF-8 text") from None
+            except UnicodeDecodeError:
+                pass
+            except (OSError, RuntimeError) as e:
+                reason = getattr(e, "strerror", None) or type(e).__name__
+            if password is None:  # raised out of the except blocks: the errors hold the password, or what was
+                # given as the file's path, which may be the password itself
+                raise KeyLoadError(f"cannot read the file ${PASSWORD_FILE_ENV} names: {reason}")
         else:
-            password = prompt(f"password for keystore {path.name}: ")
+            password = None
+            with contextlib.suppress(UnicodeDecodeError):  # raised below: the codec's error holds what was typed
+                password = prompt(f"password for keystore {path.name}: ")
+            if password is None:
+                raise KeyLoadError("the keystore password is not valid UTF-8 text")
         return load_keystore(path, password)
     if key := declared.read(declared.SIGNER_KEY, env):
         try:

@@ -1183,8 +1183,10 @@ class _SampleRunner:
             if is_safe_name(p.name, pattern=_JOB_ID):
                 try:
                     found.append(((p / "job.json").stat().st_mtime, p))
-                except OSError:  # not a job, or cleared away since iterdir() listed it
+                except (FileNotFoundError, NotADirectoryError):  # no job, or cleared away since iterdir() listed it
                     continue
+                except OSError as e:  # e.g. another user's directory
+                    log.warning("sample_job_unreadable", job=p.name, error=e.strerror)
         jobs = []
         for _, p in sorted(found, key=lambda x: x[0], reverse=True):
             try:

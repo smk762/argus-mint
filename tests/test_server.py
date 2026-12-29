@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 from datetime import UTC
@@ -1028,6 +1029,39 @@ def test_a_sample_job_cleared_away_mid_listing_is_left_out(setup, tmp_path, monk
     monkeypatch.setattr(Path, "is_file", cleared_after_the_check)
     r = c.get("/samples")
     assert r.status_code == 200 and [j["id"] for j in r.json()["items"]] == [kept]
+
+
+def test_a_sample_job_cleared_away_as_it_is_listed_is_left_out(setup, tmp_path, monkeypatch):
+    c = setup()
+    kept, gone = _sample_job(c), _sample_job(c)
+    real = Path.iterdir
+
+    def cleared_once_listed(self):
+        names = list(real(self))
+        if self == tmp_path / "samples":
+            (self / gone / "job.json").unlink(missing_ok=True)
+        return iter(names)
+
+    monkeypatch.setattr(Path, "iterdir", cleared_once_listed)
+    with structlog.testing.capture_logs() as logs:
+        r = c.get("/samples")
+    assert r.status_code == 200 and [j["id"] for j in r.json()["items"]] == [kept] and logs == []
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs a non-root POSIX user")
+def test_a_sample_job_that_may_not_be_read_is_logged_and_left_out(setup, tmp_path):
+    c = setup()
+    kept = _sample_job(c)
+    closed = tmp_path / "samples" / ("ab" * 8)  # made by hand: a job just done may still be syncing its directory
+    closed.mkdir()
+    (closed / "job.json").write_text("{}")
+    closed.chmod(0)
+    try:
+        with structlog.testing.capture_logs() as logs:
+            assert [j["id"] for j in c.get("/samples").json()["items"]] == [kept]
+    finally:
+        closed.chmod(0o700)
+    assert [(e["event"], e["job"]) for e in logs] == [("sample_job_unreadable", closed.name)]
 
 
 def test_a_sample_image_is_never_served_half_written(setup, monkeypatch):

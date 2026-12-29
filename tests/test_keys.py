@@ -61,8 +61,9 @@ def test_wrong_password(keystores):
 
 
 def test_missing_keystore(keystores):
-    with pytest.raises(KeyLoadError, match="cast wallet new ghost"):
+    with pytest.raises(KeyLoadError, match="no keystore.*cast wallet new") as e:
         load_signer("ghost", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+    assert KEYSTORE_DIR_ENV in str(e.value) and KEY_ENV in str(e.value)  # which settings to look at
 
 
 @pytest.mark.parametrize("doc", ["{}", "[]", '{"version": 3}', '{"version": 3, "crypto": {}}', '{"version": 2}'])
@@ -73,6 +74,15 @@ def test_a_json_file_that_is_not_a_keystore(tmp_path, doc):
         load_signer(str(path), {}, prompt=lambda _: "pw")
 
 
+@pytest.mark.parametrize("text", [KEY, KEY.removeprefix("0x"), f'"{KEY}"'])
+def test_a_raw_key_given_as_the_keystore_is_not_chained_to_the_error(tmp_path, text):
+    path = tmp_path / "raw"
+    path.write_text(text)
+    with pytest.raises(KeyLoadError, match="not a v3 keystore") as e:
+        load_signer(str(path), {}, prompt=lambda _: "pw")
+    assert e.value.__cause__ is None and e.value.__context__ is None and KEY[2:] not in str(e.value)
+
+
 def test_unreadable_password_file(keystores, tmp_path):
     (tmp_path / "utf16").write_bytes(b"\xff\xfeh\x00")
     for name in ("absent", "utf16"):
@@ -80,6 +90,7 @@ def test_unreadable_password_file(keystores, tmp_path):
         with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
             load_signer("deployer", env, prompt=_no_prompt)
         assert "0xff" not in str(e.value)  # a byte of the password
+    assert e.value.__cause__ is None and e.value.__context__ is None  # the decode error holds all of it
 
 
 def test_a_blank_setting_is_unset(keystores):
@@ -117,3 +128,55 @@ def test_reads_a_keystore_written_by_cast(tmp_path):
         check=True, capture_output=True,
     )  # fmt: skip
     assert load_signer(str(tmp_path / "made-by-cast"), {}, prompt=lambda _: "pw").address == ADDRESS
+
+
+HEX = KEY[2:]
+SECRETS = [
+    *(HEX, f"0x{HEX}", f" 0X{HEX} ", f"\u201c0x{HEX}\u201d", f"{HEX}ab", f"keys/{HEX}"),
+    *(f"{HEX[:30]}z{HEX[31:]}", f"{HEX[:32]} {HEX[32:]}", f"{HEX[:32]}\n{HEX[32:]}", bytes.fromhex(HEX).hex(":")),
+    *("test " * 11 + "junk", "test," * 11 + "junk", f"{HEX[:32]}/{HEX[32:]}", HEX[:40], "junk-password"),
+    HEX * 5,  # longer than a file's name can be
+]
+
+
+@pytest.mark.parametrize("setting", ["account", "keystore dir"])
+@pytest.mark.parametrize("given", SECRETS)
+def test_a_secret_given_as_the_account_or_keystore_directory_is_not_repeated(keystores, given, setting):
+    account, directory = (given, str(keystores)) if setting == "account" else ("deployer", given)
+    with pytest.raises(KeyLoadError, match="keystore") as e:
+        load_signer(account, {KEYSTORE_DIR_ENV: directory}, prompt=_no_prompt)
+    assert given.strip() not in str(e.value) and HEX[:20] not in str(e.value) and "junk" not in str(e.value)
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+@pytest.mark.parametrize("account", [HEX, "deployer"])
+def test_a_keystore_directory_that_cannot_be_searched(keystores, monkeypatch, account):
+    """Python 3.12 and 3.13 raise the OS error from `is_file`, with the whole path in it; 3.14 answers False."""
+
+    def refused(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", refused)
+    with pytest.raises(KeyLoadError, match="Permission denied") as e:
+        load_signer(account, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+    assert HEX not in str(e.value) and e.value.__cause__ is None and e.value.__context__ is None
+
+
+@pytest.mark.parametrize("password", ["hunter2-pass", "~hunter2-pass", "hunter2-pass" * 30])
+def test_a_password_given_as_the_password_file_is_not_repeated(keystores, password):
+    env = {KEYSTORE_DIR_ENV: str(keystores), PASSWORD_FILE_ENV: password}
+    with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
+        load_signer("deployer", env, prompt=_no_prompt)
+    assert "hunter2" not in str(e.value) and e.value.__cause__ is None and e.value.__context__ is None
+
+
+def test_a_typed_password_that_is_not_text_is_not_chained_to_the_error(keystores):
+    """The codec's error holds the whole password (`object`), whether the prompt or the keystore raises it."""
+
+    def strict(_: str) -> str:
+        return b"hunter2\xff".decode()
+
+    for prompt in (strict, lambda _: "hunter2\udcff"):
+        with pytest.raises(KeyLoadError, match="password is not valid UTF-8") as e:
+            load_signer("deployer", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=prompt)
+        assert e.value.__cause__ is None and e.value.__context__ is None and "hunter2" not in str(e.value)
