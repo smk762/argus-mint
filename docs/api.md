@@ -124,7 +124,7 @@ The four reads need no token, for every status: a card's owner has no token and 
 | `GET /drafts/{id}/art` | | the unframed render (PNG) |
 | `POST /drafts` | moderator | make a draft (201) |
 | `POST /drafts/{id}/challenge` | | the sign-in message for the owner's wallet |
-| `POST /drafts/{id}/review` | moderator or owner | record a decision; `image_sha256` names the image the reviewer was shown, and 409 if the card was redrawn since |
+| `POST /drafts/{id}/review` | moderator or owner | record a decision; `image_sha256` names the image the reviewer was shown (required from the moderator since wire 2.0, 422 without it), and 409 if the card was redrawn since |
 | `POST /drafts/{id}/edit` | owner | change text or style; the card is redrawn and reviewed again |
 | `POST /drafts/{id}/publish` | moderator | pin and sign an approved draft, a card or a teaser |
 
@@ -159,7 +159,7 @@ Rendering can take a while: the request returns when the draft is made. If every
 
 ### `POST /drafts/{id}/review`
 
-Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": ""}` with the bearer token. Owner: `{"role": "owner", "approve": true, "message": "…", "signature": "0x…"}`; `by` is taken from the signature. Returns the draft.
+Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": "", "image_sha256": "<draft.image_sha256 as shown>"}` with the bearer token. Owner: `{"role": "owner", "approve": true, "message": "…", "signature": "0x…"}`; `by` is taken from the signature. Returns the draft.
 
 ### `POST /drafts/{id}/edit`
 

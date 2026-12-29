@@ -39,6 +39,8 @@ from tests.test_teasers import (
 )
 from tests.test_teasers import world as teaser_world  # noqa: F401 - a fixture
 
+from .conftest import shown_image
+
 SHA = "ab" * 32
 AREA = {"x": 128, "y": 256, "width": 272, "height": 768}  # lamp-room's character_area
 
@@ -402,7 +404,11 @@ def test_without_auto_moderation_the_check_is_recorded_and_the_moderator_decides
     assert auto["identity"]["outcome"] == "below" and auto["held"][-1] == AUTO_OFF
     assert any("under" in h for h in auto["held"])
     did = r.json()["id"]
-    r = c.post(f"/drafts/{did}/review", json={"role": "moderator", "approve": False, "by": "m"}, headers=AUTH)
+    r = c.post(
+        f"/drafts/{did}/review",
+        json={"role": "moderator", "approve": False, "by": "m", "image_sha256": shown_image(c, did)},
+        headers=AUTH,
+    )
     assert r.json()["status"] == "rejected"
     assert c.post(f"/drafts/{did}/identity-check", headers=AUTH).status_code == 409  # decided: nothing to rerun
 

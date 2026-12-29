@@ -33,5 +33,6 @@ the code doesn't show", "Layout") and "Must never happen" rows now in [INVARIANT
 | [0016](0016-drafts-and-their-images-are-readable-without-a-token.md) | Drafts and their images are readable without a token, whatever their status | proposed | 2026-12-25 |
 | [0017](0017-proof-may-score-a-lora-on-held-out-generated-images-only.md) | Proof may score an identity's LoRA against held-out generated images only | proposed | 2026-12-25 |
 | [0018](0018-only-training-candidates-need-the-moderator-token-among-working-images.md) | Training images and records need the moderator token; background and sample images stay open | proposed | 2026-12-25 |
+| [0019](0019-a-moderators-review-names-the-image-it-is-about.md) | A moderator's review must name the image it is about | proposed | 2026-12-29 |
 
 `0000-template.md` is the template, not a decision.
