@@ -45,10 +45,18 @@ def test_transient_4xx_statuses_are_not_refused():
 
 class _Fn:
     def build_transaction(self, tx):
-        return tx | {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+        defaults = {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+        return defaults | tx
 
     def transact(self, tx):  # what web3 does with an account the node holds
         return self.w3.eth.send_transaction(self.build_transaction(tx))
+
+
+def test_fake_build_transaction_preserves_caller_fields():
+    tx = _Fn().build_transaction({"to": "0x" + "22" * 20, "chainId": 11155111, "data": b"\xab"})
+    assert tx["to"] == "0x" + "22" * 20
+    assert tx["chainId"] == 11155111
+    assert tx["data"] == b"\xab"
 
 
 @contextmanager
