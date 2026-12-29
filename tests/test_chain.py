@@ -45,19 +45,29 @@ def test_transient_4xx_statuses_are_not_refused():
 
 class _Fn:
     def build_transaction(self, tx):
-        return tx | {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+        defaults = {"to": "0x" + "11" * 20, "gas": 21000, "gasPrice": 1, "chainId": 1, "data": b""}
+        return defaults | tx
 
     def transact(self, tx):  # what web3 does with an account the node holds
         return self.w3.eth.send_transaction(self.build_transaction(tx))
 
 
+def test_fake_build_transaction_preserves_caller_fields():
+    tx = _Fn().build_transaction({"to": "0x" + "22" * 20, "chainId": 11155111, "data": b"\xab"})
+    assert tx["to"] == "0x" + "22" * 20
+    assert tx["chainId"] == 11155111
+    assert tx["data"] == b"\xab"
+
+
 @contextmanager
-def _node(send_answer: bytes | None):
+def _node(send_answer: bytes | None, seen: list[str] | None = None):
     """A node over HTTP: ``send_answer`` is its body for a broadcast (None: it hangs up without one)."""
 
     class Node(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if seen is not None:
+                seen.append(body["method"])
             result = {"number": "0x1", "baseFeePerGas": "0x1"} if body["method"] == "eth_getBlockByNumber" else "0x1"
             answer = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
             if body["method"].startswith("eth_send"):
@@ -97,7 +107,13 @@ def test_a_broadcast_with_no_readable_answer_may_have_been_sent(answer, signed):
         fn.w3 = w3 = Web3(chain._Provider(url))
         with pytest.raises(chain.TxPending, match="may have been sent") as e:
             chain.send(w3, fn, account if signed else account.address)
-    assert "SECRETKEY" not in str(e.value)
+    msg = str(e.value)
+    assert "SECRETKEY" not in msg
+    if signed:
+        raw_hex = account.key.hex().removeprefix("0x")
+        assert raw_hex.lower() not in msg.lower()
+        assert f"0x{raw_hex}".lower() not in msg.lower()
+        assert repr(account.key) not in msg
 
 
 @pytest.mark.parametrize("signed", [True, False], ids=["signed", "unlocked"])
@@ -111,7 +127,10 @@ def test_a_broadcast_the_node_refused_is_not_pending(signed):
 
     account = Account.create()
     fn = _Fn()
-    with _node(REFUSED) as url:
+    seen: list[str] = []
+    with _node(REFUSED, seen=seen) as url:
         fn.w3 = w3 = Web3(chain._Provider(url))
-        with pytest.raises(Web3RPCError, match="insufficient funds"):
+        with pytest.raises(Web3RPCError, match="insufficient funds") as e:
             chain.send(w3, fn, account if signed else account.address)
+    assert not isinstance(e.value, chain.TxPending)
+    assert "eth_getTransactionReceipt" not in seen
