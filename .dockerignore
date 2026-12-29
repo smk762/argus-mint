@@ -14,6 +14,7 @@ dist
 **/.env
 # Secrets never enter the image: env files, keys, keystores and wallets (a deleted file stays in its layer).
 **/.env.*
+**/deploy.env
 **/secrets
 **/*.key
 **/*.pem
