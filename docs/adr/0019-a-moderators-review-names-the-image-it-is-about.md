@@ -29,7 +29,8 @@ rejections. The owner may still leave it out. This breaks clients that don't sen
 
 ## Consequences
 
-- Good: a moderator's recorded decision is always about the image their client showed.
+- Good: a moderator's decision over HTTP is always about the image their client showed.
+- Not covered: `argus-mint review` takes no hash. It records the image in the draft directory when it runs.
 - Bad: a client that knows only wire 1.x stops working or warns. argus-assay has sent the hash since wire 1.23, but
   has to accept major 2 before this is deployed.
 
