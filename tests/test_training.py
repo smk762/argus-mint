@@ -1421,8 +1421,12 @@ def test_select_rejects_candidates_with_duplicate_basenames(world):
     img_a, img_b = png(8, 8, (101, 0, 0)), png(8, 8, (102, 0, 0))
     a.write_bytes(img_a)
     b.write_bytes(img_b)
-    c0 = r.candidates[0].model_copy(update={"file": "candidates/a/dup.png", "sha256": hashlib.sha256(img_a).hexdigest()})
-    c1 = r.candidates[1].model_copy(update={"file": "candidates/b/dup.png", "sha256": hashlib.sha256(img_b).hexdigest()})
+    c0 = r.candidates[0].model_copy(
+        update={"file": "candidates/a/dup.png", "sha256": hashlib.sha256(img_a).hexdigest()}
+    )
+    c1 = r.candidates[1].model_copy(
+        update={"file": "candidates/b/dup.png", "sha256": hashlib.sha256(img_b).hexdigest()}
+    )
     store.save(r.model_copy(update={"candidates": (c0, c1, *r.candidates[2:])}))
 
     v = step(c, "select", expect="failed")
