@@ -2488,7 +2488,7 @@
           "type": "object"
         },
         "wire_version": {
-          "default": "1.23",
+          "default": "2.0",
           "title": "Wire Version",
           "type": "string"
         }
@@ -4011,17 +4011,22 @@
     },
     "ReviewRequest": {
       "additionalProperties": false,
-      "description": "POST /drafts/{id}/review.\n\nThe moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the\nsigned challenge (``message`` + ``signature``) \u2014 their address is recovered from the\nsigned message.\n\n``image_sha256`` is the image the reviewer looked at (``draft.image_sha256`` as they were\nshown it). When given, the decision is refused (409) if the card has been redrawn since. An\nowner's challenge already names its image, so only the moderator needs it.",
+      "description": "POST /drafts/{id}/review.\n\nThe moderator sends ``Authorization: Bearer <token>`` and ``by``; the owner sends the\nsigned challenge (``message`` + ``signature``) \u2014 their address is recovered from the\nsigned message.\n\n``image_sha256`` is the image the reviewer looked at (``draft.image_sha256`` as they were\nshown it); the decision is refused (409) if the card has been redrawn since. The moderator must\nsend it (ADR-0019). An owner's challenge already names its image, so the owner may leave it out.",
       "else": {
         "properties": {
           "by": {
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
+          },
+          "image_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
           }
         },
         "required": [
-          "by"
+          "by",
+          "image_sha256"
         ]
       },
       "if": {
@@ -5838,5 +5843,5 @@
       "type": "object"
     }
   },
-  "title": "argus-mint wire 1.23"
+  "title": "argus-mint wire 2.0"
 }

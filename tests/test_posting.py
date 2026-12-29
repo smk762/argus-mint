@@ -48,6 +48,8 @@ from tests.test_teasers import (
     world,  # noqa: F401 - a fixture
 )
 
+from .conftest import shown_image
+
 POSTER = "herald-poster-token"
 POSTER_AUTH = {"Authorization": f"Bearer {POSTER}"}
 CARD = "0xCAa3573b5550870A5e15C47c650b8700D70a8fA7"
@@ -79,7 +81,11 @@ def teaser(c, root, store, number="T1", *, approve=True, scene="lamp-room", n=1)
     assert r.status_code == 201, r.text
     draft_id = r.json()["id"]
     if approve:
-        c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+        c.post(
+            f"/drafts/{draft_id}/review",
+            json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, draft_id)},
+            headers=AUTH,
+        )
         r = _owner_review(c, draft_id, OWNER_KEY)
         assert r.json()["status"] == "approved", r.text
     return c.get(f"/drafts/{draft_id}").json()
@@ -162,7 +168,7 @@ def test_the_poster_token_does_nothing_but_post(mint):
     decision = {"decision": "approve", "by": "herald"}
     guarded = {  # every write that wants a token, with a body it would take: a refusal is the token's, not a 422
         "/drafts": {"template": {"id": "example-portrait", "version": 3}, "to": OWNER, "name": "x"},
-        "/drafts/{draft_id}/review": {"role": "moderator", "approve": True, "by": "herald"},
+        "/drafts/{draft_id}/review": {"role": "moderator", "approve": True, "by": "herald", "image_sha256": "0" * 64},
         "/drafts/{draft_id}/publish": {},
         "/drafts/{draft_id}/identity-check": None,
         "/templates/{item_id}/{version}/review": decision,
@@ -335,7 +341,11 @@ def test_the_tracker_lists_a_teasers_drafts_newest_first_and_one_whose_posts_can
     build, root, store, tmp = mint
     c = build()
     first, second = teaser(c, root, store, approve=False), teaser(c, root, store, n=2)
-    c.post(f"/drafts/{first['id']}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    c.post(
+        f"/drafts/{first['id']}/review",
+        json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, first["id"])},
+        headers=AUTH,
+    )
 
     def listed():
         t = c.get(f"/projects/{PID}/tracker").json()["teasers"][0]

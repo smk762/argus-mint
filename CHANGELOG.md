@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Versions come from git 
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Wire 2.0: a moderator's review must name the image it is about.** `POST /drafts/{id}/review` with
+  `role: "moderator"` and no `image_sha256` is refused (422). Send the `draft.image_sha256` that the moderator was
+  shown ([ADR-0019](docs/adr/0019-a-moderators-review-names-the-image-it-is-about.md)). Upgrade argus-assay first: a
+  build that knows only wire 1.x warns about this server.
+
 ### Changed
 
 - Needs `argus-cortex>=0.26.0,<0.27`: sample, background and training jobs run on its `SerialWorker`.

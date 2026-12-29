@@ -69,6 +69,8 @@ from argus_mint.workflow import edit_text, publish
 from tests.test_darkroom import FakeDarkroom
 from tests.test_server import _owner_review
 
+from .conftest import shown_image
+
 REPO = Path(__file__).resolve().parents[1]
 PID = "example-teasers"
 TOKEN = "s3cret-moderator"
@@ -726,7 +728,11 @@ def test_background_job_review_and_teaser_draft_over_http(app):
     assert summary["kind"] == "teaser" and summary["teaser"] == {"project": PID, "number": "T1"}
     image = c.get(f"/drafts/{detail['id']}/image").content
     assert {k for k, _ in png_chunks(image)} <= CRITICAL
-    r = c.post(f"/drafts/{detail['id']}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    r = c.post(
+        f"/drafts/{detail['id']}/review",
+        json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, detail["id"])},
+        headers=AUTH,
+    )
     assert r.status_code == 200 and r.json()["awaiting"] == ["owner"]  # then the owner signs, as for a card
     assert c.post(f"/projects/{PID}/teasers/T99/draft", json={"to": OWNER}, headers=AUTH).status_code == 404
     assert c.post(f"/projects/{PID}/teasers/x/draft", json={"to": OWNER}, headers=AUTH).status_code == 404
@@ -849,7 +855,11 @@ def test_the_tracker_reports_each_teasers_stages_from_the_files_and_drafts(app):
     assert state["id"] == draft_id and state["status"] == "pending" and state["awaiting"] == ["moderator", "owner"]
     assert state["current"] is True and state["links_version"] == 1
 
-    c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, draft_id)},
+        headers=AUTH,
+    )
     r = _owner_review(c, draft_id, OWNER_KEY)
     assert r.status_code == 200 and r.json()["status"] == "approved"
     first = c.get(f"/projects/{PID}/tracker").json()["teasers"][0]

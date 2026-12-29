@@ -234,7 +234,10 @@ def main(arts: list[Path], library_dir: Path, groups: int) -> None:
                 continue
             approve = fate != "rejected"
             note = "" if approve else "The halo reads as a second face at card size."
-            moderator = {"role": "moderator", "approve": approve, "by": "moderator-1", "note": note}
+            moderator = {
+                "role": "moderator", "approve": approve, "by": "moderator-1", "note": note,
+                "image_sha256": r.json()["draft"]["image_sha256"],
+            }  # fmt: skip
             c.post(f"/drafts/{draft_id}/review", headers=AUTH, json=moderator).raise_for_status()
             if fate == "rejected":
                 continue

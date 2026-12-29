@@ -153,3 +153,8 @@ def deploy(w3, artifact):
         return w3.eth.contract(address=receipt.contractAddress, abi=a["abi"])
 
     return _deploy
+
+
+def shown_image(c, draft_id) -> str:
+    """The sha256 of the image a reviewer who opens the draft now is shown."""
+    return c.get(f"/drafts/{draft_id}").json()["draft"]["image_sha256"]

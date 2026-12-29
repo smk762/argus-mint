@@ -22,6 +22,7 @@ from argus_mint.pin import LocalPinner
 from argus_mint.render import GenResult
 from argus_mint.server import Settings, create_app, probe
 
+from .conftest import shown_image
 from .test_frames import ART, _frame
 
 TOKEN = "s3cret-moderator"
@@ -199,7 +200,11 @@ def test_full_flow(setup, owner, monkeypatch):
     assert c.get(f"/drafts/{draft_id}/image").content[:8] == b"\x89PNG\r\n\x1a\n"
     assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 409  # not reviewed
 
-    r = c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "mod"}, headers=AUTH)
+    r = c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "mod", "image_sha256": shown_image(c, draft_id)},
+        headers=AUTH,
+    )
     assert r.json()["awaiting"] == ["owner"]
     r = _owner_review(c, draft_id, owner)
     assert r.status_code == 200, r.text
@@ -318,7 +323,10 @@ def test_tokens_and_roles(setup, owner):
     assert _create(c, owner).status_code == 201
     assert _create(c, owner, headers={"Authorization": "Bearer wrong"}).status_code == 401
     draft_id = c.get("/drafts").json()["items"][0]["id"]
-    no_token = c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "x"})
+    no_token = c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "x", "image_sha256": shown_image(c, draft_id)},
+    )
     assert no_token.status_code == 401
     owner_without_signature = c.post(f"/drafts/{draft_id}/review", json={"role": "owner", "approve": True})
     assert owner_without_signature.status_code == 422
@@ -342,9 +350,10 @@ def test_a_cli_review_and_a_served_one_at_the_same_moment_are_both_kept(setup, o
 
     def over_http():
         assert read.wait(10)
-        body = {"role": "moderator", "approve": True, "by": "mod-1"}
+        body = {"role": "moderator", "approve": True, "by": "mod-1", "image_sha256": seen}
         served["status"] = c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH).status_code
 
+    seen = shown_image(c, draft_id)
     monkeypatch.setattr(cli, "review", slow_review)
     http = threading.Thread(target=over_http)
     http.start()
@@ -363,7 +372,11 @@ def test_a_draft_the_cli_published_while_the_server_pinned_it_is_not_published_t
 
     c = setup()
     draft_id = _create(c, owner).json()["id"]
-    c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, draft_id)},
+        headers=AUTH,
+    )
     assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
     publish = server.publish
 
@@ -385,12 +398,12 @@ def test_rejection_and_bad_requests(setup, owner):
     assert _create(c, owner, variables={"role": "wizard", "colour": "none", "pose": "standing"}).status_code == 422
     bad = "/drafts/NOT-A-DRAFT-ID"
     assert c.get(bad).status_code == c.post(f"{bad}/publish", json={}, headers=AUTH).status_code == 400
-    assert _moderate(c, "NOT-A-DRAFT-ID").status_code == 400
+    assert _moderate(c, "NOT-A-DRAFT-ID", image_sha256="0" * 64).status_code == 400
     assert c.post("/drafts/no-such-draft/publish", json={}, headers=AUTH).status_code == 404
     draft_id = _create(c, owner).json()["id"]
     r = c.post(
         f"/drafts/{draft_id}/review",
-        json={"role": "moderator", "approve": False, "by": "m", "note": "no"},
+        json={"role": "moderator", "approve": False, "by": "m", "note": "no", "image_sha256": shown_image(c, draft_id)},
         headers=AUTH,
     )
     assert r.json()["status"] == "rejected"
@@ -806,7 +819,11 @@ def test_editing_text_redraws_and_needs_new_approvals(setup, owner):
     c = setup()
     d = _create(c, owner).json()
     draft_id, first_image = d["id"], d["draft"]["image_sha256"]
-    c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "mod"}, headers=AUTH)
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "mod", "image_sha256": shown_image(c, draft_id)},
+        headers=AUTH,
+    )
     assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
 
     r = _edit_as_owner(c, draft_id, owner, {"name": "Hana of the Strait", "bio": "A quieter line, by hand."})
@@ -854,7 +871,11 @@ def test_owner_restyles_the_card(setup, owner, tmp_path):
         assert c.post(f"/drafts/{draft_id}/edit", json=unsigned, headers=AUTH).status_code in (401, 403, 422)
     assert c.get(f"/drafts/{draft_id}").json()["draft"] == unchanged
     _edit_as_owner(c, draft_id, owner, {"style": style})
-    c.post(f"/drafts/{draft_id}/review", json={"role": "moderator", "approve": True, "by": "m"}, headers=AUTH)
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "m", "image_sha256": shown_image(c, draft_id)},
+        headers=AUTH,
+    )
     _owner_review(c, draft_id, owner)
     pub = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).json()
     assert pub["published"]["metadata"]["provenance"]["style"]["tint"]["strength"] == 0.8  # redrawable exactly
@@ -1151,7 +1172,8 @@ def test_review_request_requires_owner_signature():
 
     from argus_mint.wire import ReviewRequest
 
-    assert ReviewRequest.model_validate({"role": "moderator", "approve": True, "by": "m"}).role == "moderator"
+    moderator = {"role": "moderator", "approve": True, "by": "m", "image_sha256": "ab" * 32}
+    assert ReviewRequest.model_validate(moderator).role == "moderator"
     assert (
         ReviewRequest.model_validate({"role": "owner", "approve": True, "message": "m", "signature": "0x1"}).role
         == "owner"
@@ -1160,15 +1182,15 @@ def test_review_request_requires_owner_signature():
         {"role": "owner", "approve": True},
         {"role": "owner", "approve": True, "message": "m"},
         {"role": "owner", "approve": True, "signature": "0x1"},
+        {k: v for k, v in moderator.items() if k != "by"},
+        {k: v for k, v in moderator.items() if k != "image_sha256"},
     ):
         with pytest.raises(ValidationError):
             ReviewRequest.model_validate(bad)
-    with pytest.raises(ValidationError):
-        ReviewRequest.model_validate({"role": "moderator", "approve": True})
     defs = _schema_defs()
     assert defs["ReviewRequest"]["if"]["properties"]["role"]["const"] == "owner"
     assert set(defs["ReviewRequest"]["then"]["required"]) == {"message", "signature"}
-    assert defs["ReviewRequest"]["else"]["required"] == ["by"]
+    assert defs["ReviewRequest"]["else"]["required"] == ["by", "image_sha256"]
     assert defs["ReviewRequest"]["else"]["properties"]["by"]["minLength"] == 1
     save = defs["SaveProjectFile"]["properties"]["doc"]
     refused = {tuple(clause["required"]) for clause in save["not"]["anyOf"]}
@@ -1336,6 +1358,8 @@ def test_card_draft_schema_encodes_kind_invariants():
 
 def _moderate(c, draft_id, **over):
     body = {"role": "moderator", "approve": True, "by": "mod"} | over
+    if "image_sha256" not in body:
+        body["image_sha256"] = shown_image(c, draft_id)
     return c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH)
 
 
@@ -1351,6 +1375,18 @@ def test_a_moderators_decision_on_an_image_since_redrawn_is_refused(setup, owner
     assert now["draft"]["reviews"] == [] and now["awaiting"] == ["moderator", "owner"]
     assert _moderate(c, draft_id, image_sha256=now["draft"]["image_sha256"]).json()["awaiting"] == ["owner"]
     assert _moderate(c, draft_id, image_sha256="not-a-hash").status_code == 422
+
+
+@pytest.mark.parametrize("approve", [True, False])
+@pytest.mark.parametrize("over", [{}, {"image_sha256": None}])
+def test_a_moderators_decision_that_names_no_image_is_refused(setup, owner, approve, over):
+    """Must never: a moderator's decision counts for whatever image the draft happens to have."""
+    c = setup()
+    draft_id = _create(c, owner).json()["id"]
+    body = {"role": "moderator", "approve": approve, "by": "mod"} | over
+    r = c.post(f"/drafts/{draft_id}/review", json=body, headers=AUTH)
+    assert r.status_code == 422 and "image_sha256" in r.text
+    assert c.get(f"/drafts/{draft_id}").json()["draft"]["reviews"] == []
 
 
 @pytest.mark.parametrize("action", ["review", "edit"])
@@ -1438,7 +1474,9 @@ def test_drafts_are_listed_newest_first_whichever_was_reviewed_last(setup, owner
     first, second = (_create(c, owner, asset=a).json()["id"] for a in ("unit-1", "unit-2"))
     assert (
         c.post(
-            f"/drafts/{first}/review", json={"role": "moderator", "approve": True, "by": "mod"}, headers=AUTH
+            f"/drafts/{first}/review",
+            json={"role": "moderator", "approve": True, "by": "mod", "image_sha256": shown_image(c, first)},
+            headers=AUTH,
         ).status_code
         == 200
     )

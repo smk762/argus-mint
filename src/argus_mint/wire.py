@@ -79,7 +79,7 @@ __all__ = [
 ]
 
 # What each version added is in CHANGELOG.md.
-WIRE_VERSION = "1.23"
+WIRE_VERSION = "2.0"
 
 MAX_SLOTS = 16  # text slots a request may fill; frames have a handful
 # Display text by frame slot: slot names as frames name them, each text as long as a bio may be.
@@ -338,8 +338,8 @@ class ReviewRequest(_Wire):
     signed message.
 
     ``image_sha256`` is the image the reviewer looked at (``draft.image_sha256`` as they were
-    shown it). When given, the decision is refused (409) if the card has been redrawn since. An
-    owner's challenge already names its image, so only the moderator needs it.
+    shown it); the decision is refused (409) if the card has been redrawn since. The moderator must
+    send it (ADR-0019). An owner's challenge already names its image, so the owner may leave it out.
     """
 
     model_config = ConfigDict(
@@ -354,8 +354,11 @@ class ReviewRequest(_Wire):
                 },
             },
             "else": {
-                "required": ["by"],
-                "properties": {"by": {"type": "string", "minLength": 1, "maxLength": 128}},
+                "required": ["by", "image_sha256"],
+                "properties": {
+                    "by": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "image_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                },
             },
         },
     )
@@ -374,6 +377,8 @@ class ReviewRequest(_Wire):
             raise ValueError("owner review requires message and signature")
         if self.role == "moderator" and not self.by:
             raise ValueError("the moderator's review needs `by` (their name or id)")
+        if self.role == "moderator" and not self.image_sha256:
+            raise ValueError("the moderator's review needs `image_sha256` (the image they were shown)")
         return self
 
 
