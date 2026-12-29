@@ -45,7 +45,8 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable --now ipfs
+sudo systemctl enable ipfs
+sudo systemctl restart ipfs
 
 # wait for the daemon's API (not just the CLI) before using it
 for ((i = 0; i < 60; i++)); do
