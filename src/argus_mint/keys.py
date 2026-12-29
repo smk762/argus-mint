@@ -16,7 +16,6 @@ import contextlib
 import getpass
 import json
 import os
-import string
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -76,15 +75,6 @@ def load_keystore(path: Path, password: str) -> LocalAccount:
         raise KeyLoadError(f"cannot decrypt keystore {path}: wrong password?") from e
 
 
-def _may_be_a_secret(account: str) -> bool:
-    """Whether ``account`` could be a private key (whole, mistyped or broken up) or a seed phrase.
-
-    An address, which keystores are often named after, has 41 hex digits with its ``0x``.
-    """
-    digits = max(sum(c in string.hexdigits for c in part) for part in account.split(os.sep))
-    return digits >= 48 or len(account.split()) >= 12
-
-
 def load_signer(
     account: str | None,
     env: Mapping[str, str] | None = None,
@@ -96,19 +86,21 @@ def load_signer(
     password file is configured (``getpass`` writes to the terminal, not stdout).
     """
     if account and account.strip():
-        path, found, reason = Path(account), False, "no keystore"
+        path, found, reason = Path(), False, ""
         try:
             path = keystore_path(account, env)
             found = path.is_file()
         except (OSError, RuntimeError) as e:  # an unsearchable directory, a name too long, an unknown ~user
-            reason = f"cannot look for a keystore ({getattr(e, 'strerror', None) or type(e).__name__})"
-        if not found:  # raised out of the except block: the OS error holds the path, so whatever was given
-            if _may_be_a_secret(account):
-                raise KeyLoadError(
-                    f"{reason} at the account given (not repeated here: it may be a key). The account is a keystore's "
-                    f"name or path; a raw key goes in ${KEY_ENV}"
-                )
-            raise KeyLoadError(f"{reason} at {path} (create one with `cast wallet new {account}`)")
+            reason = getattr(e, "strerror", None) or type(e).__name__
+        # Raised out of the except block, and neither setting's value is repeated: a key, a seed phrase or a
+        # password may have been put in the wrong one, and the OS error holds the path made of both.
+        if reason:
+            raise KeyLoadError(f"cannot look for the keystore: {reason} (the account given, or ${KEYSTORE_DIR_ENV})")
+        if not found:
+            raise KeyLoadError(
+                f"no keystore: the account given is neither a file nor a name in ${KEYSTORE_DIR_ENV} (unset: "
+                f"~/.foundry/keystores). Create one with `cast wallet new <name>`; a raw key goes in ${KEY_ENV}"
+            )
         if pw_file := declared.read(declared.KEYSTORE_PASSWORD_FILE, env):
             password, reason = None, "it names a file that is not UTF-8 text"
             try:

@@ -61,9 +61,9 @@ def test_wrong_password(keystores):
 
 
 def test_missing_keystore(keystores):
-    with pytest.raises(KeyLoadError, match="cast wallet new ghost") as e:
+    with pytest.raises(KeyLoadError, match="no keystore.*cast wallet new") as e:
         load_signer("ghost", {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
-    assert str(keystores / "ghost") in str(e.value)
+    assert KEYSTORE_DIR_ENV in str(e.value) and KEY_ENV in str(e.value)  # which settings to look at
 
 
 @pytest.mark.parametrize("doc", ["{}", "[]", '{"version": 3}', '{"version": 3, "crypto": {}}', '{"version": 2}'])
@@ -134,14 +134,17 @@ HEX = KEY[2:]
 SECRETS = [
     *(HEX, f"0x{HEX}", f" 0X{HEX} ", f"\u201c0x{HEX}\u201d", f"{HEX}ab", f"keys/{HEX}"),
     *(f"{HEX[:30]}z{HEX[31:]}", f"{HEX[:32]} {HEX[32:]}", f"{HEX[:32]}\n{HEX[32:]}", bytes.fromhex(HEX).hex(":")),
-    *("test " * 11 + "junk", HEX * 5),  # a seed phrase; longer than a file's name can be
+    *("test " * 11 + "junk", "test," * 11 + "junk", f"{HEX[:32]}/{HEX[32:]}", HEX[:40], "junk-password"),
+    HEX * 5,  # longer than a file's name can be
 ]
 
 
+@pytest.mark.parametrize("setting", ["account", "keystore dir"])
 @pytest.mark.parametrize("given", SECRETS)
-def test_a_secret_given_as_the_account_is_not_repeated(keystores, given):
-    with pytest.raises(KeyLoadError, match="not repeated here") as e:
-        load_signer(given, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
+def test_a_secret_given_as_the_account_or_keystore_directory_is_not_repeated(keystores, given, setting):
+    account, directory = (given, str(keystores)) if setting == "account" else ("deployer", given)
+    with pytest.raises(KeyLoadError, match="keystore") as e:
+        load_signer(account, {KEYSTORE_DIR_ENV: directory}, prompt=_no_prompt)
     assert given.strip() not in str(e.value) and HEX[:20] not in str(e.value) and "junk" not in str(e.value)
     assert e.value.__cause__ is None and e.value.__context__ is None
 
@@ -165,11 +168,6 @@ def test_a_password_given_as_the_password_file_is_not_repeated(keystores, passwo
     with pytest.raises(KeyLoadError, match=PASSWORD_FILE_ENV) as e:
         load_signer("deployer", env, prompt=_no_prompt)
     assert "hunter2" not in str(e.value) and e.value.__cause__ is None and e.value.__context__ is None
-
-
-def test_a_missing_keystore_named_after_its_address_is_named_in_the_error(keystores):
-    with pytest.raises(KeyLoadError, match=ADDRESS):
-        load_signer(ADDRESS, {KEYSTORE_DIR_ENV: str(keystores)}, prompt=_no_prompt)
 
 
 def test_a_typed_password_that_is_not_text_is_not_chained_to_the_error(keystores):
