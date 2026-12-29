@@ -357,8 +357,7 @@ class TrainingStore:
             r = self.load(project, identity, version)
             if r is None:
                 raise TrainingError(f"no training record for {identity} v{version}")
-            r = r.model_copy(update=fields)
-            TrainingRecord.model_validate(r.model_dump())
+            r = TrainingRecord.model_validate(r.model_dump() | fields)
             self.save(r)
             return r
 
