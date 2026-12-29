@@ -231,7 +231,7 @@ jobs:
             latest=false
           tags: |
             type=pep440,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
-            type=pep440,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
+            type=pep440,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }},enable=${{ needs.release-tag.outputs.final == 'true' }}
             type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:

@@ -21,3 +21,11 @@ def test_release_dispatch_verifies_tag_is_on_main():
     tag_step = next(s for s in steps if s.get("id") == "tag")
     assert 'git merge-base --is-ancestor "$sha" origin/main' in tag_step["run"]
 
+
+def test_prerelease_does_not_update_floating_major_minor_image_tag():
+    wf = _release_workflow()
+    steps = wf["jobs"]["publish-image"]["steps"]
+    meta = next(s for s in steps if s.get("id") == "meta")
+    tag_lines = [line.strip() for line in meta["with"]["tags"].splitlines() if line.strip()]
+    major_minor = next(line for line in tag_lines if "{{major}}.{{minor}}" in line)
+    assert "enable=${{ needs.release-tag.outputs.final == 'true' }}" in major_minor
