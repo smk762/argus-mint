@@ -138,6 +138,31 @@ def test_publish_refuses_a_changed_file_of_a_framed_card(tmp_path, template_doc,
     assert result.exit_code == 1 and "differs" in result.output
 
 
+def test_publish_refuses_a_pre_release_edited_draft(tmp_path, template_doc):
+    """A draft edited before edit stamps existed has an unstamped card.png: publish refuses it even when approved."""
+    from datetime import UTC, datetime
+
+    from .test_frames import ART, _frame
+
+    (tmp_path / "art.png").write_bytes(ART)
+    out, _ = make_draft(tmp_path, template_doc, "--image", str(tmp_path / "art.png"), "--frame", str(_frame(tmp_path)))
+    approve(out)
+    path = out / "draft.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["edits"] = [
+        {
+            "role": "owner",
+            "by": OWNER,
+            "at": datetime.now(UTC).isoformat(),
+            "fields": ["bio"],
+            "image_sha256": doc["image_sha256"],
+        }
+    ]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    result = runner.invoke(app, publish_args(out, "--dry-run"))
+    assert result.exit_code == 1 and "edit stamp" in result.output
+
+
 @pytest.mark.parametrize("bad", [["--card", "nope"], ["--price=-1"], [f"--price={2**256}"], ["--deadline", "1"]])
 def test_publish_refuses_a_bad_option_before_pinning(tmp_path, template_doc, monkeypatch, bad):
     image = tmp_path / "art.png"

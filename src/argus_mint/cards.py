@@ -25,6 +25,8 @@ import json
 import re
 import secrets
 import stat
+import struct
+import zlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +59,7 @@ from argus_mint.metadata import (
 from argus_mint.templates import RenderRequest
 
 __all__ = [
+    "EDIT_STAMP_KEY",
     "REVIEWERS",
     "AutoCheck",
     "BioRecord",
@@ -75,10 +78,14 @@ __all__ = [
     "TeaserFile",
     "TeaserRecord",
     "check_publishable",
+    "edit_stamp",
     "load_draft",
     "review",
     "save_draft",
 ]
+
+EDIT_STAMP_KEY = b"argus-mint:edit"
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 Role = Literal["moderator", "owner"]
 REVIEWERS: tuple[Role, ...] = ("moderator", "owner")  # every one of these must approve
@@ -534,12 +541,55 @@ def review(
     return draft.model_copy(update={"reviews": (*draft.reviews, decision)})
 
 
+def edit_stamp(png: bytes) -> int | None:
+    """The edit number in a card PNG's ``argus-mint:edit`` ``tEXt`` chunk, or ``None`` if absent or invalid."""
+    if not png.startswith(_PNG_SIGNATURE):
+        return None
+    pos = len(_PNG_SIGNATURE)
+    prefix = EDIT_STAMP_KEY + b"\x00"
+    found: int | None = None
+    first = True
+    while pos + 8 <= len(png):
+        length, kind = struct.unpack(">I4s", png[pos : pos + 8])
+        end = pos + 12 + length
+        if end > len(png):
+            return None
+        body = png[pos + 8 : pos + 8 + length]
+        (crc,) = struct.unpack(">I", png[pos + 8 + length : end])
+        if zlib.crc32(kind + body) != crc:
+            return None
+        if first and kind != b"IHDR":
+            return None
+        first = False
+        if kind == b"tEXt" and body.startswith(prefix):
+            raw = body[len(prefix) :]
+            if not raw.isascii() or not raw.isdigit():
+                return None
+            value = int(raw)
+            if found is not None or value < 1 or str(value).encode("ascii") != raw:
+                return None
+            found = value
+        if kind == b"IEND":
+            return found if length == 0 and end == len(png) else None
+        pos = end
+    return None
+
+
 def check_publishable(draft: CardDraft, art: bytes, image: bytes) -> None:
-    """Raise unless both reviewers approved exactly these bytes. Run before pinning or signing."""
+    """Raise unless both reviewers approved exactly these bytes. Run before pinning or signing.
+
+    An edited draft's card PNG must carry the ``argus-mint:edit`` stamp for its latest edit;
+    a draft edited before edit stamps existed is refused because its approvals may predate the edit.
+    """
     if sha256_hex(art) != draft.art_sha256:
         raise DraftError("the art file differs from the one rendered for this draft")
     if sha256_hex(image) != draft.image_sha256:
         raise DraftError("the card image differs from the one reviewed")
+    if draft.edits and edit_stamp(image) != len(draft.edits):
+        raise DraftError(
+            "this draft was edited without an edit stamp, so its approvals may not cover the edited text: "
+            "edit it again (or render a new draft) and get both approvals on the new image"
+        )
     status = draft.status
     if status == "rejected":
         raise NotApproved("the card image was rejected in review")

@@ -7,7 +7,7 @@ import json
 import os
 import socket
 import threading
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -845,6 +845,50 @@ def test_an_edit_that_changes_no_pixel_needs_new_approvals(setup, owner):
     assert _signed_review(c, draft_id, owner, stale).status_code == 401
     assert _owner_review(c, draft_id, owner).json()["awaiting"] == ["moderator"]
     assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 409
+
+
+def test_publish_refuses_a_pre_release_edited_draft_until_re_edited_and_approved(setup, owner, tmp_path):
+    """A pre-release edited draft has edits recorded but no edit stamp in card.png; the server refuses to publish
+    it even with both approvals on the old hash, until it is re-edited (stamped) and approved again."""
+    c = setup()
+    created = _create(c, owner).json()
+    draft_id, sha = created["id"], created["draft"]["image_sha256"]
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "mod", "image_sha256": sha},
+        headers=AUTH,
+    )
+    assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
+
+    # Simulate a pre-release edit to unseen text: same unstamped card.png and hash, edit recorded in draft.json.
+    draft_path = tmp_path / "drafts" / draft_id / "draft.json"
+    doc = json.loads(draft_path.read_text(encoding="utf-8"))
+    doc["edits"] = [
+        {
+            "role": "owner",
+            "by": owner.address,
+            "at": datetime.now(UTC).isoformat(),
+            "fields": ["bio"],
+            "image_sha256": sha,
+        }
+    ]
+    draft_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    refused = c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH)
+    assert refused.status_code == 409 and "edit stamp" in refused.json()["detail"]
+
+    # Re-editing stamps the new PNG and forces both approvals again, after which publish succeeds.
+    edited = _edit_as_owner(c, draft_id, owner, {"name": "Hana Re-edited"})
+    assert edited.status_code == 200, edited.text
+    new_sha = edited.json()["draft"]["image_sha256"]
+    assert new_sha != sha and edited.json()["awaiting"] == ["moderator", "owner"]
+    c.post(
+        f"/drafts/{draft_id}/review",
+        json={"role": "moderator", "approve": True, "by": "mod", "image_sha256": new_sha},
+        headers=AUTH,
+    )
+    assert _owner_review(c, draft_id, owner).json()["status"] == "approved"
+    assert c.post(f"/drafts/{draft_id}/publish", json={}, headers=AUTH).status_code == 200
 
 
 def test_editing_text_redraws_and_needs_new_approvals(setup, owner):
