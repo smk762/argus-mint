@@ -13,8 +13,15 @@ def _git_check_ignore(path: str) -> bool:
         ["git", "check-ignore", "--no-index", "-q", path],
         cwd=ROOT,
         check=False,
+        capture_output=True,
+        text=True,
     )
-    return res.returncode == 0
+    if res.returncode == 0:
+        return True
+    elif res.returncode == 1:
+        return False
+    else:
+        raise RuntimeError(f"git check-ignore failed with returncode {res.returncode}: {res.stderr.strip()}")
 
 
 def test_gitignore_covers_env_variants_and_key_files():
@@ -67,3 +74,19 @@ def test_gitignore_covers_env_variants_and_key_files():
 
     for allowed_path in (".env.example", "deploy.env.example"):
         assert not _git_check_ignore(allowed_path), f"{allowed_path} must not be ignored"
+
+
+def test_git_check_ignore_fatal_error(monkeypatch):
+    import subprocess
+
+    class DummyResult:
+        returncode = 128
+        stderr = "fatal: not a git repository"
+
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: DummyResult())
+    try:
+        _git_check_ignore("foo")
+        raised = False
+    except RuntimeError as e:
+        raised = "returncode 128" in str(e)
+    assert raised
