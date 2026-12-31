@@ -259,8 +259,24 @@ def build(
         except LibraryError as err:
             raise LibraryError(f"{err}: the template changed, so use a new directory") from err
     done = {e.id for e in manifest.entries}
-    # Only a safety rejection is final; an error is tried again.
-    manifest.failed = [f for f in manifest.failed if f["rejected"]]
+    # Only a safety rejection for the same request is final; errors and stale rejections are tried again.
+    kept_failed: list[dict[str, Any]] = []
+    for f in manifest.failed:
+        if not f["rejected"]:
+            continue
+        group_idx, f_model = f["group"], f["model"]
+        if not (0 <= group_idx < len(sets)) or f_model not in t.allowed_models():
+            continue
+        group_seed = (seed * 1000 + group_idx) % (2**32)
+        try:
+            cur = fill_for_review(t, sets[group_idx], group_seed, f_model).model_dump(
+                mode="json", exclude={"template_hash"}
+            )
+        except TemplateError:
+            continue
+        if f.get("request") == cur:
+            kept_failed.append(f)
+    manifest.failed = kept_failed
     failed = {(f["group"], f["model"]) for f in manifest.failed}
 
     def save() -> None:
@@ -279,11 +295,13 @@ def build(
             try:
                 r = render_for_review(client, t, values, group_seed, model)
             except RenderError as e:
+                req = fill_for_review(t, values, group_seed, model)
                 manifest.failed.append(
                     {
                         "group": group,
                         "model": model,
                         "variables": values,
+                        "request": req.model_dump(mode="json", exclude={"template_hash"}),
                         "error": str(e),
                         "rejected": isinstance(e, RenderFailed),
                     }

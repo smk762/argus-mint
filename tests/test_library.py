@@ -146,6 +146,23 @@ def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tm
     assert r.calls == [] and len(refused.manifest.failed) == 4  # a safety rejection is final
 
 
+def test_resumed_build_retries_stale_rejections_after_draft_template_edit(tmp_path, tdoc):
+    draft_t = Template.model_validate({**tdoc, "status": "draft", "approved_by": None, "approved_at": None})
+    build(
+        SimpleNamespace(generate=lambda req: GenResult.safety_rejected("deleted")),
+        draft_t,
+        tmp_path / "lib",
+        count=2,
+        seed=1,
+    )
+    edited = Template.model_validate(
+        {**tdoc, "status": "draft", "approved_by": None, "approved_at": None, "negative": "edited negative"}
+    )
+    r = Renderer()
+    lib = build(r, edited, tmp_path / "lib", count=2, seed=1)
+    assert len(r.calls) == 4 and len(lib.entries) == 4 and lib.manifest.failed == []
+
+
 def test_entries_must_be_what_the_approved_template_renders(tmp_path, tdoc):
     draft_t = Template.model_validate({**tdoc, "status": "draft", "approved_by": None, "approved_at": None})
     lib = build(Renderer(), draft_t, tmp_path / "lib", count=2, seed=1)
