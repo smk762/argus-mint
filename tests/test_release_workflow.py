@@ -29,3 +29,10 @@ def test_prerelease_does_not_update_floating_major_minor_image_tag():
     tag_lines = [line.strip() for line in meta["with"]["tags"].splitlines() if line.strip()]
     major_minor = next(line for line in tag_lines if "{{major}}.{{minor}}" in line)
     assert "enable=${{ needs.release-tag.outputs.final == 'true' }}" in major_minor
+
+
+def test_publish_image_checks_out_verified_sha():
+    wf = _release_workflow()
+    steps = wf["jobs"]["publish-image"]["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout.get("with", {}).get("ref") == "${{ needs.release-tag.outputs.sha }}"
