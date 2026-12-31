@@ -22,7 +22,7 @@ import httpx
 import structlog
 import typer
 import typer.core
-from argus_cortex.fs import write_atomic
+from argus_cortex.fs import PathRefused, safe_join, write_atomic
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import PeerRefused, peer_url
 from argus_cortex.settings import apply as apply_suite_file
@@ -938,8 +938,10 @@ def teasers_pose(
         )  # fmt: skip
     except (OSError, ValueError, ProjectError) as e:  # ValidationError and JSONDecodeError are ValueErrors
         raise _fail(f"no pose was written: {e}") from e
-    # Pose holds id to ID_PATTERN.
-    out = project_dir / "poses" / f"{pose.id}-v{pose.version}.json"  # nosemgrep: inter-path-join
+    try:
+        out = safe_join(project_dir, f"poses/{pose.id}-v{pose.version}.json")
+    except PathRefused as e:
+        raise _fail(f"no pose was written: {e}") from e
     if out.exists():
         raise _fail(f"{out} exists: a pose file never changes once written; give it a new --version")
     out.parent.mkdir(exist_ok=True)

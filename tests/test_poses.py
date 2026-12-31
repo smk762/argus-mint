@@ -612,3 +612,38 @@ def test_cli_writes_a_draft_pose_that_loads_and_never_overwrites_one(tmp_path) -
     assert runner.invoke(app, [*args[:5], "next", "--entry", "zz", "--description", "x"]).exit_code == 1
     assert not (root / "poses" / "next-v1.json").exists()
     assert runner.invoke(app, [*args, "--version", "2"]).exit_code == 0
+
+
+def test_cli_teasers_pose_refuses_symlink_escaping_project_dir(tmp_path) -> None:
+    import shutil
+
+    from typer.testing import CliRunner
+
+    from argus_mint.cli import app
+
+    runner = CliRunner()
+    root = tmp_path / PID
+    shutil.copytree(REPO / "projects" / PID, root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    poses_dir = root / "poses"
+    if poses_dir.exists():
+        shutil.rmtree(poses_dir)
+    poses_dir.symlink_to(outside)
+    library = tmp_path / "poses.library.json"
+    library.write_text(json.dumps(LIBRARY))
+    args = [
+        "teasers",
+        "pose",
+        str(library),
+        str(root),
+        "--id",
+        "arm-raised",
+        "--entry",
+        "b2",
+        "--description",
+        "standing, one arm raised",
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert list(outside.iterdir()) == []
