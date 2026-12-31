@@ -216,3 +216,32 @@ def test_edit_stamp_validation(tmp_path, template_doc):
     d_unstamped = approve_both(draft.model_copy(update={"edits": (e2,)}))
     with pytest.raises(DraftError, match="edit stamp"):
         check_publishable(d_unstamped, art, plain)
+
+
+def test_edit_stamp_rejects_oversized_digits(tmp_path, template_doc):
+    import struct
+    import zlib
+
+    from argus_cortex.hashing import sha256_hex
+
+    from argus_mint.cards import EDIT_STAMP_KEY, Edit, check_publishable, edit_stamp, review
+    from tests.test_frames import ART, _frame
+
+    (tmp_path / "art.png").write_bytes(ART)
+    out, _ = make_draft(tmp_path, template_doc, "--image", str(tmp_path / "art.png"), "--frame", str(_frame(tmp_path)))
+    draft, art, plain = load_draft(out)
+
+    chunk = b"tEXt" + EDIT_STAMP_KEY + b"\x00" + (b"1" * 5000)
+    end = struct.pack(">I4s", 0, b"IEND")
+    at = len(plain) - len(end) - 4
+    oversized = (
+        plain[:at] + struct.pack(">I", len(chunk) - 4) + chunk + struct.pack(">I", zlib.crc32(chunk)) + plain[at:]
+    )
+    assert edit_stamp(oversized) is None
+
+    edit = Edit(role="owner", by="owner", at=datetime.now(UTC), fields=("bio",), image_sha256=sha256_hex(oversized))
+    d = draft.model_copy(update={"image_sha256": sha256_hex(oversized), "edits": (edit,)})
+    d = review(d, role="moderator", approve=True, by="mod")
+    d = review(d, role="owner", approve=True, by="owner")
+    with pytest.raises(DraftError, match="edit stamp"):
+        check_publishable(d, art, oversized)

@@ -563,7 +563,7 @@ def edit_stamp(png: bytes) -> int | None:
         first = False
         if kind == b"tEXt" and body.startswith(prefix):
             raw = body[len(prefix) :]
-            if not raw.isascii() or not raw.isdigit():
+            if len(raw) > 20 or not raw.isascii() or not raw.isdigit():
                 return None
             value = int(raw)
             if found is not None or value < 1 or str(value).encode("ascii") != raw:
