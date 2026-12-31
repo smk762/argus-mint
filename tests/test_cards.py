@@ -152,3 +152,67 @@ def test_draft_lock_acquires_lock_before_draft_file_exists(tmp_path):
         assert (d / LOCK_FILE).is_file()
         with open(d / LOCK_FILE, "a") as probe, pytest.raises(BlockingIOError):
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_edit_stamp_validation(tmp_path, template_doc):
+    import struct
+    import zlib
+
+    from argus_cortex.hashing import sha256_hex
+
+    from argus_mint.cards import EDIT_STAMP_KEY, Edit, check_publishable, edit_stamp, review
+    from argus_mint.workflow import stamp_edit
+    from tests.test_frames import ART, _frame
+
+    (tmp_path / "art.png").write_bytes(ART)
+    out, _ = make_draft(tmp_path, template_doc, "--image", str(tmp_path / "art.png"), "--frame", str(_frame(tmp_path)))
+    draft, art, plain = load_draft(out)
+    assert edit_stamp(plain) is None
+    assert edit_stamp(b"not a png") is None
+
+    def approve_both(d):
+        d = review(d, role="moderator", approve=True, by="mod")
+        return review(d, role="owner", approve=True, by="owner")
+
+    # Unedited draft needs no stamp.
+    check_publishable(approve_both(draft), art, plain)
+
+    # Edited draft with matching stamp passes.
+    stamped1 = stamp_edit(plain, 1)
+    assert edit_stamp(stamped1) == 1
+    e1 = Edit(role="owner", by="owner", at=datetime.now(UTC), fields=("bio",), image_sha256=sha256_hex(stamped1))
+    d1 = approve_both(draft.model_copy(update={"image_sha256": sha256_hex(stamped1), "edits": (e1,)}))
+    check_publishable(d1, art, stamped1)
+
+    # Edited draft with wrong stamp number, duplicate stamp, corrupt CRC, or trailing data is refused.
+    stamped2 = stamp_edit(plain, 2)
+    e2 = Edit(role="owner", by="owner", at=datetime.now(UTC), fields=("bio",), image_sha256=sha256_hex(stamped2))
+    d_mismatch = approve_both(draft.model_copy(update={"image_sha256": sha256_hex(stamped2), "edits": (e1,)}))
+    with pytest.raises(DraftError, match="edit stamp"):
+        check_publishable(d_mismatch, art, stamped2)
+
+    dup = stamp_edit(stamped1, 1)
+    assert edit_stamp(dup) is None
+
+    assert edit_stamp(stamped1 + b"\x00") is None
+
+    prefix = b"tEXt" + EDIT_STAMP_KEY + b"\x00" + b"01"
+    end = struct.pack(">I4s", 0, b"IEND")
+    at = len(plain) - len(end) - 4
+    leading_zero = (
+        plain[:at] + struct.pack(">I", len(prefix) - 4) + prefix + struct.pack(">I", zlib.crc32(prefix)) + plain[at:]
+    )
+    assert edit_stamp(leading_zero) is None
+
+    corrupt_crc = (
+        plain[:at]
+        + struct.pack(">I", len(prefix) - 4)
+        + prefix
+        + struct.pack(">I", (zlib.crc32(prefix) ^ 1))
+        + plain[at:]
+    )
+    assert edit_stamp(corrupt_crc) is None
+
+    d_unstamped = approve_both(draft.model_copy(update={"edits": (e2,)}))
+    with pytest.raises(DraftError, match="edit stamp"):
+        check_publishable(d_unstamped, art, plain)

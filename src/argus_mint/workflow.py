@@ -20,7 +20,7 @@ from eth_account.signers.local import LocalAccount
 import argus_mint
 from argus_mint._codec import hex0x, to_address
 from argus_mint.bios import Bio, BioError, BioFailed, BioTemplate, TextGuard, Writer, write_bio
-from argus_mint.cards import BioRecord, CardDraft, DraftError, Edit, check_publishable
+from argus_mint.cards import EDIT_STAMP_KEY, BioRecord, CardDraft, DraftError, Edit, check_publishable
 from argus_mint.frames import FrameError, LoadedFrame, check_style, compose, require_approved
 from argus_mint.library import LibraryEntry, LibraryError, check_entry
 from argus_mint.metadata import CardStyle, card_metadata, content_hash
@@ -417,7 +417,7 @@ def stamp_edit(png: bytes, number: int) -> bytes:
     at = len(png) - len(end) - 4
     if png[at:-4] != end:
         raise ValueError("not a PNG that ends in IEND")
-    body = b"tEXt" + b"argus-mint:edit\x00" + str(number).encode("ascii")
+    body = b"tEXt" + EDIT_STAMP_KEY + b"\x00" + str(number).encode("ascii")
     return png[:at] + struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body)) + png[at:]
 
 
