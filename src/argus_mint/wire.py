@@ -485,10 +485,15 @@ class FramePreviewRequest(_Wire):
 
 
 class CatalogueDecision(_Wire):
-    """POST /{templates,frames,bios}/{id}/{version}/review (moderator token)."""
+    """POST /{templates,frames,bios}/{id}/{version}/review and project file review (moderator token).
+
+    ``hash`` is the file's hash as the reviewer saw it (``0x`` + 64 lowercase hex digits); when
+    given, the decision is refused (409) if the file's hash no longer matches under the lock.
+    """
 
     decision: Literal["approve", "retire"]
     by: str = Field(min_length=1, max_length=128)
+    hash: str | None = Field(default=None, pattern=r"^0x[0-9a-f]{64}$")
 
 
 class TemplateCheck(_Wire):

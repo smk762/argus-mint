@@ -1178,7 +1178,7 @@
     },
     "CatalogueDecision": {
       "additionalProperties": false,
-      "description": "POST /{templates,frames,bios}/{id}/{version}/review (moderator token).",
+      "description": "POST /{templates,frames,bios}/{id}/{version}/review and project file review (moderator token).\n\n``hash`` is the file's hash as the reviewer saw it (``0x`` + 64 lowercase hex digits); when\ngiven, the decision is refused (409) if the file's hash no longer matches under the lock.",
       "properties": {
         "by": {
           "maxLength": 128,
@@ -1193,6 +1193,19 @@
           ],
           "title": "Decision",
           "type": "string"
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "pattern": "^0x[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
         }
       },
       "required": [

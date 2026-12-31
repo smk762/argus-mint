@@ -417,6 +417,8 @@ def add_project_routes(
         checked = obj.hash()  # what the checks below judge; the decision is recorded only for this content
         if not os.access(path, os.W_OK):
             raise HTTPException(503, f"{path.relative_to(projects_dir)} is not writable on this server")
+        if body.hash is not None and hex0x(checked) != body.hash:
+            raise HTTPException(409, f"{kind} {item_id} v{version} changed since it was shown; review it again")
         if body.decision == "approve":
             hits = spoilers.hits(*file_strings(_doc(obj)))
             if hits:
@@ -463,6 +465,15 @@ def add_project_routes(
             new = judge(missing, policy)
             if new:  # keep them in the file, whatever they say, so the next look needn't ask again
                 with lock:
+                    if body.hash is not None:
+                        try:
+                            cur = KINDS[kind].loader(path).hash()
+                        except (ProjectError, OSError):
+                            cur = None
+                        if cur is None or hex0x(cur) != body.hash:
+                            raise HTTPException(
+                                409, f"{kind} {item_id} v{version} changed since it was shown; review it again"
+                            )
                     try:
                         record_guard(path, [v.model_dump(mode="json") for v in merged(obj, new, policy)],
                                      validate=KINDS[kind].loader)  # fmt: skip
@@ -478,6 +489,8 @@ def add_project_routes(
                 now = KINDS[kind].loader(path).hash()
             except (ProjectError, OSError):
                 now = None
+            if body.hash is not None and (now is None or hex0x(now) != body.hash):
+                raise HTTPException(409, f"{kind} {item_id} v{version} changed since it was shown; review it again")
             if body.decision == "approve" and now != checked:
                 raise HTTPException(409, f"{kind} {item_id} v{version} changed while it was checked; review it again")
             try:
