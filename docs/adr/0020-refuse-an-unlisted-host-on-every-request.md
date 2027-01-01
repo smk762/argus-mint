@@ -32,9 +32,10 @@ names. argus-assay's proxy reaches mint at `mint:8108`, and mint had no setting 
 
 ## Decision
 
-`create_app` adds `HostGuard` with the configured trusted hosts and `OWN_HOSTS`. The two built-in names are trusted
-for the `Host` check only, not by `cross_site_refuse`. Mint gains `ARGUS_MINT_TRUSTED_HOSTS`, which
-`cross_site_refuse` reads too: a page mint serves itself under a listed name may now write.
+`create_app` adds `HostGuard` with the configured `ARGUS_MINT_TRUSTED_HOSTS` and `OWN_HOSTS`. Both are trusted for
+the `Host` check only, not by `cross_site_refuse`. Cross-site write trust is kept separate in `ARGUS_MINT_WRITE_HOSTS`,
+which `cross_site_refuse` reads: a page mint serves itself under a name in `ARGUS_MINT_TRUSTED_HOSTS` still cannot
+write unless that name is also in `ARGUS_MINT_WRITE_HOSTS`.
 
 ## Consequences
 
