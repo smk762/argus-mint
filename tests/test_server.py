@@ -1598,13 +1598,13 @@ _READS = ("/health", "/drafts", "/drafts/x", "/templates", "/frames", "/posts/re
 def test_a_rebound_host_reads_nothing(setup) -> None:
     """A page on a DNS name rebound to mint carries that name as Host: every read is refused, not only writes."""
     client = setup(cors_origins=("http://localhost:3000",), trusted_hosts=("listed.example",))
-    for host in ("evil.example:8108", "mint.evil.example", ""):
+    for host in ("evil.example:8108", "mint.evil.example", "mint", "argus-mint:1", ""):
         for path in _READS:
             resp = client.get(path, headers={"Host": host, "Origin": "http://localhost:3000"})
             assert (resp.status_code, resp.json()) == (403, {"detail": "untrusted Host"}), (host, path)
             # CORS stays outermost, so a UI can read why it was refused.
             assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
-    for host in ("127.0.0.1:1", "[::1]:1", "localhost", "mint", "argus-mint:1", "listed.example"):
+    for host in ("127.0.0.1:1", "[::1]:1", "localhost", "listed.example"):
         assert client.get("/health", headers={"Host": host}).status_code == 200, host
 
 
