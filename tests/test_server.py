@@ -1590,3 +1590,37 @@ def test_drafts_are_listed_newest_first_whichever_was_reviewed_last(setup, owner
         == 200
     )
     assert [d["id"] for d in c.get("/drafts").json()["items"]] == [second, first]
+
+
+_READS = ("/health", "/drafts", "/drafts/x", "/templates", "/frames", "/posts/ready", "/openapi.json")
+
+
+def test_a_rebound_host_reads_nothing(setup) -> None:
+    """A page on a DNS name rebound to mint carries that name as Host: every read is refused, not only writes."""
+    client = setup(cors_origins=("http://localhost:3000",), trusted_hosts=("listed.example",))
+    for host in ("evil.example:8108", "mint.evil.example", ""):
+        for path in _READS:
+            resp = client.get(path, headers={"Host": host, "Origin": "http://localhost:3000"})
+            assert (resp.status_code, resp.json()) == (403, {"detail": "untrusted Host"}), (host, path)
+            # CORS stays outermost, so a UI can read why it was refused.
+            assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
+    for host in ("127.0.0.1:1", "[::1]:1", "localhost", "mint", "argus-mint:1", "listed.example"):
+        assert client.get("/health", headers={"Host": host}).status_code == 200, host
+
+
+def test_a_page_mint_serves_writes_under_a_listed_name_only(setup):
+    def write(host):
+        headers = AUTH | {"Host": host, "Origin": f"http://{host}"}
+        return setup(trusted_hosts=("listed.example",)).post("/drafts", json={}, headers=headers).status_code
+
+    assert write("listed.example:8108") == 422  # past the guards: the empty body is what is wrong
+    assert write("mint:8108") == write("argus-mint:8108") == 403
+
+
+def test_trusted_hosts_from_env():
+    def read(value):
+        return Settings.from_env({"ARGUS_MINT_TRUSTED_HOSTS": value, "ARGUS_MINT_CORS_ORIGINS": value})
+
+    assert read("mint.example.org, mint.lan").trusted_hosts == ("mint.example.org", "mint.lan")
+    for empty in ("", ",", " , "):
+        assert (read(empty).trusted_hosts, read(empty).cors_origins) == ((), Settings().cors_origins)

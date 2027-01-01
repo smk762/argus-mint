@@ -45,7 +45,7 @@ from argus_cortex.auth import check_bearer
 from argus_cortex.fs import is_safe_name, write_atomic
 from argus_cortex.hashing import sha256_hex
 from argus_cortex.peers import peer_url
-from argus_cortex.server import FALSY, TRUTHY, WriteGuard, constant_refuse, cross_site_refuse
+from argus_cortex.server import FALSY, TRUTHY, HostGuard, WriteGuard, constant_refuse, cross_site_refuse
 from argus_cortex.service import install_health
 from argus_cortex.settings import Setting
 from argus_cortex.worker import SerialWorker
@@ -162,6 +162,7 @@ class Settings:
     siwe_domain: str = ""  # the UI's host[:port], as the owner's wallet shows it
     siwe_uri: str = ""  # default https://<siwe_domain>
     cors_origins: tuple[str, ...] = LOCAL_ORIGINS
+    trusted_hosts: tuple[str, ...] = ()  # names (no port) mint is reached by, besides an IP, localhost and OWN_HOSTS
     read_only: bool = False
     auto_moderate: bool = False  # the platform's checks stand in for the moderator when they all pass
     blocklist: Path | None = None  # extra word-filter terms, one per line
@@ -207,12 +208,11 @@ class Settings:
             "bool": flag,
             "Path": lambda setting: Path(get(setting)),
             "Path | None": lambda setting: Path(get(setting)),
-            "tuple[str, ...]": lambda setting: (
-                tuple(o.strip() for o in get(setting).split(",") if o.strip()) or LOCAL_ORIGINS
-            ),
+            "tuple[str, ...]": lambda setting: tuple(o.strip() for o in get(setting).split(",") if o.strip()),
         }
         own = {f: getattr(declared, f.name.upper()) for f in fields(cls)}
         given = {f.name: read[f.type](setting) for f, setting in own.items() if get(setting)}
+        given = {name: value for name, value in given.items() if value != ()}  # a list of nothing (",") is unset too
         peers = {f"{name}_url": peer(name) for name in ("darkroom", "curator", "lens", "forge", "proof")}
         return cls(**given | peers)
 
@@ -273,6 +273,12 @@ def _resources(draft_id: str, image_sha256: str, purpose: str) -> tuple[str, ...
 def _edit_hash(edit: TextEdit) -> str:
     """What an owner's signature on a text edit commits to: exactly these changes."""
     return sha256_hex(canonical(edit.model_dump(mode="json")))
+
+
+# The names the suite's own containers reach mint by: its ``argus.peer`` name and its compose service name. No public
+# DNS record can hold a single-label name, so a rebound page can't carry one. Trusted for the Host check only: a page
+# served from one of them still can't write unless ARGUS_MINT_TRUSTED_HOSTS lists it.
+OWN_HOSTS = ("mint", "argus-mint")
 
 
 def create_app(
@@ -386,9 +392,11 @@ def create_app(
 
     app = FastAPI(title="argus-mint", version=argus_mint.__version__, lifespan=lifespan)
     named = list(cfg.cors_origins)
-    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named))
+    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named, cfg.trusted_hosts))
     if cfg.read_only:
         app.add_middleware(WriteGuard, refuse=constant_refuse(READ_ONLY_REFUSAL))
+    # Reads too: a page on a DNS name rebound to this machine could otherwise read drafts that aren't released yet.
+    app.add_middleware(HostGuard, trusted_hosts=(*cfg.trusted_hosts, *OWN_HOSTS))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=named,

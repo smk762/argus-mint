@@ -15,6 +15,8 @@ The request and response shapes are pinned in [schema/mint-wire.schema.json](htt
 
 Writes from a browser origin the server wasn't told about (`ARGUS_MINT_CORS_ORIGINS`) are refused, and with `ARGUS_MINT_READ_ONLY` every write is. Server-to-server calls send no `Origin` and are allowed.
 
+Every request, reads and `/health` included, is a `403` `{"detail": "untrusted Host"}` unless its `Host` is an IP address, `localhost`, `mint`, `argus-mint` or a name in `ARGUS_MINT_TRUSTED_HOSTS` (comma-separated, no port). Otherwise a web page could point its own domain name at mint (DNS rebinding) and read unreleased drafts ([ADR-0020](adr/0020-refuse-an-unlisted-host-on-every-request.md)).
+
 ## Errors
 
 Errors are JSON `{"detail": …}`. `detail` is usually a sentence; a failed render or bio is an object with the attempts.
