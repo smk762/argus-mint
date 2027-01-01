@@ -84,6 +84,14 @@ CORS_ORIGINS = _mint(
     default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:3108,http://127.0.0.1:3108",
     section=_ACCESS,
 )
+TRUSTED_HOSTS = _mint(
+    "TRUSTED_HOSTS",
+    "Host names (no port) this server is reached by, comma-separated. A request under any other name is a 403, reads\n"
+    "included (DNS-rebinding guard). An IP, localhost, mint and argus-mint need no entry. A page served from mint\n"
+    "itself (/docs) may write under a name only when it is listed.",
+    example="mint.example.org",
+    section=_ACCESS,
+)
 READ_ONLY = _mint(
     "READ_ONLY",
     "1 refuses every write. 1/0, true/false, yes/no or on/off; anything else stops startup.",

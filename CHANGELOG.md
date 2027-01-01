@@ -17,6 +17,11 @@ All notable changes to this project are documented here. Versions come from git 
 
 ### Security
 
+- **Breaking:** every request, `GET` and `/health` included, is refused with `403` `untrusted Host` unless its `Host`
+  is an IP address, `localhost`, `mint`, `argus-mint` or a name in `ARGUS_MINT_TRUSTED_HOSTS`, a new setting. A web
+  page that pointed its own domain name at mint (DNS rebinding) could read drafts that aren't released yet, with their
+  images. **Migration:** if a browser, proxy, probe or another service reaches mint by any other name (a machine name,
+  `host.docker.internal`, a generated container name), add that name to `ARGUS_MINT_TRUSTED_HOSTS`.
 - **Every owner edit needs both approvals again, even one that changes no pixel.** An edit to text that isn't visible
   on the card (the cut-off end of a long bio) drew the same image, so the moderator's approval still counted and the
   new text could be published unseen. An edited card's PNG now holds the edit's number, so its sha256 always changes.

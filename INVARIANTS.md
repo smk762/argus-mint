@@ -73,3 +73,4 @@ in CLAUDE.md's "Must never happen (gaps)" until one does. Tests are in `tests/`;
 | A setting that holds a key or token is declared without `secret`, or argus-mint reads a variable it doesn't declare | `test_declared::test_what_holds_a_credential_is_secret`, `::test_only_declared_settings_are_read` |
 | Real teaser projects are committed to the repo | `must_never::test_only_example_teasers_is_tracked_under_projects` (only `projects/example-teasers/` is tracked under `projects/`) |
 | argus-mint names game concepts in its code or contracts | `must_never::test_no_game_words_in_src_or_contract_identifiers` (identifiers in `src/` and `contracts/src/`) |
+| A request, reads included, answered under a `Host` nobody listed (DNS rebinding), or the suite's own names, `mint` and `argus-mint`, refused (ADR-0020) | `test_server::test_a_rebound_host_reads_nothing` |
