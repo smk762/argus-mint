@@ -87,7 +87,7 @@ CORS_ORIGINS = _mint(
 TRUSTED_HOSTS = _mint(
     "TRUSTED_HOSTS",
     "Host names (no port) this server is reached by, comma-separated. A request under any other name is a 403, reads\n"
-    "included (DNS-rebinding guard). An IP, localhost, mint and argus-mint need no entry.",
+    "included (DNS-rebinding guard). An IP and localhost need no entry.",
     example="mint.example.org",
     section=_ACCESS,
 )

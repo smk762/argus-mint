@@ -162,7 +162,7 @@ class Settings:
     siwe_domain: str = ""  # the UI's host[:port], as the owner's wallet shows it
     siwe_uri: str = ""  # default https://<siwe_domain>
     cors_origins: tuple[str, ...] = LOCAL_ORIGINS
-    trusted_hosts: tuple[str, ...] = ()  # names (no port) mint is reached by, besides an IP, localhost and OWN_HOSTS
+    trusted_hosts: tuple[str, ...] = ()  # names (no port) mint is reached by, besides an IP and localhost
     write_hosts: tuple[str, ...] = ()  # names (no port) whose served pages may write; separate from trusted_hosts
     read_only: bool = False
     auto_moderate: bool = False  # the platform's checks stand in for the moderator when they all pass
@@ -274,12 +274,6 @@ def _resources(draft_id: str, image_sha256: str, purpose: str) -> tuple[str, ...
 def _edit_hash(edit: TextEdit) -> str:
     """What an owner's signature on a text edit commits to: exactly these changes."""
     return sha256_hex(canonical(edit.model_dump(mode="json")))
-
-
-# The names the suite's own containers reach mint by: its ``argus.peer`` name and its compose service name. No public
-# DNS record can hold a single-label name, so a rebound page can't carry one. Trusted for the Host check only: a page
-# served from one of them still can't write unless ARGUS_MINT_WRITE_HOSTS lists it.
-OWN_HOSTS = ("mint", "argus-mint")
 
 
 def create_app(
@@ -397,7 +391,7 @@ def create_app(
     if cfg.read_only:
         app.add_middleware(WriteGuard, refuse=constant_refuse(READ_ONLY_REFUSAL))
     # Reads too: a page on a DNS name rebound to this machine could otherwise read drafts that aren't released yet.
-    app.add_middleware(HostGuard, trusted_hosts=(*cfg.trusted_hosts, *OWN_HOSTS))
+    app.add_middleware(HostGuard, trusted_hosts=cfg.trusted_hosts)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=named,

@@ -25,24 +25,25 @@ names. argus-assay's proxy reaches mint at `mint:8108`, and mint had no setting 
 
 ## Considered options
 
-1. **`HostGuard`, trusting `ARGUS_MINT_TRUSTED_HOSTS` plus `mint` and `argus-mint`.** Chosen; argus-puppet does the
-   same (its ADR-0014).
-2. **`HostGuard` with the listed names only.** Rejected: argus-assay's proxy would get `403` until mint was
-   configured.
+1. **`HostGuard`, trusting `ARGUS_MINT_TRUSTED_HOSTS` plus `mint` and `argus-mint`.** Rejected: a local resolver,
+   hosts file, or search-domain suffix can answer for single-label names, so built-in service names are a convenience
+   only and are not a DNS-rebinding defence.
+2. **`HostGuard` with the listed names only.** Chosen: callers using `mint` or `argus-mint` must list them explicitly
+   in `ARGUS_MINT_TRUSTED_HOSTS`.
 
 ## Decision
 
-`create_app` adds `HostGuard` with the configured `ARGUS_MINT_TRUSTED_HOSTS` and `OWN_HOSTS`. Both are trusted for
-the `Host` check only, not by `cross_site_refuse`. Cross-site write trust is kept separate in `ARGUS_MINT_WRITE_HOSTS`,
-which `cross_site_refuse` reads: a page mint serves itself under a name in `ARGUS_MINT_TRUSTED_HOSTS` still cannot
-write unless that name is also in `ARGUS_MINT_WRITE_HOSTS`.
+`create_app` adds `HostGuard` with the configured `ARGUS_MINT_TRUSTED_HOSTS` only (alongside `HostGuard`'s own IP and
+`localhost` allowance). Built-in service names (`mint`, `argus-mint`) are not trusted on the `Host` check or by
+`cross_site_refuse`. Cross-site write trust is kept separate in `ARGUS_MINT_WRITE_HOSTS`, which `cross_site_refuse`
+reads: a page mint serves itself under a name in `ARGUS_MINT_TRUSTED_HOSTS` still cannot write unless that name is also
+in `ARGUS_MINT_WRITE_HOSTS`.
 
 ## Consequences
 
-- Good: a rebound public name reads nothing. A single-label name has no public DNS record to rebind.
-- Bad: a caller that uses another name (a machine name, a proxy's name, `host.docker.internal`, a generated container
-  name) gets `403` until it is listed. The release note says so.
-- Bad: a local resolver can answer for `mint` or `argus-mint`, and both are trusted outside a container network too.
+- Good: a rebound public name or a locally resolved `mint` / `argus-mint` name reads nothing.
+- Bad: a caller that uses a service name (`mint`, `argus-mint`), a machine name, a proxy's name, `host.docker.internal`,
+  or a generated container name gets `403` until it is listed in `ARGUS_MINT_TRUSTED_HOSTS`. The release note says so.
 
 ## When to revisit
 
