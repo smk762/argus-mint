@@ -266,7 +266,7 @@ def add_project_routes(
                 except ProjectError:
                     log.warning("project_invalid", project=d.name)
                     continue
-                if not moderator and p.status == "draft":
+                if not moderator and (p.status == "draft" or spoilers.hits(*file_strings(_doc(p)))):
                     continue
                 out.append(ProjectSummary(id=d.name, title=p.title, status=p.status))
         return ProjectList(projects=out)
@@ -300,7 +300,7 @@ def add_project_routes(
         visible: list[tuple[str, Any]] = []
         for kind in KINDS:
             for obj, path in table(b, kind).values():
-                if not moderator and obj.status == "draft":
+                if not moderator and (obj.status == "draft" or spoilers.hits(*file_strings(_doc(obj)))):
                     continue
                 item = project_file(b, kind, obj, path)
                 if not moderator:
