@@ -116,7 +116,9 @@ Posting ([projects.md](projects.md#posting)):
 
 See [drafts.md](drafts.md) and [review.md](review.md).
 
-The four reads need no token, for every status: a card's owner has no token and must see the image they are asked to approve ([ADR-0016](https://github.com/smk762/argus-mint/blob/dev/docs/adr/0016-drafts-and-their-images-are-readable-without-a-token.md)). Anyone who can reach the server can see drafts that aren't approved yet, so limit who can reach it if they must stay private.
+The four reads need no token, for every status: a card's owner has no token and must see the image they are asked to approve ([ADR-0016](https://github.com/smk762/argus-mint/blob/dev/docs/adr/0016-drafts-and-their-images-are-readable-without-a-token.md)). `GET /drafts` lists every draft as well, so anyone who can reach the server can find and read all of them, the pending and rejected ones included, without knowing an id. The CORS, `Host` and write checks don't stop another program, a proxy or a container on the same Docker network from reading them.
+
+**Never expose mint beyond localhost without access control in front of it**: a reverse proxy or tunnel that decides who gets through, or a VPN. Mint has no setting that closes these reads. [deploy.md](deploy.md#9-behind-a-public-hostname-optional) has the steps.
 
 | Endpoint | Auth | |
 |---|---|---|
