@@ -32,6 +32,7 @@ import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -762,10 +763,30 @@ def create_app(
             store.save(draft_id, moderate_automatically(made.draft, made.image), made.art, made.image)
         return detail(draft_id)
 
+    def _origin_authority(origin: str) -> str:
+        """The host[:port] of an Origin header (lowercased, default port stripped), or '' if malformed."""
+        try:
+            u = urllib.parse.urlsplit(origin)
+        except ValueError:
+            return ""
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+            return ""
+        host = u.hostname.lower()
+        if ":" in host:
+            host = f"[{host}]"
+        port = u.port
+        if port is None or (u.scheme == "http" and port == 80) or (u.scheme == "https" and port == 443):
+            return host
+        return f"{host}:{port}"
+
     @app.post("/drafts/{draft_id}/challenge")
-    def post_challenge(draft_id: str, body: ChallengeRequest) -> Challenge:
+    def post_challenge(
+        draft_id: str, body: ChallengeRequest, origin: Annotated[str | None, Header()] = None
+    ) -> Challenge:
         if not cfg.siwe_domain:
             raise HTTPException(503, "owner review is off: no SIWE domain is configured (ARGUS_MINT_SIWE_DOMAIN)")
+        if origin is not None and _origin_authority(origin) != cfg.siwe_domain.lower():
+            raise HTTPException(403, "owner challenge origin must match ARGUS_MINT_SIWE_DOMAIN")
         d = detail(draft_id)
         if body.action == "edit":
             if body.edit is None:
