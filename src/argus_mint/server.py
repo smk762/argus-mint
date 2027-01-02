@@ -968,6 +968,8 @@ def create_app(
             obj, path = pick(load_kind(kind), item_id, version, kind)
             if not os.access(path, os.W_OK):
                 raise HTTPException(503, f"{rel(kind, path)} is not writable on this server")
+            if body.hash is not None and hex0x(obj.hash()) != body.hash:
+                raise HTTPException(409, f"{kind} {item_id} v{version} changed since it was shown; review it again")
             _root, loader, error = kinds[kind]
             text = path.read_text(encoding="utf-8", errors="replace")
             # A project's frame is held while a spoiler rule matches its file: any string or comment in it.
@@ -983,7 +985,10 @@ def create_app(
             with lock:
                 try:
                     # Decide only on what was checked: the hash (a frame's overlay too), and the text with its comments.
-                    if loader(path).hash() != obj.hash() or path.read_text(encoding="utf-8", errors="replace") != text:
+                    now = loader(path)
+                    if body.hash is not None and hex0x(now.hash()) != body.hash:
+                        raise CatalogueError(f"{kind} {item_id} v{version} changed since it was shown; review it again")
+                    if now.hash() != obj.hash() or path.read_text(encoding="utf-8", errors="replace") != text:
                         raise CatalogueError("the file changed while it was checked; review it again")
                     record_decision(path, body.decision, by=body.by, today=datetime.now(UTC).date(), validate=loader)
                 except (CatalogueError, error) as e:
