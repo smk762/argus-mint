@@ -27,6 +27,9 @@ do hide drafts from a caller without the moderator token, so an audit asked whet
 1. **Leave draft reads open.** Chosen.
 2. **Put unapproved drafts and their images behind the moderator token.** Rejected: an owner could no longer see the
    card they are asked to approve. It would first need a way for owners to sign in to read.
+3. **Leave reads by id open, and list unapproved drafts only for the moderator token.** Rejected on 2027-01-02: ids are
+   random, so an owner with a link could still read their draft, but argus-assay's review queue loads the list without
+   a token and would lose its pending and rejected drafts. docs/api.md says to put access control in front instead.
 
 ## Decision
 
@@ -53,4 +56,5 @@ If owners get a way to sign in for reads, or if unapproved teasers must stay pri
 ## Sources
 
 - The owner's decision of 2026-12-25, on audit pack `pack-argus-mint-65672a9b3a`; this change's PR.
+- The owner's decision of 2027-01-02 on option 3, on audit pack `pack-argus-mint-02ab41fad8`.
 - docs/api.md "Auth" and "Drafts"; ADR-0012; smk762/argus-assay#128.
