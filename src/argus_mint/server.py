@@ -163,6 +163,7 @@ class Settings:
     siwe_uri: str = ""  # default https://<siwe_domain>
     cors_origins: tuple[str, ...] = LOCAL_ORIGINS
     trusted_hosts: tuple[str, ...] = ()  # names (no port) mint is reached by, besides an IP and localhost
+    write_hosts: tuple[str, ...] = ()  # names (no port) whose served pages may write; separate from trusted_hosts
     read_only: bool = False
     auto_moderate: bool = False  # the platform's checks stand in for the moderator when they all pass
     blocklist: Path | None = None  # extra word-filter terms, one per line
@@ -386,7 +387,7 @@ def create_app(
 
     app = FastAPI(title="argus-mint", version=argus_mint.__version__, lifespan=lifespan)
     named = list(cfg.cors_origins)
-    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named, cfg.trusted_hosts))
+    app.add_middleware(WriteGuard, refuse=cross_site_refuse(named, cfg.write_hosts))
     if cfg.read_only:
         app.add_middleware(WriteGuard, refuse=constant_refuse(READ_ONLY_REFUSAL))
     # Reads too: a page on a DNS name rebound to this machine could otherwise read drafts that aren't released yet.

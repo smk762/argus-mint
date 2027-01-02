@@ -1609,12 +1609,15 @@ def test_a_rebound_host_reads_nothing(setup) -> None:
 
 
 def test_a_page_mint_serves_writes_under_a_listed_name_only(setup):
-    def write(host):
+    def write(host, **settings):
         headers = AUTH | {"Host": host, "Origin": f"http://{host}"}
-        return setup(trusted_hosts=("listed.example",)).post("/drafts", json={}, headers=headers).status_code
+        return setup(**settings).post("/drafts", json={}, headers=headers).status_code
 
-    assert write("listed.example:8108") == 422  # past the guards: the empty body is what is wrong
-    assert write("mint:8108") == write("argus-mint:8108") == 403
+    # trusted_hosts alone grants Host access only, not write trust.
+    assert write("listed.example:8108", trusted_hosts=("listed.example",)) == 403
+    assert write("listed.example:8108", trusted_hosts=("listed.example",), write_hosts=("listed.example",)) == 422
+    assert write("mint:8108", trusted_hosts=("listed.example",)) == 403
+    assert write("argus-mint:8108", trusted_hosts=("listed.example",)) == 403
 
 
 def test_trusted_hosts_from_env():
