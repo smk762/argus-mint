@@ -75,7 +75,7 @@ See [catalogue.md](catalogue.md).
 
 ## Teaser projects
 
-See [projects.md](projects.md): `GET /projects`, `GET /projects/{id}`, `POST /projects/{id}/files/{kind}/{item}/{version}` (save a draft, teaser links included), and `POST /projects/{id}/files/{kind}/{item}/{version}/review`. Writes need the moderator token. `GET /projects/{id}` without that token leaves out drafts, and everything about a reference to a real person but that it is `consented`.
+See [projects.md](projects.md): `GET /projects`, `GET /projects/{id}`, `POST /projects/{id}/files/{kind}/{item}/{version}` (save a draft, teaser links included), and `POST /projects/{id}/files/{kind}/{item}/{version}/review`. Writes need the moderator token. Without the moderator token, `GET /projects/{id}` omits draft files and spoiler-held files, replaces each reference to a real person with `{"provenance": {"kind": "consented"}}` (omitting `file`, `sha256`, `source`, `license`, `subject` and `release_sha256`), and empties `checks.problems`.
 
 Backgrounds and teaser drafts ([projects.md](projects.md#backgrounds)):
 
