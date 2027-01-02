@@ -221,7 +221,7 @@ def build(
     """
     root = Path(root)
     (root / "images").mkdir(parents=True, exist_ok=True)
-    models = list(models or t.allowed_models())
+    models = list(dict.fromkeys(models or t.allowed_models()))
     unknown = [m for m in models if m not in t.allowed_models()]
     if unknown:
         raise LibraryError(f"template {t.id} v{t.version} doesn't allow {unknown}")
@@ -306,6 +306,7 @@ def build(
                         "rejected": isinstance(e, RenderFailed),
                     }
                 )
+                failed.add((group, model))
                 save()
                 progress(f"[{n}/{total}] {entry_id}: {e}")
                 continue
@@ -324,6 +325,7 @@ def build(
                     sha256=sha256_hex(r.image),
                 )  # fmt: skip
             )
+            done.add(entry_id)
             save()
             progress(f"[{n}/{total}] {entry_id} ({len(r.attempts)} attempt{'s' if len(r.attempts) > 1 else ''})")
     save()

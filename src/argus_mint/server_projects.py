@@ -266,7 +266,7 @@ def add_project_routes(
                 except ProjectError:
                     log.warning("project_invalid", project=d.name)
                     continue
-                if not moderator and p.status == "draft":
+                if not moderator and (p.status == "draft" or spoilers.hits(*file_strings(_doc(p)))):
                     continue
                 out.append(ProjectSummary(id=d.name, title=p.title, status=p.status))
         return ProjectList(projects=out)
@@ -300,7 +300,7 @@ def add_project_routes(
         visible: list[tuple[str, Any]] = []
         for kind in KINDS:
             for obj, path in table(b, kind).values():
-                if not moderator and obj.status == "draft":
+                if not moderator and (obj.status == "draft" or spoilers.hits(*file_strings(_doc(obj)))):
                     continue
                 item = project_file(b, kind, obj, path)
                 if not moderator:
@@ -419,6 +419,10 @@ def add_project_routes(
             raise HTTPException(503, f"{path.relative_to(projects_dir)} is not writable on this server")
         if body.hash is not None and hex0x(checked) != body.hash:
             raise HTTPException(409, f"{kind} {item_id} v{version} changed since it was shown; review it again")
+        if body.decision == "approve" and obj.status != "draft":
+            raise HTTPException(409, f"only a draft can be approved; this one is {obj.status}")
+        if body.decision == "retire" and obj.status != "approved":
+            raise HTTPException(409, f"only an approved file can be retired; this one is {obj.status}")
         if body.decision == "approve":
             hits = spoilers.hits(*file_strings(_doc(obj)))
             if hits:
