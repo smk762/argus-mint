@@ -321,6 +321,23 @@ def test_a_challenge_for_an_image_since_redrawn_is_refused(setup, owner):
     assert _signed_review(c, draft_id, owner, message).status_code == 401
 
 
+def test_a_challenge_refuses_a_cors_allowed_origin_that_does_not_match_siwe_domain(setup, owner):
+    c = setup(cors_origins=("https://assay.example", "https://assay.example:443", "https://other.example"))
+    draft_id = _create(c, owner).json()["id"]
+    # Another CORS-allowed browser origin cannot request a challenge for assay.example.
+    other = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}, headers={"Origin": "https://other.example"})
+    assert other.status_code == 403 and "ARGUS_MINT_SIWE_DOMAIN" in other.json()["detail"]
+    # The configured SIWE domain origin (and server-to-server calls without Origin) still succeed.
+    same = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True}, headers={"Origin": "https://assay.example"})
+    assert same.status_code == 200
+    same_default_port = c.post(
+        f"/drafts/{draft_id}/challenge", json={"approve": True}, headers={"Origin": "https://assay.example:443"}
+    )
+    assert same_default_port.status_code == 200
+    no_origin = c.post(f"/drafts/{draft_id}/challenge", json={"approve": True})
+    assert no_origin.status_code == 200
+
+
 def test_tokens_and_roles(setup, owner):
     c = setup()
     assert _create(c, owner).status_code == 201
