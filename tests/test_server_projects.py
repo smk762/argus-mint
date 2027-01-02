@@ -429,3 +429,18 @@ def test_a_public_project_read_reports_no_spoiler_hits_from_frame_files(make, tm
     assert c.get(f"/projects/{PID}", headers=AUTH).json()["checks"]["spoiler_rules"] == [1]
     public = c.get(f"/projects/{PID}")
     assert public.status_code == 200 and public.json()["checks"]["spoiler_rules"] == []
+
+
+def test_approving_an_already_approved_file_reports_status_before_content_checks(make):
+    c, _, root = make()
+    assert _save(c, "line", "tide", 1, LINE).status_code == 200
+    assert _approve(c, "line", "tide", 1).status_code == 200
+    # Strip stored guard verdicts on disk and test without darkroom: status must still be reported, not missing darkroom.
+    path = root / "lines" / "tide-v1.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc.pop("guard", None)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    offline, _, _ = make(guard=False)
+    r = _approve(offline, "line", "tide", 1)
+    assert r.status_code == 409 and "only a draft can be approved" in r.json()["detail"]
+
