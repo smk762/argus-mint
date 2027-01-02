@@ -204,12 +204,14 @@ def test_edit_stamp_validation(tmp_path, template_doc):
     )
     assert edit_stamp(leading_zero) is None
 
+    valid = b"tEXt" + EDIT_STAMP_KEY + b"\x00" + b"1"
+    valid_stamped = (
+        plain[:at] + struct.pack(">I", len(valid) - 4) + valid + struct.pack(">I", zlib.crc32(valid)) + plain[at:]
+    )
+    assert edit_stamp(valid_stamped) == 1
+
     corrupt_crc = (
-        plain[:at]
-        + struct.pack(">I", len(prefix) - 4)
-        + prefix
-        + struct.pack(">I", (zlib.crc32(prefix) ^ 1))
-        + plain[at:]
+        plain[:at] + struct.pack(">I", len(valid) - 4) + valid + struct.pack(">I", (zlib.crc32(valid) ^ 1)) + plain[at:]
     )
     assert edit_stamp(corrupt_crc) is None
 
