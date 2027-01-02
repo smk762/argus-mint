@@ -7,7 +7,7 @@ superseded-by: []
 tags: [security, server, dns-rebinding]
 ---
 
-# 0020. Refuse an unlisted Host on every request, and trust mint's own service names
+# 0020. Refuse an unlisted Host on every request, mint's own service names included
 
 ## Context and problem
 

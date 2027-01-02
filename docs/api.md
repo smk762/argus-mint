@@ -13,9 +13,9 @@ The request and response shapes are pinned in [schema/mint-wire.schema.json](htt
 | **poster** | `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (argus-herald's). Accepted by `GET /posts/ready` and `POST /drafts/{id}/posted`, where the moderator token works too; every other route refuses it (401). It must differ from the moderator token |
 | **owner** | a signed EIP-4361 challenge from the wallet the card is minted to (`message` + `signature` in the body). See [review.md](review.md) |
 
-Writes from a browser origin the server wasn't told about (`ARGUS_MINT_CORS_ORIGINS`) are refused, and with `ARGUS_MINT_READ_ONLY` every write is. Server-to-server calls send no `Origin` and are allowed.
+Writes from a browser origin the server wasn't told about (`ARGUS_MINT_CORS_ORIGINS`) are refused, and with `ARGUS_MINT_READ_ONLY` every write is. Server-to-server calls send no `Origin` and are allowed. A page mint serves itself (`/docs`) may write when it is opened by IP address or `localhost`; under any other name, that name must be in both `ARGUS_MINT_TRUSTED_HOSTS` and `ARGUS_MINT_WRITE_HOSTS` (comma-separated, no port).
 
-Every request, reads and `/health` included, is a `403` `{"detail": "untrusted Host"}` unless its `Host` is an IP address, `localhost`, `mint`, `argus-mint` or a name in `ARGUS_MINT_TRUSTED_HOSTS` (comma-separated, no port). Otherwise a web page could point its own domain name at mint (DNS rebinding) and read unreleased drafts ([ADR-0020](adr/0020-refuse-an-unlisted-host-on-every-request.md)).
+Every request, reads and `/health` included, is a `403` `{"detail": "untrusted Host"}` unless its `Host` is an IP address, `localhost` or a name in `ARGUS_MINT_TRUSTED_HOSTS` (comma-separated, no port). The compose service names `mint` and `argus-mint` must be listed like any other. Otherwise a web page could point its own domain name at mint (DNS rebinding) and read unreleased drafts ([ADR-0020](adr/0020-refuse-an-unlisted-host-on-every-request.md)).
 
 ## Errors
 
