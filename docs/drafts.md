@@ -35,7 +35,7 @@ Each draft also records what made it, in `made_with`: `{"argus-mint": <version>}
 | `pending` | at least one reviewer hasn't decided on the current image, and nobody rejected it |
 | `approved` | the moderator and the owner both approved the current image; ready to publish |
 | `rejected` | a reviewer rejected the current image. It can't be reviewed or published; the owner may edit the card, which makes a new image and a new `pending` review |
-| `published` | pinned and signed; final |
+| `published` | pinned and signed; edits and reviews are closed, though `argus-mint publish` can re-sign an expired voucher for the same contract and asset while unminted |
 
 `awaiting` lists the roles that haven't reviewed the current image yet: `["moderator", "owner"]`, `["owner"]`, `["moderator"]` or `[]`. A UI uses it to show who is next. With auto-moderation on, a draft that passes the platform's checks starts with only `["owner"]` awaiting.
 
@@ -90,7 +90,7 @@ A bio is written the same way: a reply that darkroom's text check flags, or that
 3. builds the canonical ERC-721 metadata. A card's `provenance` names the template, seed, attempt count, variables, checkpoint, LoRAs, frame, bio template and style. A teaser's names the teaser record instead ([projects.md](projects.md#minting)), and its asset id is derived from its project and number;
 4. signs an EIP-712 mint voucher for the owner's address, with the metadata's content hash, a price (default 0) and a deadline (default: now plus `ARGUS_MINT_VOUCHER_TTL`, 3600 s).
 
-The result goes in `published` on the draft: the signer, the render summary, the reviews, the metadata and its CID, the voucher, the signature and the typed data. A draft publishes **once**. `argus-mint publish` keeps the same record (`publish.json`) in the draft directory; once that voucher expires, it can sign a new one for the same contract. Placeholder art is refused.
+The result goes in `published` on the draft: the signer, the render summary, the reviews, the metadata and its CID, the voucher, the signature and the typed data. A draft is pinned and published **once** via `POST /drafts/{id}/publish`; `argus-mint publish` keeps that record in `publish.json` and, once a voucher expires while the asset is unminted, can re-sign a new voucher for the same contract and asset id (replacing the expired voucher, signature and typed data in `publish.json`). Placeholder art is refused.
 
 The CLI and a running server can share a drafts directory: each change to a draft holds a lock on it (`.lock` in its directory) from the read to the write, so two decisions at once are both kept, and a draft changed or published by the other while it was being pinned is refused.
 
