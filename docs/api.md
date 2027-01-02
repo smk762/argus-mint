@@ -8,7 +8,7 @@ The request and response shapes are pinned in [schema/mint-wire.schema.json](htt
 
 | Who | How |
 |---|---|
-| anyone | reads (except where a route says otherwise), the frame layout and preview, owner challenges |
+| anyone | reads (except where a route says otherwise), the frame layout and preview, owner challenges ([ADR-0016](adr/0016-drafts-and-their-images-are-readable-without-a-token.md), [ADR-0018](adr/0018-only-training-candidates-need-the-moderator-token-among-working-images.md)) |
 | **moderator** | `Authorization: Bearer <ARGUS_MINT_MODERATOR_TOKEN>`. 403 if the server has no token set, 401 if it's wrong |
 | **poster** | `Authorization: Bearer <ARGUS_MINT_POSTER_TOKEN>` (argus-herald's). Accepted by `GET /posts/ready` and `POST /drafts/{id}/posted`, where the moderator token works too; every other route refuses it (401). It must differ from the moderator token |
 | **owner** | a signed EIP-4361 challenge from the wallet the card is minted to (`message` + `signature` in the body). See [review.md](review.md) |
@@ -172,6 +172,8 @@ Moderator: `{"role": "moderator", "approve": true, "by": "mod-1", "note": "", "i
 `{"price": 0, "deadline": null}`: price in wei; deadline in unix seconds (default now + `ARGUS_MINT_VOUCHER_TTL`). Returns the draft with `published`: `{signer, render, reviews, metadata, metadata_cid, voucher, signature, typed_data}`. A draft publishes once.
 
 ## Samples and frame previews
+
+Sample reads, background reads, and frame layout/preview need no token for any status ([ADR-0018](adr/0018-only-training-candidates-need-the-moderator-token-among-working-images.md); draft art stays open under [ADR-0016](adr/0016-drafts-and-their-images-are-readable-without-a-token.md)).
 
 | Endpoint | Auth | |
 |---|---|---|
