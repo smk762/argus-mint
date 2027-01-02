@@ -146,6 +146,27 @@ def test_a_resumed_build_retries_errors_and_missing_images_but_not_rejections(tm
     assert r.calls == [] and len(refused.manifest.failed) == 4  # a safety rejection is final
 
 
+def test_build_deduplicates_repeated_models(tmp_path, tdoc):
+    t = Template.model_validate(tdoc)
+    r = Renderer()
+    lib = build(r, t, tmp_path / "lib", count=2, seed=1, models=[MODELS[0], MODELS[0]])
+    assert len(r.calls) == 2
+    assert len(lib.entries) == 2 and len({e.id for e in lib.entries}) == 2
+    assert lib.manifest.models == [MODELS[0]]
+
+    reject_calls = []
+
+    def reject(req):
+        reject_calls.append(req)
+        return GenResult.safety_rejected("deleted")
+
+    refused = build(
+        SimpleNamespace(generate=reject), t, tmp_path / "rej", count=2, seed=1, models=[MODELS[0], MODELS[0]]
+    )
+    assert len(reject_calls) == 2 * 4  # 2 groups * 4 attempts each, never rendered a second pass
+    assert len(refused.manifest.failed) == 2
+
+
 def test_resumed_build_retries_stale_rejections_after_draft_template_edit(tmp_path, tdoc):
     draft_t = Template.model_validate({**tdoc, "status": "draft", "approved_by": None, "approved_at": None})
     build(
